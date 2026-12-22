@@ -55,6 +55,14 @@ int main(int argc, char **argv)
     CHECK(mcf_topology_parse(t, R S H "[links]\nr1.int1|s1.intX\na.int1|s1.intX|delay=0ms\n"));
     CHECK(!t->links[1].settings.impaired);
     CHECK(!strcmp(t->devices[1].name, "s1"));
+    char shown[128];
+    CHECK(mcf_topology_parse(t, R S H "[links]\nr1.int1|s1.intX\na.int1|s1.intX|bandwidth=5mbps|queue=400ms\n"));
+    CHECK(!t->links[0].settings.queue_us && t->links[1].settings.queue_us == 400000);
+    mcf_settings_format(shown, sizeof shown, &t->links[1].settings);
+    CHECK(!strcmp(shown, "bandwidth=5mbps queue=400ms"));
+    CHECK(!mcf_settings_apply(&t->links[1].settings, "queue=0ms") &&
+          !mcf_settings_apply(&t->links[1].settings, "queue=400") &&
+          !mcf_settings_apply(&t->links[1].settings, "queue=61s"));
 
     /* Backbones: each direction uses half of its own round trip. */
     snprintf(path, sizeof path, "%s/multi-cloud-relay.topology", argv[1]);
@@ -68,6 +76,12 @@ int main(int argc, char **argv)
 #define B G "[backbones]\nc|C\n-region|a.x|address=10.1.0.1/24|nat\n-region|b.y|address=10.2.0.1/24\n"
     CHECK(mcf_topology_parse(t, B "-path|a.x|b.y|rtt=200ms|loss=1%\n") && t->ifaces[2].nat &&
           t->paths[1][0].settings.delay_us == 100000 && !t->paths[0][1].settings.bandwidth_bps);
+    /* A path's queue is kept when its delay and bandwidth come from a metrics file. */
+    snprintf(path, sizeof path, G "[backbones]\nc|C\n-path|aws.af-south-1|aws.ap-southeast-2|queue=400ms\n"
+        "-region|aws.af-south-1|address=10.1.0.1/24\n-region|aws.ap-southeast-2|address=10.2.0.1/24\n"
+        "-metrics|%s/summary-20250202-0000.metrics|delay=rtt-ms|bandwidth=kbps\n", argv[1]);
+    CHECK(mcf_topology_parse(t, path) && t->paths[1][0].settings.queue_us == 400000 &&
+          t->paths[0][1].settings.delay_us == 203500 && t->paths[0][1].settings.bandwidth_bps == 5000000);
     snprintf(path, sizeof path, B "-metrics|%s/summary-20250202-0000.metrics|delay=rtt-ms|bandwidth=kbps\n", argv[1]);
     bad(path, "no entry from 'a.x' to 'b.y'");
     strcat(path, "-path|a.x|b.y|rtt=1ms|bandwidth=1gbps\n");

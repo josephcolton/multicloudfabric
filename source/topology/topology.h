@@ -35,6 +35,7 @@ typedef struct {
 
 typedef struct {
     uint64_t delay_us, jitter_us, bandwidth_bps; /* 0 bandwidth is unlimited */
+    uint64_t queue_us; /* longest wait for the rate limit; 0 is the default */
     double loss; /* 0 to 1 */
     int impaired;
 } mcf_link_settings;

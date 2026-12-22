@@ -236,6 +236,27 @@ static void test_links(void)
     CHECK(!received[OTHER] && up->dropped == 1000);
     up->down = 0;
 
+    /* Other queue limits. Each frame takes 0.8 ms, so 400 ms holds 500 of them
+     * besides the one being sent. */
+    static const struct { const char *setting; int delivered; } queues[] = {
+        {"queue=400ms", 501}, {"queue=10ms", 13}, {"queue=100ms", 126}};
+    for (int i = 0; i < 3; i++) {
+        CHECK(mcf_settings_apply(&up->settings, queues[i].setting));
+        clear();
+        now += 1000;
+        for (int k = 0; k < 1000; k++)
+            send(SERVER, p, n);
+        now += 1000;
+        mcf_fabric_run(f, now * MS);
+        CHECK(received[OTHER] == queues[i].delivered);
+    }
+
+    /* The queue limit does not cut off a long delay. */
+    CHECK(mcf_settings_apply(&up->settings, "delay=900ms"));
+    now += 1000;
+    send(SERVER, p, n);
+    CHECK(arrival(OTHER) == 900800);
+
     /* 20% loss, and jitter that never reorders. */
     now += 1000;
     memset(&up->settings, 0, sizeof up->settings);

@@ -40,8 +40,9 @@ typedef struct {
     uint64_t order, random;
 } mcf_shaper;
 
-/* Frames wait at most this long for their turn. Beyond it they are dropped,
- * as a real router with a full queue would. */
+/* Frames wait at most this long for their turn, unless the settings say
+ * otherwise, or for 32 full-size frames if that takes longer. Beyond it they
+ * are dropped, as a real router with a full queue would. */
 #define MCF_QUEUE_NS 100000000
 
 void mcf_shaper_init(mcf_shaper *s, uint64_t seed);

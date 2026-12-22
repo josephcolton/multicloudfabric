@@ -51,6 +51,13 @@ Average round trips from one run, on an i7-12700 with three 1 GB VMs:
 
 The baseline was 1.2 ms directly and 1.9 ms through the relay. Sending each ping at 5 Mbps accounts for about 0.3 ms of the difference on a direct path, and 0.8 ms on the overlay.
 
+The longest round trip in the metrics file is 407 ms. One run of that delay at 5 Mbps, with a single download filling the path:
+
+| Queue | Idle, above the baseline | Average during the download | Longest during the download | Download speed |
+|---|---|---|---|---|
+| 100 ms (default) | 407.1 ms | 438 ms | 507 ms | 4.24 Mbps |
+| `queue=400ms` | 407.2 ms | 703 ms | 807 ms | 4.49 Mbps |
+
 ## In scope
 
 **Virtual machines**
@@ -65,7 +72,7 @@ The baseline was 1.2 ms directly and 1.9 ms through the relay. Sending each ping
 - Switches, router interfaces, DHCP with reservations, DNS forwarding, and basic NAT through the computer's own internet connection.
 - NAT needs to support at least 16 VMs using the internet at once per running topology.
 - Backbones with regions, metrics files, `-path` settings, and optional `nat`.
-- Link delay, jitter, loss and bandwidth, all adjustable while running.
+- Link delay, jitter, loss, bandwidth and queue length, all adjustable while running.
 - Links that can be taken down and brought back up.
 - Forwarding of every IPv4 protocol, with a 1500-byte MTU and correct "fragmentation needed" replies.
 - Packet capture on a link, in a format Wireshark can open.
@@ -137,7 +144,7 @@ Settings are written as in a topology file. An interface belongs to only one lin
 - **Copies of a VM may share a machine ID.** DHCP identifies VMs by MAC address, so they still get different addresses.
 - **Attachments are stored with the VM**, in its `vm.conf`. A topology file never names a VM.
 
-- **A rate-limited link queues at most 100 ms of traffic** (or 32 full-size frames, if that is more), then drops frames, as a router would. The guide first proposed 4 MiB, but at the 5 Mbps in the metrics file that would add up to 7 seconds of delay and hide the delays being studied.
+- **A rate-limited link queues at most 100 ms of traffic by default** (or 32 full-size frames, if that is more), then drops frames, as a router would. The `queue` setting changes this for a link or path. The guide first proposed 4 MiB, but at the 5 Mbps in the metrics file that would add up to 7 seconds of delay and hide the delays being studied.
 
 ## Known limits
 

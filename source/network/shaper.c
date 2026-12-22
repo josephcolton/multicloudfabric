@@ -57,8 +57,12 @@ int mcf_shaper_push(mcf_shaper *s, mcf_pipe *p, int target, const uint8_t *frame
     }
     int64_t sent = now;
     if (set->bandwidth_bps) {
-        int64_t start = p->free_at > now ? p->free_at : now, limit = send_time(set, MIN_QUEUE_BYTES);
-        if (start - now > (limit > MCF_QUEUE_NS ? limit : MCF_QUEUE_NS)) {
+        int64_t start = p->free_at > now ? p->free_at : now, limit = (int64_t)set->queue_us * 1000;
+        if (!limit) {
+            limit = send_time(set, MIN_QUEUE_BYTES);
+            limit = limit > MCF_QUEUE_NS ? limit : MCF_QUEUE_NS;
+        }
+        if (start - now > limit) {
             p->dropped++;
             return 0;
         }

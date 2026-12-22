@@ -7,7 +7,10 @@
 Measures the path between regions with no impairment, then with the metrics
 file, then after changing it while running. Also builds a GRE overlay through
 the relay and a WireGuard tunnel, and records traffic. Needs about 4 GB of free
-memory and takes under two minutes.
+memory and takes about two minutes.
+
+Last, gives two paths the longest round trip in the metrics file, 407 ms, and
+compares the default queue with a longer one while a download fills each.
 """
 import json
 import os
@@ -39,6 +42,9 @@ rtt() { ping -q -c${2:-30} -i0.1 -W2 $1 | awk -F'[ /]' '/packets/{for(i=1;i<=NF;
 until_rtt() { for i in $(seq 300); do [ $(ping -c1 -W2 $1 | awk -F'[= ]' '/time=/{print int($(NF-1))}' | grep . || echo 0) -gt $2 ] && return; sleep 0.3; done; }
 until_up() { for i in $(seq 90); do ping -c1 -W1 $1 >/dev/null 2>&1 && return; sleep 0.5; done; say "no answer from $1"; }
 speed() { curl -s --max-time 40 -o /dev/null -w '%{speed_download}' http://$1/$2; }
+# Average and longest round trip while idle, then during a download, and its speed.
+loaded() { say idle $(rtt $1 20); curl -s --max-time 35 -o /dev/null -w '%{speed_download}' http://$1/big > /tmp/speed & sleep 5
+say busy $(ping -q -c140 -i0.2 -W2 $1 | awk -F'[ /]' '/^rtt/{print $8, $9}'); wait; say filled $(cat /tmp/speed); }
 gre() { ip link add $1 type gre local $2 remote $3 ttl 64; ip addr add $4/30 dev $1; ip link set $1 up; }
 wg() { # name, private key, public key, our tunnel address, other end
 printf '[NetDev]\nName=wg0\nKind=wireguard\nMTUBytes=1420\n[WireGuard]\nPrivateKey=%s\nListenPort=51820\n[WireGuardPeer]\nPublicKey=%s\nAllowedIPs=172.30.9.0/24\nEndpoint=%s:51820\n' $1 $2 $4 > /etc/systemd/network/50-wg0.netdev
@@ -72,6 +78,9 @@ say PHASE2
 until_rtt 10.3.0.10 190
 say changed $(rtt 10.3.0.10 100)
 say relay-unchanged $(rtt 10.2.0.10 10)
+say PHASE3
+until_rtt 10.3.0.10 390
+loaded 10.3.0.10
 say END
 """
 RELAY = PRELUDE + r"""
@@ -82,6 +91,9 @@ until_up 10.3.0.10
 say base-near $(rtt 10.3.0.10)
 until_rtt 10.1.0.10 40
 say near $(rtt 10.3.0.10)
+say PHASE2
+until_rtt 10.3.0.10 390
+loaded 10.3.0.10
 say END
 """
 DEST = PRELUDE + rf"""
@@ -168,7 +180,7 @@ def main():
     between("other region's gateway, ms", float(r["gateway"][1]), 150, 153)
     between("overlay through the relay, ms over the baseline", float(r["overlay"][1]) - overlay, 52.5, 56)
     between("WireGuard, ms", float(r["wireguard"][1]), 150, 155)
-    near = results("relay", "END", 20)
+    near = results("relay", "PHASE2", 20)
     between("relay to destination, ms over the baseline",
             float(near["near"][1]) - float(near["base-near"][1]), 1.9, 4)
     for name in ("speed", "overlay-speed", "wireguard-speed"):
@@ -186,10 +198,20 @@ def main():
 
     cli("path", "set", NET, AWS, GCP, "rtt=200ms", "loss=10%", "bandwidth=unlimited")
     step("changed one path while it was in use")
-    r = results("source", "END", 60)
+    r = results("source", "PHASE3", 60)
     between("changed path, ms over the baseline", float(r["changed"][1]) - direct, 199.5, 203)
     between("changed path, % lost of 100 pings (19% on average)", float(r["changed"][2].strip("%")), 7, 33)
     between("the other path, ms over the baseline", float(r["relay-unchanged"][1]) - direct, 50.5, 53)
+
+    cli("path", "set", NET, AWS, GCP, "reset", "rtt=407ms")
+    cli("path", "set", NET, AZURE, GCP, "reset", "rtt=407ms", "queue=400ms")
+    step("two paths at 407 ms, with queues of 100 and 400 ms")
+    for vm, queue in (("source", 100), ("relay", 400)):
+        r = results(vm, "END", 90)
+        between(f"{queue} ms queue, idle, ms over the baseline", float(r["idle"][1]) - direct, 406.5, 410)
+        between(f"{queue} ms queue, longest wait in a download, ms", float(r["busy"][1]) - 407, queue * 0.6, queue + 12)
+        print(f"         {queue} ms queue: average {float(r['busy'][0]):.0f} ms in a download "
+              f"at {float(r['filled'][0]) * 8e-6:.2f} Mbps")
     print(cli("link", "show", NET))
 
 

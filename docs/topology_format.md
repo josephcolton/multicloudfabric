@@ -98,10 +98,15 @@ Each link is `interface|interface|settings...`. An interface can be used in only
 | `jitter=1ms` | Variation in the one-way delay. |
 | `loss=1%` | Packet loss, applied in each direction. |
 | `bandwidth=50mbps` | Rate limit in each direction. Units: `kbps`, `mbps`, `gbps`, or `bandwidth=unlimited`. |
+| `queue=400ms` | The longest a packet may wait for its turn at the rate limit, in each direction. The default is 100 ms. |
 
 - Jitter is uniform, between that much less and that much more than the delay. It never puts packets out of order.
 - The rate counts whole Ethernet frames, so a download measures slightly less than the limit.
-- Frames wait at most 100 ms for their turn at a rate limit. After that they are dropped.
+- `queue` is the size of the buffer in front of a rate limit, given as time. A packet that would wait longer is dropped. It has no effect without `bandwidth`.
+- `queue` is separate from `delay`. A packet waits its turn first, then travels for the full delay, however long that is. On an idle link there is no wait.
+- With a longer queue, a single TCP download over a long path can stay closer to the rate limit, but a busy link adds more delay. For a queue as long as the round trip, use `queue=400ms` on a path of about 400 ms.
+- The default allows at least 32 full-size frames, which is longer than 100 ms below about 4 Mbps. A `queue` setting is used exactly as given.
+- Packets waiting and travelling in one direction can use at most 64 MB in total. This only matters for combinations such as 1 Gbps with more than half a second of delay and queue.
 
 A running network can be changed with `mcfabric-cli link set` and `path set`, using the same settings. That does not change the file.
 

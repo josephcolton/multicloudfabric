@@ -385,6 +385,10 @@ int mcf_settings_apply(mcf_link_settings *s, const char *setting)
         if (strcmp(value, "unlimited") != 0 && (!with_unit(value, rates, rate_scale, &x) || x < 1000))
             return 0;
         s->bandwidth_bps = (uint64_t)(x + 0.5);
+    } else if (n == 5 && !memcmp(setting, "queue", n)) {
+        if (!with_unit(value, times, time_scale, &x) || x < 1 || x > MAX_DELAY_US)
+            return 0;
+        s->queue_us = (uint64_t)(x + 0.5);
     } else {
         return 0;
     }
@@ -404,6 +408,8 @@ void mcf_settings_format(char *out, size_t size, const mcf_link_settings *s)
         n += (size_t)snprintf(out + n, size - n, "loss=%g%% ", s->loss * 100);
     if (s->bandwidth_bps && n < size)
         n += (size_t)snprintf(out + n, size - n, "bandwidth=%gmbps ", (double)s->bandwidth_bps / 1e6);
+    if (s->queue_us && n < size)
+        n += (size_t)snprintf(out + n, size - n, "queue=%gms ", (double)s->queue_us / 1000);
     if (n && n < size)
         out[n - 1] = '\0';
 }
