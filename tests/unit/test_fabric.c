@@ -13,7 +13,7 @@
 #include "network/fabric.h"
 #include "network/packet.h"
 
-enum { DNS = 0xC0000203, CLIENT = 0, SERVER, OTHER, HOSTS };
+enum { DNS = 0xC0000203, CLIENT = 0, SERVER, OTHER, HOSTS, MS = 1000000 };
 
 typedef struct { uint8_t data[1600]; size_t length; int iface; } packet;
 static packet last[HOSTS], internet;
@@ -60,6 +60,13 @@ static uint8_t *guarded_end(void)
 #endif
 }
 
+static int captures;
+static void captured(void *context, int iface, const uint8_t *frame, size_t n, int64_t at)
+{
+    (void)context, (void)iface, (void)frame, (void)n, (void)at;
+    captures++;
+}
+
 static void clear(void)
 {
     memset(received, 0, sizeof received);
@@ -68,7 +75,7 @@ static void clear(void)
 
 static void send(int host, const uint8_t *frame, size_t n)
 {
-    mcf_fabric_from_host(f, ifaces[host], frame, n, now);
+    mcf_fabric_from_host(f, ifaces[host], frame, n, now * MS);
 }
 
 static size_t arp(uint8_t *p, int host, int operation, uint32_t sender, uint32_t target)
@@ -148,10 +155,182 @@ static int dhcp(int host, int type, uint32_t wanted, uint32_t server, uint32_t *
 
 static void start(void)
 {
-    mcf_fabric_callbacks callbacks = {to_host, to_internet};
+    mcf_fabric_callbacks callbacks = {to_host, to_internet, captured};
     mcf_fabric_free(f);
-    f = mcf_fabric_new(t, &callbacks, NULL, DNS);
+    f = mcf_fabric_new(t, &callbacks, NULL, DNS, 7);
     clear();
+}
+
+/* Damaged and hostile packets do nothing worse than disappear. */
+static void hostile(uint8_t *end)
+{
+    uint8_t p[1600];
+    size_t n;
+    srand(1);
+    for (int i = 0; end && i < 300000; i++) {
+        int host = i % HOSTS;
+        n = i % 5 == 0 ? arp(p, host, 1 + i % 2, (uint32_t)rand(), 0xC0A80001)
+                       : ip(p, host, gateway[host != CLIENT ? 0 : 1], (uint8_t)(i % 3 ? MCF_UDP : rand()),
+                            0xC0A80164, i % 2 ? 0xC0A80101 : 0xC0A8000A,
+                            (uint16_t)(i % 7 ? 67 : 53), 8 + (size_t)(rand() % 500));
+        for (int k = rand() % 6; k > 0; k--)
+            p[12 + (size_t)rand() % (n - 12)] = (uint8_t)rand();
+        if (n >= 34 && i % 2)  { /* correct the header, so more code is reached */
+            mcf_put16(p + 24, 0);
+            size_t header = (size_t)(p[14] & 15) * 4;
+            if (14 + header <= n)
+                mcf_put16(p + 24, mcf_checksum(mcf_sum(0, p + 14, header)));
+        }
+        if (rand() % 4 == 0)
+            n = (size_t)rand() % (n + 1);
+        memcpy(end - n, p, n);
+        send(host, end - n, n);
+        mcf_fabric_from_internet(f, internet.iface, end - n, n, now * MS);
+        if (i % 100 == 0)
+            mcf_fabric_tick(f, (now += 300) * MS), mcf_fabric_run(f, now * MS);
+    }
+}
+
+/* Runs the simulated clock until something reaches the host. Returns how long
+ * that took in microseconds, or -1. */
+static int64_t arrival(int host)
+{
+    int64_t start_ns = now * MS;
+    received[host] = 0;
+    while (mcf_fabric_next(f) != INT64_MAX) {
+        int64_t due = mcf_fabric_next(f);
+        mcf_fabric_run(f, due);
+        if (received[host])
+            return (due - start_ns) / 1000;
+    }
+    return -1;
+}
+
+static void test_links(void)
+{
+    uint8_t p[1600];
+    size_t n;
+    start();
+    /* 5 ms each way between the server and its switch, at 10 Mbps. */
+    mcf_pipe *up = mcf_fabric_link(f, ifaces[SERVER]);
+    CHECK(mcf_settings_apply(&up->settings, "delay=5ms") &&
+          mcf_settings_apply(&up->settings, "bandwidth=10mbps"));
+    CHECK(!mcf_settings_apply(&up->settings, "delay=5") && !mcf_settings_apply(&up->settings, "x=1ms"));
+    n = ip(p, SERVER, macs[OTHER], MCF_UDP, 0xC0A8000A, 0xC0A80064, 9, 966); /* 1000 bytes: 0.8 ms */
+    mcf_fabric_capture(f, ifaces[OTHER], 1);
+    send(SERVER, p, n);
+    send(SERVER, p, n);
+    CHECK(arrival(OTHER) == 5800 && arrival(OTHER) == 6600 && captures == 2 && up->passed == 2);
+
+    /* A burst fills the queue to 100 ms of traffic; the rest is dropped. */
+    now += 1000;
+    for (int i = 0; i < 1000; i++)
+        send(SERVER, p, n);
+    CHECK(up->dropped > 860 && up->dropped < 880);
+
+    /* Cutting the link drops what is on its way. */
+    clear();
+    up->down = 1;
+    now += 1000;
+    mcf_fabric_run(f, now * MS);
+    CHECK(!received[OTHER] && up->dropped == 1000);
+    up->down = 0;
+
+    /* 20% loss, and jitter that never reorders. */
+    now += 1000;
+    memset(&up->settings, 0, sizeof up->settings);
+    CHECK(mcf_settings_apply(&up->settings, "loss=20%") && mcf_settings_apply(&up->settings, "delay=20ms") &&
+          mcf_settings_apply(&up->settings, "jitter=10ms"));
+    clear();
+    int64_t previous = -1, least = 99999, most = 0;
+    for (int i = 0; i < 20000; i++, now += 50) {
+        send(SERVER, p, n);
+        int before = received[OTHER];
+        int64_t due = mcf_fabric_next(f);
+        if (due == INT64_MAX)
+            continue;
+        mcf_fabric_run(f, due);
+        CHECK(received[OTHER] == before + 1 && due >= previous);
+        previous = due;
+        int64_t us = (due - now * MS) / 1000;
+        least = us < least ? us : least;
+        most = us > most ? us : most;
+    }
+    CHECK(received[OTHER] > 15700 && received[OTHER] < 16300 && up->lost + (uint64_t)received[OTHER] == 20000);
+    CHECK(least >= 10000 && least < 10100 && most <= 30000 && most > 29900);
+}
+
+static void test_backbone(void)
+{
+    enum { SOURCE = 0, RELAY, DEST };
+    static const uint32_t address[3] = {0x0A01000A, 0x0A02000A, 0x0A03000A};
+    static const char *const names[3] = {"source", "relay", "dest"};
+    static const char *const regions[3] = {"aws.ap-south-2", "azure.qatarcentral", "gcp.me-central1"};
+    uint8_t p[1600], mac[3][6];
+    uint32_t given;
+    int region[3];
+    for (int i = 0; i < 3; i++) {
+        ifaces[i] = mcf_topology_find(t, names[i]);
+        region[i] = mcf_topology_region(t, regions[i]);
+        memcpy(mac[i], t->ifaces[region[i]].mac, 6);
+    }
+    start();
+    for (int i = 0; i < 3; i++) {
+        CHECK(dhcp(i, 1, 0, 0, &given) == 2 && given == address[i]);
+        send(i, p, arp(p, i, 1, address[i], address[i] - 9));
+    }
+
+    /* One way: 98 bytes at 5 Mbps take 156 us, plus half of a 150 ms round trip. */
+    now += 1000;
+    size_t n = ip(p, SOURCE, mac[SOURCE], MCF_ICMP, address[SOURCE], address[DEST], 0, 64);
+    send(SOURCE, p, n);
+    int64_t took = arrival(DEST);
+    CHECK(took == 75156 && last[DEST].data[22] == 63 && intact(last[DEST].data, last[DEST].length));
+    CHECK(!memcmp(last[DEST].data + 6, mac[DEST], 6));
+
+    /* Another region's gateway is as far away as that region: a round trip. */
+    now += 1000;
+    send(SOURCE, p, ip(p, SOURCE, mac[SOURCE], MCF_ICMP, address[SOURCE], address[RELAY] - 9, 0, 64));
+    took = arrival(SOURCE);
+    CHECK(took == 50873 && /* 50.56 ms, and 156.8 us twice */
+          last[SOURCE].data[34] == 0 &&
+          mcf_get32(last[SOURCE].data + 26) == address[RELAY] - 9);
+    clear();
+    send(SOURCE, p, ip(p, SOURCE, mac[SOURCE], MCF_ICMP, address[SOURCE], address[SOURCE] - 9, 0, 64));
+    CHECK(received[SOURCE] == 1); /* its own gateway answers at once */
+
+    /* Changing one path while running leaves the others alone. */
+    now += 1000;
+    CHECK(mcf_settings_apply(&mcf_fabric_path(f, region[SOURCE], region[DEST])->settings, "rtt=200ms"));
+    send(SOURCE, p, n = ip(p, SOURCE, mac[SOURCE], 47, address[SOURCE], address[DEST], 0, 64));
+    CHECK(arrival(DEST) == 100156 && last[DEST].data[23] == 47);
+    now += 1000;
+    send(DEST, p, ip(p, DEST, mac[DEST], 47, address[DEST], address[SOURCE], 0, 64));
+    CHECK(arrival(SOURCE) == 75156);
+
+    /* Regions have no internet access unless 'nat' says so. */
+    clear();
+    now += 1000;
+    n = ip(p, SOURCE, mac[SOURCE], MCF_TCP, address[SOURCE], 0x01010101, 80, 20);
+    send(SOURCE, p, n);
+    CHECK(!internet_count && received[SOURCE] == 1 && last[SOURCE].data[34] == 3);
+    t->ifaces[region[SOURCE]].nat = 1;
+    send(SOURCE, p, n = ip(p, SOURCE, mac[SOURCE], MCF_TCP, address[SOURCE], 0x01010101, 80, 20));
+    CHECK(internet_count == 1);
+    send(RELAY, p, ip(p, RELAY, mac[RELAY], MCF_TCP, address[RELAY], 0x01010101, 80, 20));
+    CHECK(internet_count == 1);
+
+    /* An address with nobody there: the far gateway reports it, after the
+     * trip there, three tries and the trip back. */
+    now += 1000;
+    send(SOURCE, p, ip(p, SOURCE, mac[SOURCE], MCF_ICMP, address[SOURCE], address[RELAY] + 1, 0, 64));
+    clear();
+    for (int i = 0; i < 50; i++) {
+        mcf_fabric_run(f, (now += 100) * MS);
+        mcf_fabric_tick(f, now * MS);
+    }
+    CHECK(received[SOURCE] == 1 && last[SOURCE].data[34] == 3 && last[SOURCE].data[35] == 1 &&
+          mcf_get32(last[SOURCE].data + 26) == address[RELAY] - 9);
 }
 
 int main(int argc, char **argv)
@@ -217,7 +396,7 @@ int main(int argc, char **argv)
     clear();
     send(CLIENT, p, ip(p, CLIENT, gateway[1], MCF_ICMP, 0xC0A80164, 0xC0A80063, 0, 64));
     for (int i = 0; i < 4; i++)
-        mcf_fabric_tick(f, now += 1001);
+        mcf_fabric_tick(f, (now += 1001) * MS);
     CHECK(received[OTHER] == 3 && received[CLIENT] == 1 && last[CLIENT].data[34] == 3 &&
           last[CLIENT].data[35] == 1 && intact(last[CLIENT].data, last[CLIENT].length));
 
@@ -249,7 +428,7 @@ int main(int argc, char **argv)
     CHECK(internet_count == 2 && mcf_get32(internet.data + 30) == DNS &&
           intact(internet.data, internet.length));
     n = ip(p, OTHER, everyone, MCF_UDP, DNS, 0xC0A80164, 5555, 41);
-    mcf_fabric_from_internet(f, internet.iface, p, n, now);
+    mcf_fabric_from_internet(f, internet.iface, p, n, now * MS);
     CHECK(mcf_get32(last[CLIENT].data + 26) == 0xC0A80101 && last[CLIENT].data[23] == MCF_UDP &&
           intact(last[CLIENT].data, last[CLIENT].length));
 
@@ -263,32 +442,15 @@ int main(int argc, char **argv)
     send(OTHER, p, n);
     CHECK(received[SERVER] == 1 && !received[OTHER] && !received[CLIENT]);
 
-    /* Damaged and hostile packets do nothing worse than disappear. */
-    srand(1);
     uint8_t *end = guarded_end();
     CHECK(end != NULL);
-    for (int i = 0; end && i < 300000; i++) {
-        int host = i % HOSTS;
-        n = i % 5 == 0 ? arp(p, host, 1 + i % 2, (uint32_t)rand(), 0xC0A80001)
-                       : ip(p, host, gateway[host != CLIENT ? 0 : 1], (uint8_t)(i % 3 ? MCF_UDP : rand()),
-                            0xC0A80164, i % 2 ? 0xC0A80101 : 0xC0A8000A,
-                            (uint16_t)(i % 7 ? 67 : 53), 8 + (size_t)(rand() % 500));
-        for (int k = rand() % 6; k > 0; k--)
-            p[12 + (size_t)rand() % (n - 12)] = (uint8_t)rand();
-        if (n >= 34 && i % 2)  { /* correct the header, so more code is reached */
-            mcf_put16(p + 24, 0);
-            size_t header = (size_t)(p[14] & 15) * 4;
-            if (14 + header <= n)
-                mcf_put16(p + 24, mcf_checksum(mcf_sum(0, p + 14, header)));
-        }
-        if (rand() % 4 == 0)
-            n = (size_t)rand() % (n + 1);
-        memcpy(end - n, p, n);
-        send(host, end - n, n);
-        mcf_fabric_from_internet(f, internet.iface, end - n, n, now);
-        if (i % 100 == 0)
-            mcf_fabric_tick(f, now += 300);
-    }
+    hostile(end);
+
+    test_links();
+    snprintf(path, sizeof path, "%s/multi-cloud-relay.topology", argv[1]);
+    CHECK(mcf_topology_load(t, path));
+    test_backbone();
+    hostile(end);
     mcf_fabric_free(f);
     free(t);
     FINISH();

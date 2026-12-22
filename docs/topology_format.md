@@ -97,7 +97,13 @@ Each link is `interface|interface|settings...`. An interface can be used in only
 | `rtt=10ms` | Round-trip delay; half is applied in each direction. Cannot be combined with `delay`. |
 | `jitter=1ms` | Variation in the one-way delay. |
 | `loss=1%` | Packet loss, applied in each direction. |
-| `bandwidth=50mbps` | Rate limit in each direction. Units: `kbps`, `mbps`, `gbps`. |
+| `bandwidth=50mbps` | Rate limit in each direction. Units: `kbps`, `mbps`, `gbps`, or `bandwidth=unlimited`. |
+
+- Jitter is uniform, between that much less and that much more than the delay. It never puts packets out of order.
+- The rate counts whole Ethernet frames, so a download measures slightly less than the limit.
+- Frames wait at most 100 ms for their turn at a rate limit. After that they are dropped.
+
+A running network can be changed with `mcfabric-cli link set` and `path set`, using the same settings. That does not change the file.
 
 Version 1 has these limits, and reports an error when a file breaks one:
 

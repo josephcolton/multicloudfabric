@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -138,6 +139,28 @@ def address_of(host):
     return line.split()[-1]
 
 
+def pings(name):
+    """Records the client's pings for a few seconds: a list of ms, or None if unanswered."""
+    file = HOME / f"{name}.pcap"
+    cli("capture", "start", NET, "client", str(file))
+    time.sleep(5)
+    cli("capture", "stop", NET, "client")
+    data, at, sent, answered = file.read_bytes(), 24, {}, {}
+    while at < len(data):
+        s, ns, n, _ = struct.unpack_from("<IIII", data, at)
+        f = data[at + 16:at + 16 + n]
+        at += 16 + n
+        if f[12:14] == b"\x08\0" and f[23] == 1:
+            (sent if f[34] == 8 else answered)[f[38:42]] = s * 1000 + ns / 1e6
+    assert len(sent) >= 2, f"only {len(sent)} pings were recorded"
+    # The last one may still have been on its way when recording stopped.
+    return [answered[k] - sent[k] if k in answered else None for k in list(sent)[:-1]]
+
+
+def median(times):
+    return sorted(times)[len(times) // 2]
+
+
 def routed():
     global NET
     NET = "small-network"
@@ -174,6 +197,17 @@ def routed():
         assert time.monotonic() < deadline, "the VMs did not reconnect"
         time.sleep(0.5)
     step("the VMs reconnected by themselves after the network was restarted")
+
+    # The client pings the server every second; watch it from outside.
+    assert median(pings("before")) < 10
+    cli("link", "set", NET, "client", "rtt=60ms")
+    slow = pings("slow")
+    cli("link", "set", NET, "client", "down")
+    cut = pings("cut")
+    cli("link", "set", NET, "client", "reset")
+    again = pings("again")
+    assert 60 < median(slow) < 65 and set(cut) == {None} and median(again) < 10, (slow, cut, again)
+    step(f"link changed to {median(slow):.1f} ms, cut, and restored while in use")
 
 
 def own_dhcp():
@@ -244,4 +278,5 @@ try:
 finally:
     stop_all()
     if passed:
+        time.sleep(1)  # for the programs to exit
         shutil.rmtree(HOME)  # after a failure, the logs stay for inspection

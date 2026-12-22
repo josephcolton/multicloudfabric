@@ -35,6 +35,9 @@ void mcf_lock_release(mcf_lock *lock);
 int mcf_random(void *data, size_t length);
 void mcf_sleep(unsigned milliseconds);
 int64_t mcf_clock_ms(void);
+int64_t mcf_clock_ns(void);
+/* Asks for waits that are accurate to about a millisecond. */
+void mcf_precise_waits(void);
 /* In MB, or -1 if unknown. */
 int64_t mcf_free_memory(void);
 int64_t mcf_free_disk(const char *path);

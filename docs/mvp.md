@@ -1,6 +1,6 @@
 # MCFabric MVP
 
-**Status:** draft, 2026-12-21
+**Status:** draft, 2026-12-22. Both scenarios run on Windows from the command line. Not yet tested: Linux, Ubuntu Desktop in a network, and memory use on a 16 GB laptop.
 
 This document defines the first usable version of MCFabric. The [development guide](development_guide.md) describes the long-term design; where the two differ about what comes first, this document wins. The file format is defined in [topology_format.md](topology_format.md).
 
@@ -28,17 +28,28 @@ Using [`small-lan.topology`](examples/small-lan.topology), or [`small-network.to
 
 ### Scenario 2: multi-cloud relay
 
-Using [`multi-cloud-relay.topology`](examples/multi-cloud-relay.topology):
+Using [`multi-cloud-relay.topology`](examples/multi-cloud-relay.topology). Checked items were tested on Windows by `tests/vm/test_clouds.py`:
 
-- [ ] A ping from `source` to `dest` shows about 150 ms, plus measured baseline overhead.
-- [ ] Pings from `source` to `relay` and from `relay` to `dest` show about 50.6 ms and 2.0 ms, plus overhead.
-- [ ] A ping to another region's gateway shows that region's latency, even with no VM there.
-- [ ] A tunnel from `source` to `dest` through `relay` works, and takes about 52.6 ms plus overhead.
-- [ ] GRE and WireGuard tunnels both work. Packets too large for the path are handled correctly.
-- [ ] Measured throughput between two regions respects the configured bandwidth.
-- [ ] Changing a number and rerunning needs only a text edit or one command.
+- [x] A ping from `source` to `dest` shows about 150 ms, plus measured baseline overhead.
+- [x] Pings from `source` to `relay` and from `relay` to `dest` show about 50.6 ms and 2.0 ms, plus overhead.
+- [x] A ping to another region's gateway shows that region's latency, even with no VM there.
+- [x] A tunnel from `source` to `dest` through `relay` works, and takes about 52.6 ms plus overhead.
+- [x] GRE and WireGuard tunnels both work. Every path carries 1500-byte packets, so only the tunnels themselves limit packet size.
+- [x] Measured throughput between two regions respects the configured bandwidth.
+- [x] Changing a number and rerunning needs only a text edit or one command.
 
 "Overhead" is measured first, with the same VMs and no impairment, and reported alongside the results.
+
+Average round trips from one run, on an i7-12700 with three 1 GB VMs:
+
+| Path | Expected | Measured, above the baseline |
+|---|---|---|
+| `source` to `dest` | 150.0 ms | 150.3 ms |
+| `source` to `relay` | 50.6 ms | 50.8 ms |
+| `relay` to `dest` | 2.0 ms | 2.5 ms |
+| GRE overlay through the relay | 52.6 ms | 53.0 ms |
+
+The baseline was 1.2 ms directly and 1.9 ms through the relay. Sending each ping at 5 Mbps accounts for about 0.3 ms of the difference on a direct path, and 0.8 ms on the overlay.
 
 ## In scope
 
@@ -98,7 +109,7 @@ NAT uses libslirp. An [experiment](../experiments/nat/README.md) showed it servi
 
 ## Command-line sketch
 
-The `check`, `image`, `vm` and `net` commands exist now; the last three lines are provisional.
+All of these commands exist now. `mcfabric-cli help` lists every one.
 
 ```text
 mcfabric-cli check
@@ -110,18 +121,28 @@ mcfabric-cli net start small-lan.topology
 mcfabric-cli net attach small-lan server server1
 mcfabric-cli net status small-lan
 mcfabric-cli net stop small-lan
-mcfabric-cli link set small-lan client.int1 --delay 20ms --loss 1%
-mcfabric-cli path set multi-cloud-relay aws.ap-south-2 gcp.me-central1 --rtt 200ms
-mcfabric-cli capture start small-lan client.int1 --output client.pcapng
+mcfabric-cli link show small-lan
+mcfabric-cli link set small-lan client delay=20ms loss=1%
+mcfabric-cli link set small-lan client down
+mcfabric-cli path set multi-cloud-relay aws.ap-south-2 gcp.me-central1 rtt=200ms
+mcfabric-cli capture start small-lan client client.pcap
+mcfabric-cli capture stop small-lan client
 ```
 
-An interface belongs to only one link, so naming either end is enough to identify the link.
+Settings are written as in a topology file. An interface belongs to only one link, so naming either end is enough to identify the link.
 
 ## Decisions
 
 - **Students build and configure their own VMs, including the host name.** MCFabric changes nothing inside a VM. A VM's name, its host name and its label in the topology can all differ. The one exception is a cloud image created with `--password`, which has no installer to ask these questions.
 - **Copies of a VM may share a machine ID.** DHCP identifies VMs by MAC address, so they still get different addresses.
 - **Attachments are stored with the VM**, in its `vm.conf`. A topology file never names a VM.
+
+- **A rate-limited link queues at most 100 ms of traffic** (or 32 full-size frames, if that is more), then drops frames, as a router would. The guide first proposed 4 MiB, but at the 5 Mbps in the metrics file that would add up to 7 seconds of delay and hide the delays being studied.
+
+## Known limits
+
+- **Ubuntu starts slowly on a network without a DNS server**, because it waits for one. This affects a region or router without `nat`, and a lab whose DHCP server does not offer DNS. A real isolated network does the same. Setting `optional: true` on the interface in netplan avoids it.
+- The network program uses up to one processor core while a link with delay or a rate limit is busy, and almost none otherwise.
 
 ## Open questions
 

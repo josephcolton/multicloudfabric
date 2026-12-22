@@ -54,6 +54,28 @@ int main(int argc, char **argv)
     CHECK(t->links[0].settings.loss > 0.01499 && t->links[0].settings.loss < 0.01501);
     CHECK(mcf_topology_parse(t, R S H "[links]\nr1.int1|s1.intX\na.int1|s1.intX|delay=0ms\n"));
     CHECK(!t->links[1].settings.impaired);
+    CHECK(!strcmp(t->devices[1].name, "s1"));
+
+    /* Backbones: each direction uses half of its own round trip. */
+    snprintf(path, sizeof path, "%s/multi-cloud-relay.topology", argv[1]);
+    CHECK(mcf_topology_load(t, path));
+    int aws = mcf_topology_region(t, "aws.ap-south-2"), az = mcf_topology_region(t, "azure.qatarcentral");
+    CHECK(aws >= 0 && az >= 0 && t->ifaces[aws].address == 0x0A010001 && t->region_count == 3);
+    CHECK(t->paths[0][1].settings.delay_us == 25250 && t->paths[1][0].settings.delay_us == 25310);
+    CHECK(t->paths[0][2].settings.delay_us == 75000 && t->paths[0][2].settings.bandwidth_bps == 5000000);
+    CHECK(t->ifaces[mcf_topology_find(t, "source")].lan == t->ifaces[aws].lan &&
+          t->ifaces[az].lan != t->ifaces[aws].lan && t->reservation_count == 3);
+#define B G "[backbones]\nc|C\n-region|a.x|address=10.1.0.1/24|nat\n-region|b.y|address=10.2.0.1/24\n"
+    CHECK(mcf_topology_parse(t, B "-path|a.x|b.y|rtt=200ms|loss=1%\n") && t->ifaces[2].nat &&
+          t->paths[1][0].settings.delay_us == 100000 && !t->paths[0][1].settings.bandwidth_bps);
+    snprintf(path, sizeof path, B "-metrics|%s/summary-20250202-0000.metrics|delay=rtt-ms|bandwidth=kbps\n", argv[1]);
+    bad(path, "no entry from 'a.x' to 'b.y'");
+    strcat(path, "-path|a.x|b.y|rtt=1ms|bandwidth=1gbps\n");
+    CHECK(mcf_topology_parse(t, path));
+    bad(B "-path|a.x|c.z|rtt=1ms\n", "no region 'c.z'");
+    bad(B "-metrics|none.metrics|delay=rtt-ms|bandwidth=kbps\n", "cannot be opened");
+    bad(B "-metrics|none.metrics|delay=ms|bandwidth=kbps\n", "write metrics like");
+    bad(G "[backbones]\nc|C\n-region|a|dhcp=server\n", "needs 'address='");
 
     bad("", "version=1");
     bad("[global]\nversion=2\n", "line 2: version '2'");

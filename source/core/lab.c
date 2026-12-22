@@ -69,7 +69,7 @@ int mcf_lab_running(mcf_vm_manager *m, const char *id)
 int mcf_lab_request(mcf_vm_manager *m, const char *id, const char *request, mcf_lab_line line,
                     void *context)
 {
-    char text[8192];
+    char text[8192]; /* longer than any request, or line of an answer */
     size_t used = 0;
     if (!mcf_valid_name(m, id))
         return 0;
@@ -122,6 +122,36 @@ static void remove_socket(const char *name, void *context)
         mcf_remove_file(path);
 }
 
+/* Copies a topology for a network to run from. The metrics files it uses are
+ * copied too, and the copy refers to those. */
+static int copy_topology(mcf_vm_manager *m, const char *file, const char *id, const mcf_topology *t)
+{
+    char path[MCF_PATH], line[1100], name[32];
+    int count = 0, ok = 1;
+    for (int i = 0; ok && i < t->metrics_count; i++) {
+        snprintf(name, sizeof name, "%d.metrics", i + 1);
+        ok = lab_path(m, path, id, name) &&
+             (mcf_copy_file(t->metrics[i], path) || mcf_vm_fail(m, "cannot copy %s", t->metrics[i]));
+    }
+    if (!ok || !lab_path(m, path, id, "active.topology"))
+        return 0;
+    FILE *in = fopen(file, "rb"), *out = fopen(path, "wb");
+    while (in && out && fgets(line, sizeof line, in)) {
+        char *s = line + strspn(line, " \t"), *first = strchr(s, '|');
+        char *second = first ? strchr(first + 1, '|') : NULL;
+        if (!strncmp(s, "-metrics", 8) && second)
+            fprintf(out, "-metrics|%d.metrics%s", ++count, second);
+        else
+            fputs(line, out);
+    }
+    ok = in && out && !ferror(in) && !ferror(out);
+    if (in)
+        fclose(in);
+    if (out)
+        ok = fclose(out) == 0 && ok;
+    return ok || mcf_vm_fail(m, "cannot write %s", path);
+}
+
 int mcf_lab_start(mcf_vm_manager *m, const char *file, char id[MCF_NAME])
 {
     char folder[MCF_PATH], path[MCF_PATH], here[MCF_PATH], program[MCF_PATH], log[MCF_PATH], text[1024];
@@ -161,12 +191,8 @@ int mcf_lab_start(mcf_vm_manager *m, const char *file, char id[MCF_NAME])
     }
     /* Run a copy, so that editing the file cannot disturb a running network. */
     mcf_list_dir(folder, remove_socket, folder);
-    if (!lab_path(m, path, id, "active.topology") || !lab_path(m, log, id, "network.log"))
+    if (!lab_path(m, log, id, "network.log") || !copy_topology(m, file, id, t))
         goto done;
-    if (!mcf_copy_file(file, path)) {
-        mcf_vm_fail(m, "cannot write %s", path);
-        goto done;
-    }
     const char *argv[] = {program, NULL};
     mcf_process *p = mcf_spawn(argv, folder, log);
     if (!p) {

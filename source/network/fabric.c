@@ -38,7 +38,11 @@ struct mcf_fabric {
     mcf_fabric_callbacks callbacks;
     void *context;
     uint32_t internet_dns;
-    int64_t now;
+    int64_t now, now_ns;
+    mcf_shaper shaper;
+    mcf_pipe links[MCF_MAX_LINKS][2]; /* from a to b, and from b to a */
+    mcf_pipe *paths; /* region_count rows, by region sent from, of as many columns */
+    uint8_t capturing[MCF_MAX_IFACES];
     switch_state *switches[MCF_MAX_DEVICES];
     router_state *routers[MCF_MAX_DEVICES];
     mcf_dhcp *dhcp[MCF_MAX_IFACES];
@@ -48,12 +52,38 @@ struct mcf_fabric {
 static const uint8_t broadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 static void arrive(mcf_fabric *f, int iface, const uint8_t *frame, size_t n);
+static void reach_region(mcf_fabric *f, int iface, uint8_t *p, size_t n);
+
+static void set_time(mcf_fabric *f, int64_t now)
+{
+    f->now_ns = now;
+    f->now = now / 1000000;
+}
+
+static void capture(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
+{
+    if (f->capturing[iface] && f->callbacks.captured)
+        f->callbacks.captured(f->context, iface, frame, n, f->now_ns);
+}
+
+mcf_pipe *mcf_fabric_link(mcf_fabric *f, int from)
+{
+    int link = f->t->ifaces[from].link;
+    return link < 0 ? NULL : &f->links[link][f->t->links[link].b == from];
+}
+
+mcf_pipe *mcf_fabric_path(mcf_fabric *f, int from, int to)
+{
+    return &f->paths[f->t->ifaces[from].region * f->t->region_count + f->t->ifaces[to].region];
+}
 
 /* Sends a frame out of an interface, along its link to the other end. */
 static void leave(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
 {
+    mcf_pipe *pipe = mcf_fabric_link(f, iface);
     int peer = mcf_topology_peer(f->t, iface);
-    if (peer >= 0)
+    capture(f, iface, frame, n);
+    if (pipe && mcf_shaper_push(&f->shaper, pipe, peer, frame, n, f->now_ns))
         arrive(f, peer, frame, n);
 }
 
@@ -210,6 +240,14 @@ static void learn_neighbor(mcf_fabric *f, int iface, uint32_t ip, const uint8_t 
     }
 }
 
+/* Sends a packet from one region of a backbone to another. */
+static void cross_backbone(mcf_fabric *f, int from, int to, uint8_t *p, size_t n)
+{
+    /* Targets below zero are regions; the others are the far ends of links. */
+    if (mcf_shaper_push(&f->shaper, mcf_fabric_path(f, from, to), -1 - to, p, n, f->now_ns))
+        reach_region(f, to, p, n);
+}
+
 /* --- Router: packets --------------------------------------------------------- */
 
 static void route(mcf_fabric *f, int device, int from, uint8_t *p, size_t n);
@@ -231,8 +269,14 @@ static int own_address(const mcf_fabric *f, int device, uint32_t ip)
     return i >= 0 && f->t->ifaces[i].address == ip;
 }
 
-/* Tells the sender of p why it could not be delivered. */
-static void send_error(mcf_fabric *f, int device, uint8_t type, uint8_t code, const uint8_t *p,
+static int is_backbone(const mcf_fabric *f, int device)
+{
+    return f->t->devices[device].type == MCF_BACKBONE;
+}
+
+/* Tells the sender of p why it could not be delivered. 'at' is the interface
+ * where that was noticed, which matters only on a backbone, or -1. */
+static void send_error(mcf_fabric *f, int device, int at, uint8_t type, uint8_t code, const uint8_t *p,
                        size_t n)
 {
     router_state *r = f->routers[device];
@@ -259,8 +303,14 @@ static void send_error(mcf_fabric *f, int device, uint8_t type, uint8_t code, co
     icmp[1] = code;
     memcpy(icmp + 8, p + MCF_ETH, quote);
     mcf_put16(icmp + 2, mcf_checksum(mcf_sum(0, icmp, 8 + quote)));
-    mcf_ip_header(e, broadcast, broadcast, MCF_ICMP, f->t->ifaces[out].address, source, 8 + quote);
-    send_to_neighbor(f, out, source, e, MCF_ETH + MCF_IP_HEADER + 8 + quote);
+    int far = is_backbone(f, device) && at >= 0 && at != out;
+    mcf_ip_header(e, broadcast, broadcast, MCF_ICMP, f->t->ifaces[far ? at : out].address, source,
+                  8 + quote);
+    n = MCF_ETH + MCF_IP_HEADER + 8 + quote;
+    if (far)
+        cross_backbone(f, at, out, e, n);
+    else
+        send_to_neighbor(f, out, source, e, n);
 }
 
 static int address_taken(void *context, uint32_t ip, const uint8_t mac[6])
@@ -326,6 +376,14 @@ static void rewrite_address(uint8_t *p, size_t n, size_t offset, uint32_t ip)
     }
 }
 
+/* May this address use the internet? Only lab machines may, since replies must
+ * find them again. On a backbone, each region has its own setting. */
+static int has_nat(const mcf_fabric *f, int device, uint32_t source)
+{
+    int i = iface_toward(f, device, source);
+    return i >= 0 && (is_backbone(f, device) ? f->t->ifaces[i].nat : f->routers[device]->nat);
+}
+
 /* A packet addressed to the router itself. */
 static void to_router(mcf_fabric *f, int device, int iface, uint8_t *p, size_t n)
 {
@@ -342,25 +400,27 @@ static void to_router(mcf_fabric *f, int device, int iface, uint8_t *p, size_t n
         mcf_put32(p + 26, dest);
         mcf_put32(p + 30, source);
         p[22] = 65; /* routing it lowers this to the usual 64 */
-        route(f, device, -1, p, n);
+        route(f, device, iface, p, n);
         return;
     }
     if (n >= l4 + 8 && !fragment && (p[23] == MCF_UDP || p[23] == MCF_TCP)) {
         uint16_t port = mcf_get16(p + l4 + 2);
-        if (p[23] == MCF_UDP && port == 67 && f->dhcp[iface]) {
+        if (p[23] == MCF_UDP && port == 67 && f->dhcp[iface] &&
+            (!source || iface_toward(f, device, source) == iface)) {
             size_t length = mcf_get16(p + l4 + 4);
             if (length >= 8 && l4 + length <= n)
                 handle_dhcp(f, iface, p + l4 + 8, length - 8);
             return;
         }
-        if (port == 53 && f->routers[device]->nat && dest == f->t->ifaces[iface].address) {
+        if (port == 53 && has_nat(f, device, source) && dest == f->t->ifaces[iface].address &&
+            (!is_backbone(f, device) || iface_toward(f, device, source) == iface)) {
             rewrite_address(p, n, 30, f->internet_dns);
             f->callbacks.to_internet(f->context, device, p, n);
             return;
         }
     }
     if (dest != 0xFFFFFFFFu)
-        send_error(f, device, 3, 3, p, n); /* "port unreachable": connection refused */
+        send_error(f, device, iface, 3, 3, p, n); /* "port unreachable": connection refused */
 }
 
 /* Addresses that must never be looked for outside the lab, because they could
@@ -377,23 +437,22 @@ static int is_private(uint32_t ip)
     return 0;
 }
 
-/* Forwards a packet. 'from' is -1 if the router made it, or -2 if it came
- * from the internet. */
+/* Forwards a packet that is at interface 'from', or -1 if it came from the
+ * internet. */
 static void route(mcf_fabric *f, int device, int from, uint8_t *p, size_t n)
 {
     uint32_t source = mcf_get32(p + 26), dest = mcf_get32(p + 30);
     size_t header = (size_t)(p[14] & 15) * 4;
     if (p[22] <= 1) {
-        send_error(f, device, 11, 0, p, n);
+        send_error(f, device, from, 11, 0, p, n);
         return;
     }
     int out = iface_toward(f, device, dest);
     if (out < 0) {
-        /* Only lab machines may use NAT, since replies must find them again. */
-        if (from == -2 || !f->routers[device]->nat || iface_toward(f, device, source) < 0)
-            send_error(f, device, 3, 0, p, n);
+        if (from < 0 || !has_nat(f, device, source))
+            send_error(f, device, from, 3, 0, p, n);
         else if (is_private(dest))
-            send_error(f, device, 3, 13, p, n);
+            send_error(f, device, from, 3, 13, p, n);
         else
             goto forward;
         return;
@@ -407,8 +466,20 @@ forward:
     mcf_put16(p + 24, mcf_checksum(mcf_sum(0, p + MCF_ETH, header)));
     if (out < 0)
         f->callbacks.to_internet(f->context, device, p, n);
+    else if (is_backbone(f, device) && from >= 0 && from != out)
+        cross_backbone(f, from, out, p, n);
     else
         send_to_neighbor(f, out, dest, p, n);
+}
+
+/* A packet has crossed the backbone to a region. */
+static void reach_region(mcf_fabric *f, int iface, uint8_t *p, size_t n)
+{
+    int device = f->t->ifaces[iface].device;
+    if (own_address(f, device, mcf_get32(p + 30)))
+        to_router(f, device, iface, p, n);
+    else
+        send_to_neighbor(f, iface, mcf_get32(p + 30), p, n);
 }
 
 /* Checks an IPv4 packet and trims Ethernet padding. Returns 0 if it is bad. */
@@ -450,8 +521,13 @@ static void router_frame(mcf_fabric *f, int iface, const uint8_t *frame, size_t 
         to_router(f, i->device, iface, p, n);
     else if (!for_me || dest >> 28 == 14 || source >> 28 == 14 || source == 0)
         return;
-    else if (own_address(f, i->device, dest))
-        to_router(f, i->device, iface, p, n);
+    else if (own_address(f, i->device, dest)) {
+        int out = iface_toward(f, i->device, dest);
+        if (is_backbone(f, i->device) && out != iface)
+            cross_backbone(f, iface, out, p, n); /* a gateway is in its region */
+        else
+            to_router(f, i->device, iface, p, n);
+    }
     else
         route(f, i->device, iface, p, n);
 }
@@ -460,11 +536,14 @@ static void router_frame(mcf_fabric *f, int iface, const uint8_t *frame, size_t 
 
 static void arrive(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
 {
+    capture(f, iface, frame, n);
     switch (f->t->devices[f->t->ifaces[iface].device].type) {
     case MCF_SWITCH:
+    case MCF_REGION:
         switch_frame(f, iface, frame, n);
         break;
     case MCF_ROUTER:
+    case MCF_BACKBONE:
         router_frame(f, iface, frame, n);
         break;
     case MCF_HOST:
@@ -475,19 +554,29 @@ static void arrive(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
 }
 
 mcf_fabric *mcf_fabric_new(const mcf_topology *t, const mcf_fabric_callbacks *callbacks,
-                           void *context, uint32_t internet_dns)
+                           void *context, uint32_t internet_dns, uint64_t seed)
 {
     mcf_fabric *f = calloc(1, sizeof *f);
     if (!f)
         return NULL;
+    mcf_shaper_init(&f->shaper, seed);
     f->t = t;
     f->callbacks = *callbacks;
     f->context = context;
     f->internet_dns = internet_dns;
+    size_t regions = (size_t)t->region_count;
+    f->paths = calloc(regions * regions + 1, sizeof *f->paths);
+    if (!f->paths)
+        goto fail;
+    for (size_t a = 0; a < regions; a++)
+        for (size_t b = 0; b < regions; b++)
+            f->paths[a * regions + b].settings = t->paths[a][b].settings;
+    for (int i = 0; i < t->link_count; i++)
+        f->links[i][0].settings = f->links[i][1].settings = t->links[i].settings;
     for (int i = 0; i < t->device_count; i++) {
-        if (t->devices[i].type == MCF_SWITCH && !(f->switches[i] = calloc(1, sizeof(switch_state))))
+        if (mcf_is_switch(t, i) && !(f->switches[i] = calloc(1, sizeof(switch_state))))
             goto fail;
-        if (t->devices[i].type == MCF_ROUTER && !(f->routers[i] = calloc(1, sizeof(router_state))))
+        if (mcf_is_router(t, i) && !(f->routers[i] = calloc(1, sizeof(router_state))))
             goto fail;
     }
     for (int i = 0; i < t->iface_count; i++)
@@ -504,7 +593,7 @@ mcf_fabric *mcf_fabric_new(const mcf_topology *t, const mcf_fabric_callbacks *ca
         d->mask = x->mask;
         d->first = x->first;
         d->last = x->last;
-        d->give_dns = f->routers[x->device]->nat;
+        d->give_dns = has_nat(f, x->device, x->address);
         d->taken = address_taken;
         d->context = f;
     }
@@ -526,13 +615,15 @@ void mcf_fabric_free(mcf_fabric *f)
     }
     for (int i = 0; i < f->t->iface_count; i++)
         free(f->dhcp[i]);
+    mcf_shaper_free(&f->shaper);
+    free(f->paths);
     free(f);
 }
 
 void mcf_fabric_from_host(mcf_fabric *f, int iface, const uint8_t *frame, size_t n, int64_t now)
 {
     mcf_host_status *h = &f->hosts[iface];
-    f->now = now;
+    set_time(f, now);
     if (n < MCF_ETH || n > MCF_ETH_MAX)
         return;
     h->frames_in++;
@@ -555,7 +646,7 @@ void mcf_fabric_from_host(mcf_fabric *f, int iface, const uint8_t *frame, size_t
 void mcf_fabric_from_internet(mcf_fabric *f, int device, const uint8_t *frame, size_t n, int64_t now)
 {
     uint8_t p[MCF_ETH_MAX];
-    f->now = now;
+    set_time(f, now);
     if (n > sizeof p || !(n = check_packet(frame, n)))
         return;
     memcpy(p, frame, n);
@@ -563,12 +654,32 @@ void mcf_fabric_from_internet(mcf_fabric *f, int device, const uint8_t *frame, s
     int out = iface_toward(f, device, mcf_get32(p + 30));
     if (mcf_get32(p + 26) == f->internet_dns && out >= 0)
         rewrite_address(p, n, 26, f->t->ifaces[out].address);
-    route(f, device, -2, p, n);
+    route(f, device, -1, p, n);
 }
 
-void mcf_fabric_tick(mcf_fabric *f, int64_t now)
+int64_t mcf_fabric_next(const mcf_fabric *f) { return mcf_shaper_next(&f->shaper); }
+
+void mcf_fabric_run(mcf_fabric *f, int64_t now)
 {
-    f->now = now;
+    mcf_shaped_frame *s;
+    while ((s = mcf_shaper_pop(&f->shaper, now)) != NULL) {
+        /* Continue from when it was due, so that being late does not add up
+         * along a path of several links. */
+        set_time(f, s->due);
+        if (s->target >= 0)
+            arrive(f, s->target, s->data, s->length);
+        else
+            reach_region(f, -1 - s->target, s->data, s->length);
+        free(s);
+    }
+}
+
+void mcf_fabric_capture(mcf_fabric *f, int iface, int on) { f->capturing[iface] = on != 0; }
+
+void mcf_fabric_tick(mcf_fabric *f, int64_t now_ns)
+{
+    set_time(f, now_ns);
+    int64_t now = f->now;
     for (int d = 0; d < f->t->device_count; d++) {
         router_state *r = f->routers[d];
         for (int i = 0; r && i < NEIGHBORS; i++) {
@@ -584,13 +695,13 @@ void mcf_fabric_tick(mcf_fabric *f, int64_t now)
             /* Nobody answered: report "host unreachable" and forget it. */
             uint8_t *packets[WAITING];
             size_t lengths[WAITING];
-            int count = e->waiting;
+            int count = e->waiting, iface = e->iface;
             memcpy(packets, e->packets, sizeof packets);
             memcpy(lengths, e->lengths, sizeof lengths);
             e->waiting = 0;
             e->used = 0;
             for (int k = 0; k < count; k++) {
-                send_error(f, d, 3, 1, packets[k], lengths[k]);
+                send_error(f, d, iface, 3, 1, packets[k], lengths[k]);
                 free(packets[k]);
             }
         }

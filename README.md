@@ -63,6 +63,26 @@ VMs can reach the internet through a router with a `nat` interface, but not this
 
 Test it with `python tests/vm/test_net.py`, which needs the cloud image described below, about 5 GB of free memory and about 90 seconds.
 
+## Change links and emulate clouds
+
+Links can be changed while they are in use, by naming the host at either end:
+
+```text
+mcfabric-cli link set small-network client delay=20ms loss=1%
+mcfabric-cli link set small-network client down       # or up, or reset
+mcfabric-cli link show small-network                  # settings and frame counts
+mcfabric-cli capture start small-network client client.pcap    # open it in Wireshark
+mcfabric-cli capture stop small-network client
+```
+
+A backbone connects cloud regions, using delays and bandwidths from a metrics file. See [multi-cloud-relay.topology](docs/examples/multi-cloud-relay.topology). To change the path between two regions:
+
+```text
+mcfabric-cli path set multi-cloud-relay aws.ap-south-2 gcp.me-central1 rtt=200ms
+```
+
+Test it with `python tests/vm/test_clouds.py`, which takes about 90 seconds.
+
 ## Test a single cable
 
 This needs QEMU, and the Ubuntu cloud image `ubuntu-26.04-server-cloudimg-amd64.img` in `D:\vm\mcfabric\images` (on Linux, `~/mcfabric-vms/images`).

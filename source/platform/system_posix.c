@@ -97,12 +97,16 @@ void mcf_sleep(unsigned milliseconds)
     nanosleep(&t, NULL);
 }
 
-int64_t mcf_clock_ms(void)
+int64_t mcf_clock_ns(void)
 {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
+
+int64_t mcf_clock_ms(void) { return mcf_clock_ns() / 1000000; }
+
+void mcf_precise_waits(void) {} /* Linux needs nothing for this */
 
 int64_t mcf_free_memory(void)
 {

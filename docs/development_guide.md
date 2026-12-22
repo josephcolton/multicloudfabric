@@ -159,7 +159,7 @@ Topologies use the text format in [`topology_format.md`](topology_format.md). Ex
 
 The loader converts files to one internal model, which is also what the JSON API exposes. Internally, rates are **bits per second**, packet loss is a fraction from 0 to 1, delays are integer microseconds and queue sizes are bytes. Conversion is explicit: 1 Mbps = 1,000,000 bps; 1 ms = 1,000 us; 1% = 0.01. Round-trip delays are halved for each direction.
 
-Omitted settings: rate unlimited, delay/jitter/loss zero, finite safety queue limit (proposed 4 MiB/direction, validated against host capacity). Unknown format versions reject clearly. Errors give the file and line number. Save via temporary file + atomic replace and backup, with platform-specific durability, and keep the user's comments and ordering. Paths are relative to the topology file. VM attachments are stored separately, and a missing VM is reported as unresolved, not silently replaced.
+Omitted settings: rate unlimited, delay/jitter/loss zero, finite queue limit (100 ms of traffic per direction; see the decisions in `mvp.md`). Unknown format versions reject clearly. Errors give the file and line number. Save via temporary file + atomic replace and backup, with platform-specific durability, and keep the user's comments and ordering. Paths are relative to the topology file. VM attachments are stored separately, and a missing VM is reported as unresolved, not silently replaced.
 
 ## 5. Network data plane
 

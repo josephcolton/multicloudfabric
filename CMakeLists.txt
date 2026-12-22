@@ -16,6 +16,7 @@ add_library(mcfabric STATIC
   source/topology/topology.c
   source/network/dhcp.c
   source/network/fabric.c
+  source/network/shaper.c
   source/network/transport/frame_stream.c
   source/network/transport/wire.c
   source/platform/net.c
@@ -28,7 +29,7 @@ target_include_directories(mcfabric PUBLIC source)
 target_compile_options(mcfabric PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror)
 if(WIN32)
   target_compile_definitions(mcfabric PUBLIC _WIN32_WINNT=0x0A00)
-  target_link_libraries(mcfabric PUBLIC ws2_32 bcrypt)
+  target_link_libraries(mcfabric PUBLIC ws2_32 bcrypt winmm)
 else()
   target_compile_definitions(mcfabric PUBLIC _POSIX_C_SOURCE=200809L)
 endif()
@@ -53,6 +54,7 @@ target_include_directories(mcfabricd SYSTEM PRIVATE ${SLIRP_INCLUDE})
 target_link_libraries(mcfabricd PRIVATE mcfabric ${SLIRP_LIBRARY})
 target_compile_options(mcfabricd PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Werror)
 if(WIN32)
+  target_sources(mcfabricd PRIVATE source/cli/windows.rc)
   # Windows looks for libraries next to the program.
   get_filename_component(compiler_folder ${CMAKE_C_COMPILER} DIRECTORY)
   foreach(name libslirp-0 libglib-2.0-0 libpcre2-8-0 libintl-8 libiconv-2)

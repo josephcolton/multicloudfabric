@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "network/fabric.h"
 #include "network/nat.h"
@@ -21,7 +22,7 @@
 #include "platform/system.h"
 #include "topology/topology.h"
 
-enum { MAX_FDS = 2048, TICK_MS = 200, CONTROL_MS = 2000 };
+enum { MAX_FDS = 4096, MAX_CAPTURES = 16, MAX_WORDS = 12, TICK_MS = 200, CONTROL_MS = 2000 };
 
 typedef struct {
     int iface;
@@ -38,10 +39,13 @@ static host_port ports[MCF_MAX_IFACES];
 static int port_count, port_of[MCF_MAX_IFACES];
 static mcf_pollfd fds[MAX_FDS];
 static mcf_socket control = MCF_NO_SOCKET, visitor = MCF_NO_SOCKET;
-static char request[64];
+static char request[2048];
 static size_t request_length;
 static int64_t visitor_since;
 static volatile sig_atomic_t stopping;
+
+typedef struct { FILE *file; int iface; uint64_t frames; } capture;
+static capture captures[MAX_CAPTURES];
 
 static void on_signal(int number) { (void)number; stopping = 1; }
 
@@ -64,7 +68,7 @@ static void to_internet(void *context, int device, const uint8_t *frame, size_t 
 static void from_internet(void *context, int device, const uint8_t *frame, size_t length)
 {
     (void)context;
-    mcf_fabric_from_internet(fabric, device, frame, length, mcf_clock_ms());
+    mcf_fabric_from_internet(fabric, device, frame, length, mcf_clock_ns());
 }
 
 static void unplug(host_port *p)
@@ -103,7 +107,7 @@ static void receive(host_port *p)
     if (n <= 0)
         return;
     mcf_stream_commit(p->in, (size_t)n);
-    int64_t now = mcf_clock_ms();
+    int64_t now = mcf_clock_ns();
     mcf_frame_result r;
     while ((r = mcf_stream_peek_frame(p->in, &frame, &length)) == MCF_FRAME_READY) {
         mcf_fabric_from_host(fabric, p->iface, frame, length, now);
@@ -124,6 +128,78 @@ static void transmit(host_port *p)
         else
             return;
     }
+}
+
+/* --- Packet capture ---------------------------------------------------------- */
+
+/* Writes numbers the way this computer stores them; the first number in the
+ * file tells Wireshark which way that is. */
+static void write_words(FILE *file, const uint32_t *words, size_t count)
+{
+    fwrite(words, sizeof *words, count, file);
+}
+
+static void end_capture(capture *c)
+{
+    fclose(c->file);
+    c->file = NULL;
+    for (int i = 0; i < MAX_CAPTURES; i++)
+        if (captures[i].file && captures[i].iface == c->iface)
+            return;
+    mcf_fabric_capture(fabric, c->iface, 0);
+}
+
+static void on_frame(void *context, int iface, const uint8_t *frame, size_t length, int64_t now)
+{
+    /* Frames carry the network's own steady clock; show it as a time of day. */
+    static int64_t offset;
+    (void)context;
+    if (!offset) {
+        struct timespec t;
+        timespec_get(&t, TIME_UTC);
+        offset = (int64_t)t.tv_sec * 1000000000 + t.tv_nsec - mcf_clock_ns();
+    }
+    int64_t at = now + offset;
+    const uint32_t header[4] = {(uint32_t)(at / 1000000000), (uint32_t)(at % 1000000000),
+                                (uint32_t)length, (uint32_t)length};
+    for (int i = 0; i < MAX_CAPTURES; i++)
+        if (captures[i].file && captures[i].iface == iface) {
+            write_words(captures[i].file, header, 4);
+            fwrite(frame, 1, length, captures[i].file);
+            captures[i].frames++;
+        }
+}
+
+/* Lets a capture be opened while it is running, and stops it if the disk is full. */
+static void flush_captures(void)
+{
+    for (int i = 0; i < MAX_CAPTURES; i++)
+        if (captures[i].file && (fflush(captures[i].file) != 0 || ferror(captures[i].file)))
+            end_capture(&captures[i]);
+}
+
+static const char *start_capture(int iface, const char *path)
+{
+    /* The classic pcap format, with nanoseconds: magic, version, two unused
+     * fields, longest frame, and Ethernet. */
+    static const uint32_t start[6] = {0xA1B23C4D, 0x00040002, 0, 0, 65535, 1};
+    capture *free_slot = NULL;
+    for (int i = 0; i < MAX_CAPTURES; i++) {
+        if (captures[i].file && captures[i].iface == iface)
+            return "this interface is already being captured";
+        if (!captures[i].file)
+            free_slot = &captures[i];
+    }
+    if (!free_slot)
+        return "too many captures are running";
+    FILE *file = fopen(path, "wbx");
+    if (!file)
+        return "the capture file cannot be created; it must not exist yet";
+    write_words(file, start, 6);
+    *free_slot = (capture){file, iface, 0};
+    mcf_fabric_capture(fabric, iface, 1);
+    fflush(file);
+    return NULL;
 }
 
 /* --- Control connection ---------------------------------------------------- */
@@ -167,6 +243,123 @@ static void say_status(void)
     }
 }
 
+/* Describes one direction of a link or path. */
+static void say_pipe(const char *kind, const char *from, const char *to, const mcf_pipe *p)
+{
+    char line[512], settings[128];
+    mcf_settings_format(settings, sizeof settings, &p->settings);
+    snprintf(line, sizeof line, "%s|%s|%s|%s|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "\n", kind, from, to,
+             p->down ? "down" : settings, p->passed, p->lost, p->dropped);
+    say(line);
+}
+
+static const char *region_of(int iface)
+{
+    return topology->devices[topology->ifaces[mcf_topology_peer(topology, iface)].device].name;
+}
+
+static int is_region(int iface)
+{
+    return topology->devices[topology->ifaces[iface].device].type == MCF_BACKBONE;
+}
+
+static void say_links(void)
+{
+    char end[2][MCF_DEVICE_NAME + MCF_IFACE_NAME + 1];
+    for (int i = 0; i < topology->link_count; i++) {
+        int side[2] = {topology->links[i].a, topology->links[i].b};
+        if (is_region(side[0]))
+            continue; /* a region's connection to its own backbone */
+        for (int k = 0; k < 2; k++)
+            snprintf(end[k], sizeof end[k], "%s.%s",
+                     topology->devices[topology->ifaces[side[k]].device].name,
+                     topology->ifaces[side[k]].name);
+        for (int k = 0; k < 2; k++)
+            say_pipe("link", end[k], end[!k], mcf_fabric_link(fabric, side[k]));
+    }
+    for (int a = 0; a < topology->iface_count; a++)
+        for (int b = 0; is_region(a) && b < topology->iface_count; b++)
+            if (a != b && topology->ifaces[a].device == topology->ifaces[b].device)
+                say_pipe("path", region_of(a), region_of(b), mcf_fabric_path(fabric, a, b));
+}
+
+/* Applies changes to both directions, or to neither if one is not valid. */
+static const char *change(mcf_pipe *pipes[2], const mcf_link_settings *original[2], char **word,
+                          int count)
+{
+    mcf_link_settings s[2] = {pipes[0]->settings, pipes[1]->settings};
+    int down = pipes[0]->down, delays = 0;
+    if (count == 0)
+        return "nothing to change was given";
+    for (int i = 0; i < count; i++) {
+        delays += !strncmp(word[i], "delay=", 6) || !strncmp(word[i], "rtt=", 4);
+        if (!strcmp(word[i], "down") || !strcmp(word[i], "up")) {
+            down = word[i][0] == 'd';
+        } else if (!strcmp(word[i], "reset")) {
+            s[0] = *original[0];
+            s[1] = *original[1];
+            down = 0;
+        } else if (!mcf_settings_apply(&s[0], word[i]) || !mcf_settings_apply(&s[1], word[i])) {
+            return "a setting is not valid; write settings as in a topology file, such as "
+                   "delay=20ms, loss=1% or bandwidth=10mbps";
+        }
+    }
+    if (delays > 1)
+        return "use only one of 'delay' and 'rtt'";
+    for (int k = 0; k < 2; k++) {
+        pipes[k]->settings = s[k];
+        pipes[k]->down = down;
+    }
+    return NULL;
+}
+
+/* Carries out a request, returning what was wrong with it or NULL. */
+static const char *obey(char **word, int count)
+{
+    if (count == 1 && !strcmp(word[0], "status")) {
+        say_status();
+    } else if (count == 1 && !strcmp(word[0], "links")) {
+        say_links();
+    } else if (count == 1 && !strcmp(word[0], "stop")) {
+        stopping = 1;
+    } else if (count >= 2 && !strcmp(word[0], "link")) {
+        int i = mcf_topology_find(topology, word[1]);
+        if (i < 0 || topology->ifaces[i].link < 0)
+            return "there is no link at that interface";
+        const mcf_link *link = &topology->links[topology->ifaces[i].link];
+        mcf_pipe *pipes[2] = {mcf_fabric_link(fabric, link->a), mcf_fabric_link(fabric, link->b)};
+        const mcf_link_settings *original[2] = {&link->settings, &link->settings};
+        return change(pipes, original, word + 2, count - 2);
+    } else if (count >= 3 && !strcmp(word[0], "path")) {
+        int a = mcf_topology_region(topology, word[1]), b = mcf_topology_region(topology, word[2]);
+        if (a < 0 || b < 0 || a == b || topology->ifaces[a].device != topology->ifaces[b].device)
+            return "those are not two regions of one backbone";
+        mcf_pipe *pipes[2] = {mcf_fabric_path(fabric, a, b), mcf_fabric_path(fabric, b, a)};
+        int x = topology->ifaces[a].region, y = topology->ifaces[b].region;
+        const mcf_link_settings *original[2] = {&topology->paths[x][y].settings,
+                                                &topology->paths[y][x].settings};
+        return change(pipes, original, word + 3, count - 3);
+    } else if (count >= 2 && !strcmp(word[0], "capture")) {
+        int i = mcf_topology_find(topology, word[1]);
+        if (i < 0 || topology->ifaces[i].link < 0)
+            return "there is no link at that interface";
+        if (count == 3)
+            return start_capture(i, word[2]);
+        for (int k = 0; k < MAX_CAPTURES; k++)
+            if (captures[k].file && captures[k].iface == i) {
+                char line[64];
+                snprintf(line, sizeof line, "captured|%" PRIu64 "\n", captures[k].frames);
+                end_capture(&captures[k]);
+                say(line);
+                return NULL;
+            }
+        return "that interface is not being captured";
+    } else {
+        return "unknown request";
+    }
+    return NULL;
+}
+
 static void end_visit(void)
 {
     mcf_net_close(visitor);
@@ -186,14 +379,36 @@ static void serve_visitor(void)
         return;
     if (end) {
         *end = '\0';
-        if (!strcmp(request, "status"))
-            say_status();
-        else if (!strcmp(request, "stop"))
-            stopping = 1;
-        else
-            say("error|unknown request\n");
+        char *word[MAX_WORDS], *s = request, answer[256];
+        int count = 0;
+        while (s && count < MAX_WORDS) {
+            word[count++] = s;
+            if ((s = strchr(s, '|')) != NULL)
+                *s++ = '\0';
+        }
+        const char *error = s ? "the request is too long" : obey(word, count);
+        if (error) {
+            snprintf(answer, sizeof answer, "error|%s\n", error);
+            say(answer);
+        }
     }
     end_visit();
+}
+
+/* How long to wait for frames, given that a delayed one may be due sooner.
+ * The last part is spent checking repeatedly, because waits are not precise. */
+static int wait_ms(int most)
+{
+    static int precise;
+    int64_t next = mcf_fabric_next(fabric);
+    if (next == INT64_MAX)
+        return most;
+    if (!precise) {
+        mcf_precise_waits();
+        precise = 1;
+    }
+    int64_t ms = (next - mcf_clock_ns()) / 1000000 - 1;
+    return ms < 0 ? 0 : ms < most ? (int)ms : most;
 }
 
 /* --- Main -------------------------------------------------------------------- */
@@ -258,7 +473,7 @@ static void run(void)
             if (nats[d])
                 mcf_nat_before_poll(nats[d], fds, &count, MAX_FDS, &timeout);
 
-        int n = mcf_net_poll(fds, (unsigned)count, timeout);
+        int n = mcf_net_poll(fds, (unsigned)count, wait_ms(timeout));
         for (int d = 0; d < topology->device_count; d++)
             if (nats[d])
                 mcf_nat_after_poll(nats[d], fds, n < 0);
@@ -272,9 +487,11 @@ static void run(void)
         }
         int64_t now = mcf_clock_ms();
         if (now >= next_tick) {
-            mcf_fabric_tick(fabric, now);
+            mcf_fabric_tick(fabric, now * 1000000);
+            flush_captures();
             next_tick = now + TICK_MS;
         }
+        mcf_fabric_run(fabric, mcf_clock_ns());
         for (int i = 0; i < port_count; i++)
             transmit(&ports[i]);
         if (n > 0 && fds[control_fd].revents) {
@@ -293,7 +510,7 @@ static void run(void)
 
 int main(void)
 {
-    static const mcf_fabric_callbacks callbacks = {to_host, to_internet};
+    static const mcf_fabric_callbacks callbacks = {to_host, to_internet, on_frame};
     int result = 1;
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
@@ -305,11 +522,13 @@ int main(void)
         return 1;
     }
     uint32_t nat_network = choose_nat_network();
-    fabric = mcf_fabric_new(topology, &callbacks, NULL, mcf_nat_dns(nat_network));
+    uint64_t seed = 0;
+    mcf_random(&seed, sizeof seed);
+    fabric = mcf_fabric_new(topology, &callbacks, NULL, mcf_nat_dns(nat_network), seed);
     int ok = fabric != NULL;
     for (int i = 0; ok && i < topology->iface_count; i++) {
         int device = topology->ifaces[i].device;
-        if (topology->ifaces[i].nat &&
+        if (topology->ifaces[i].nat && !nats[device] &&
             !(nats[device] = mcf_nat_new(nat_network, device, from_internet, NULL))) {
             fprintf(stderr, "cannot start internet access\n");
             ok = 0;
@@ -319,10 +538,11 @@ int main(void)
         run();
         result = 0;
     }
+    for (int i = 0; i < MAX_CAPTURES; i++)
+        if (captures[i].file)
+            end_capture(&captures[i]);
     if (visitor != MCF_NO_SOCKET)
         end_visit();
-    mcf_net_close(control);
-    mcf_remove_file("control.sock");
     for (int i = 0; i < port_count; i++) {
         if (ports[i].peer != MCF_NO_SOCKET)
             unplug(&ports[i]);
@@ -333,6 +553,11 @@ int main(void)
         mcf_nat_free(nats[d]);
     mcf_fabric_free(fabric);
     free(topology);
+    /* Last, because the network may be started again as soon as this is gone. */
+    if (control != MCF_NO_SOCKET) {
+        mcf_remove_file("control.sock");
+        mcf_net_close(control);
+    }
     mcf_net_stop();
     return result;
 }

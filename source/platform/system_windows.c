@@ -102,7 +102,28 @@ int mcf_random(void *data, size_t length)
 
 void mcf_sleep(unsigned milliseconds) { Sleep(milliseconds); }
 
-int64_t mcf_clock_ms(void) { return (int64_t)GetTickCount64(); }
+int64_t mcf_clock_ns(void)
+{
+    static LARGE_INTEGER rate;
+    LARGE_INTEGER now;
+    if (!rate.QuadPart)
+        QueryPerformanceFrequency(&rate);
+    QueryPerformanceCounter(&now);
+    /* In two parts, because the whole product would overflow. */
+    return now.QuadPart / rate.QuadPart * 1000000000 +
+           now.QuadPart % rate.QuadPart * 1000000000 / rate.QuadPart;
+}
+
+int64_t mcf_clock_ms(void) { return mcf_clock_ns() / 1000000; }
+
+void mcf_precise_waits(void)
+{
+    /* Windows 11 otherwise ignores the request from programs without a window. */
+    PROCESS_POWER_THROTTLING_STATE state = {PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                                            PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, 0};
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof state);
+    timeBeginPeriod(1);
+}
 
 int64_t mcf_free_memory(void)
 {

@@ -41,6 +41,18 @@ static const char usage[] =
     "  net stop NETWORK\n"
     "  net attach NETWORK HOST VM  plug a stopped VM in at one of the hosts\n"
     "  net detach VM               unplug it, and give it internet access directly\n"
+    "  link show NETWORK           show every link: its settings, and frames delivered,\n"
+    "                              lost on purpose, and dropped\n"
+    "  link set NETWORK HOST CHANGE...\n"
+    "                              change a link while it is in use, naming either end.\n"
+    "                              CHANGE is a setting as in a topology file, such as\n"
+    "                              delay=20ms, loss=1% or bandwidth=10mbps; or down, up,\n"
+    "                              or reset, which returns to the topology file's settings\n"
+    "  path set NETWORK REGION REGION CHANGE...\n"
+    "                              the same between two regions of a backbone\n"
+    "  capture start NETWORK HOST FILE\n"
+    "                              record a link's traffic in a file for Wireshark\n"
+    "  capture stop NETWORK HOST\n"
     "A network is named after its file: small-lan.topology becomes small-lan.\n"
     "\n"
     "Files are kept in --home, or MCFABRIC_HOME, or your user data folder.\n";
@@ -344,30 +356,104 @@ static void print_network(const char *name, void *count)
     ++*(int *)count;
 }
 
+static void print_link(void *context, char *line)
+{
+    char *field[7], *s = line, ends[128];
+    int n = 0;
+    (void)context;
+    for (; s && n < 7; n++) {
+        field[n] = s;
+        if ((s = strchr(s, '|')) != NULL)
+            *s++ = '\0';
+    }
+    if (n < 7)
+        return;
+    snprintf(ends, sizeof ends, "%s -> %s", field[1], field[2]);
+    printf("%-42s %10s %8s %8s  %s\n", ends, field[4], field[5], field[6], field[3]);
+}
+
+static void print_captured(void *context, char *line)
+{
+    (void)context;
+    if (!strncmp(line, "captured|", 9))
+        printf("Recorded %s frames.\n", line + 9);
+}
+
+/* Sends a request made of words to a running network. */
+static int request(const char *network, const char *first, char **words, int count,
+                   mcf_lab_line line)
+{
+    char text[2000];
+    size_t n = (size_t)snprintf(text, sizeof text, "%s", first);
+    for (int i = 0; i < count; i++) {
+        if (strpbrk(words[i], "|\n") || n + strlen(words[i]) + 2 > sizeof text)
+            return mcf_vm_fail(&manager, "'%s' cannot be used here", words[i]);
+        n += (size_t)snprintf(text + n, sizeof text - n, "|%s", words[i]);
+    }
+    return mcf_lab_request(&manager, network, text, line, NULL);
+}
+
+static int link_command(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[0], "show")) {
+        printf("%-42s %10s %8s %8s  %s\n", "FROM -> TO", "DELIVERED", "LOST", "DROPPED", "SETTINGS");
+        return finish(request(argv[1], "links", NULL, 0, print_link), "", "");
+    }
+    if (argc >= 4 && !strcmp(argv[0], "set"))
+        return finish(request(argv[1], "link", argv + 2, argc - 2, NULL), "Changed the link at %s.\n", argv[2]);
+    return usage_error("unknown or incomplete 'link' command: ", argc ? argv[0] : "");
+}
+
+static int path_command(int argc, char **argv)
+{
+    if (argc >= 5 && !strcmp(argv[0], "set"))
+        return finish(request(argv[1], "path", argv + 2, argc - 2, NULL), "Changed the path from %s.\n", argv[2]);
+    return usage_error("unknown or incomplete 'path' command: ", argc ? argv[0] : "");
+}
+
+static int capture_command(int argc, char **argv)
+{
+    char path[MCF_PATH];
+    if (argc == 4 && !strcmp(argv[0], "start")) {
+        char *words[2] = {argv[2], path};
+        if (!mcf_absolute_path(path, argv[3]))
+            return finish(mcf_vm_fail(&manager, "'%s' is not a valid path", argv[3]), "", "");
+        return finish(request(argv[1], "capture", words, 2, NULL), "Recording to %s\n", path);
+    }
+    if (argc == 3 && !strcmp(argv[0], "stop"))
+        return finish(request(argv[1], "capture", argv + 2, 1, print_captured), "", "");
+    return usage_error("unknown or incomplete 'capture' command: ", argc ? argv[0] : "");
+}
+
 static int check_topology(const char *file)
 {
-    static const char *const kinds[] = {"router", "switch", "host"};
+    static const char *const kinds[] = {"router", "switch", "host", "backbone", "region"};
     mcf_topology *t = malloc(sizeof *t);
     char id[MCF_NAME], ip[16];
-    int ok = t != NULL;
+    int ok = t != NULL, titled = 0;
     if (ok && !mcf_topology_load(t, file))
         ok = mcf_vm_fail(&manager, "%s: %s", file, t->error);
     ok = ok && mcf_lab_id(&manager, file, id);
     for (int i = 0; ok && i < t->iface_count; i++) {
         const mcf_iface *x = &t->ifaces[i];
-        const mcf_device *d = &t->devices[x->device];
+        int region = t->devices[x->device].type == MCF_BACKBONE;
         int peer = mcf_topology_peer(t, i);
+        const mcf_device *d = &t->devices[region ? t->ifaces[peer].device : x->device];
+        if (d->type == MCF_REGION && !region)
+            continue; /* shown from the host's side */
+        if (!titled++)
+            printf("%s\n\n", t->name);
         if (x->wildcard)
             continue;
-        if (i == 0)
-            printf("%s\n\n", t->name);
-        printf("%-7s %s.%s", kinds[d->type], d->name, x->name);
+        printf("%-7s %s%s%s", kinds[d->type], d->name, region ? "" : ".", region ? "" : x->name);
         if (x->address) {
             mcf_format_ip(ip, x->address);
             printf("  %s%s", ip, x->dhcp ? " (DHCP server)" : "");
         }
         if (x->nat)
             printf("  internet access");
+        else if (region)
+            ;
         else if (peer >= 0)
             printf("  -> %s.%s", t->devices[t->ifaces[peer].device].name, t->ifaces[peer].name);
         else
@@ -382,14 +468,6 @@ static int start_network(const char *file)
 {
     char id[MCF_NAME];
     int ok = mcf_lab_start(&manager, file, id);
-    mcf_topology *t = ok ? malloc(sizeof *t) : NULL;
-    if (t && mcf_lab_load(&manager, id, t))
-        for (int i = 0; i < t->link_count; i++)
-            if (t->links[i].settings.impaired) {
-                fprintf(stderr, "Note: delay, loss and bandwidth are not applied yet.\n");
-                break;
-            }
-    free(t);
     return finish(ok, "The network '%s' is running.\n", id);
 }
 
@@ -448,6 +526,12 @@ int main(int argc, char **argv)
         result = vm_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "net"))
         result = net_command(argc - first - 1, argv + first + 1);
+    else if (!strcmp(argv[first], "link"))
+        result = link_command(argc - first - 1, argv + first + 1);
+    else if (!strcmp(argv[first], "path"))
+        result = path_command(argc - first - 1, argv + first + 1);
+    else if (!strcmp(argv[first], "capture"))
+        result = capture_command(argc - first - 1, argv + first + 1);
     else
         result = usage_error("unknown command ", argv[first]);
     mcf_net_stop();
