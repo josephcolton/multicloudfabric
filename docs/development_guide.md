@@ -44,7 +44,7 @@ Treat these as product requirements, not optional agent suggestions.
 | Native accelerators | WHPX (Windows), KVM (Linux), TCG fallback explicitly labeled |
 | Initial supported architecture | x86-64 host and guest; additional architectures later |
 | Network attachment | QEMU stream/socket Ethernet backend on loopback; one connection per NIC |
-| NAT backend | Investigate libslirp. MVP: host default connection, multiple internal subnets. Later: interface selection, with its own proof of concept |
+| NAT backend | libslirp, shown to work with multiple internal subnets on Windows (`experiments/nat/README.md`). MVP: host default connection. Later: interface selection, with its own proof of concept |
 | Persistence | Topologies: text format in `topology_format.md`. VM definitions, experiments and the internal API: versioned JSON. UTF-8, atomic updates; optional SQLite statistics/index cache |
 | Control | Local authenticated service/IPC, JSON requests/events; Python client and CLI |
 | Build | CMake + CTest, Ninja, pinned dependencies, Windows GCC (MSYS2 UCRT64) first, matching the owner's existing setup, and Linux GCC/Clang; keep code MSVC-compatible where practical |

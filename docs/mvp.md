@@ -52,6 +52,7 @@ Using [`multi-cloud-relay.topology`](examples/multi-cloud-relay.topology):
 **Network**
 - Load and validate topology files, with clear errors that give the line number.
 - Switches, router interfaces, DHCP with reservations, DNS forwarding, and basic NAT through the computer's own internet connection.
+- NAT needs to support at least 16 VMs using the internet at once per running topology.
 - Backbones with regions, metrics files, `-path` settings, and optional `nat`.
 - Link delay, jitter, loss and bandwidth, all adjustable while running.
 - Links that can be taken down and brought back up.
@@ -93,7 +94,7 @@ Each step ends with something that can be demonstrated.
 3. **Small LAN.** Topology loader, switches, router interfaces, DHCP, DNS and NAT. *Scenario 1 passes.* Students could try it at this point, from the command line.
 4. **Multi-cloud.** Link settings, backbones, metrics files and capture. *Scenario 2 passes.*
 
-NAT is the least certain part, so a small experiment to choose its approach should run alongside step 1.
+NAT will use libslirp. An [experiment](../experiments/nat/README.md) showed it serving two subnets at once on Windows; Linux is still to be tested.
 
 ## Command-line sketch
 
