@@ -1,0 +1,50 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef MCF_PLATFORM_SYSTEM_H
+#define MCF_PLATFORM_SYSTEM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* Files, processes and machine information. Paths are UTF-8 and use '/'. */
+#define MCF_PATH 1024
+
+/* Formats a path. Returns 0 if it does not fit. */
+int mcf_path(char out[MCF_PATH], const char *format, ...);
+int mcf_absolute_path(char out[MCF_PATH], const char *path);
+
+int mcf_exists(const char *path);
+int mcf_make_dir(const char *path);  /* fails if it already exists */
+int mcf_make_dirs(const char *path); /* succeeds if it already exists */
+int mcf_remove_file(const char *path);
+int mcf_remove_dir(const char *path); /* only if empty */
+int mcf_rename(const char *from, const char *to); /* fails if 'to' exists */
+int mcf_make_read_only(const char *path);
+/* Calls visit for each name in a folder, except "." and "..". */
+int mcf_list_dir(const char *path, void (*visit)(const char *name, void *context),
+                 void *context);
+
+/* A lock held by this process, released by the system if it crashes. */
+typedef struct mcf_lock mcf_lock;
+mcf_lock *mcf_lock_take(const char *path); /* NULL if somebody else holds it */
+void mcf_lock_release(mcf_lock *lock);
+
+int mcf_random(void *data, size_t length);
+void mcf_sleep(unsigned milliseconds);
+int64_t mcf_clock_ms(void);
+/* In MB, or -1 if unknown. */
+int64_t mcf_free_memory(void);
+int64_t mcf_free_disk(const char *path);
+
+/* Runs a program and waits for it. No shell is involved. Collects its output
+ * and returns its exit code, or -1 if it could not be started. It starts in
+ * the given folder, or in the current one if that is NULL. */
+int mcf_run(const char *const argv[], const char *folder, char *output, size_t size);
+
+/* Starts a program that keeps running after this one exits. */
+typedef struct mcf_process mcf_process;
+mcf_process *mcf_spawn(const char *const argv[], const char *folder, const char *log_path);
+int mcf_process_running(mcf_process *p);
+void mcf_process_kill(mcf_process *p);
+void mcf_process_release(mcf_process *p); /* does not stop the program */
+
+#endif

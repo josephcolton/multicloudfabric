@@ -1,0 +1,63 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef MCF_VM_H
+#define MCF_VM_H
+
+#include <stddef.h>
+
+#include "platform/system.h"
+
+/*
+ * Manages QEMU virtual machines kept in folders:
+ *
+ *   <home>/images/          disks that new VMs can start from
+ *   <home>/vms/<name>/      vm.conf (settings), disk.qcow2, logs
+ *
+ * A VM made from an image stores only its changes, so its image must stay in
+ * place and unmodified. QEMU keeps running after the calling program exits;
+ * whether a VM is running is found by asking QEMU itself.
+ */
+#define MCF_NAME 41
+
+typedef struct {
+    char message[1536]; /* why the last call failed */
+    char home[MCF_PATH];
+    char qemu[MCF_PATH], qemu_img[MCF_PATH]; /* empty if not found */
+} mcf_vm_manager;
+
+typedef struct {
+    char name[MCF_NAME];
+    char base[256];      /* file in images/, or empty */
+    char iso[MCF_PATH];  /* installer in the CD drive, or empty */
+    char mac[18], accel[8], net[8];
+    unsigned memory, cpus; /* memory in MB */
+} mcf_vm;
+
+typedef enum { MCF_VM_STOPPED, MCF_VM_RUNNING, MCF_VM_PAUSED, MCF_VM_NOT_RESPONDING } mcf_vm_state;
+
+/* home may be NULL for the default. Functions return 1 on success. */
+int mcf_vm_manager_open(mcf_vm_manager *m, const char *home);
+
+/* Tests that QEMU can really start with hardware acceleration. */
+int mcf_vm_test_accel(mcf_vm_manager *m, const char *accel);
+const char *mcf_vm_default_accel(void);
+
+/* Copies a disk into images/. 'name' may be NULL to use the file's own name. */
+int mcf_image_add(mcf_vm_manager *m, const char *file, const char *name);
+/* Makes an image from a stopped VM's disk. */
+int mcf_image_save(mcf_vm_manager *m, const char *vm, const char *name);
+
+/* Empty or zero settings get defaults. disk_gb is a minimum size. password,
+ * if given, sets up a cloud image: login "ubuntu" and the VM's name as host. */
+int mcf_vm_create(mcf_vm_manager *m, mcf_vm *vm, unsigned disk_gb, const char *password);
+int mcf_vm_load(mcf_vm_manager *m, const char *name, mcf_vm *vm);
+mcf_vm_state mcf_vm_get_state(mcf_vm_manager *m, const char *name);
+int mcf_vm_start(mcf_vm_manager *m, const char *name, int headless);
+/* Asks the guest to shut down, as if its power button were pressed. */
+int mcf_vm_shutdown(mcf_vm_manager *m, const char *name, unsigned wait_seconds);
+int mcf_vm_stop(mcf_vm_manager *m, const char *name); /* like pulling the plug */
+int mcf_vm_reset(mcf_vm_manager *m, const char *name); /* back to its image */
+int mcf_vm_eject(mcf_vm_manager *m, const char *name);
+int mcf_vm_delete(mcf_vm_manager *m, const char *name);
+int mcf_vm_screenshot(mcf_vm_manager *m, const char *name, const char *file);
+
+#endif

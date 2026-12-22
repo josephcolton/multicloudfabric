@@ -4,7 +4,7 @@ Multi-Cloud Fabric for connecting virtual machines.
 
 Licensed under the GNU GPL, version 3 or later.
 
-**Status:** early development. So far, two QEMU virtual machines can be joined by a virtual network cable (`mcf-wire`). See [docs/mvp.md](docs/mvp.md) for the plan.
+**Status:** early development. `mcfabric-cli` creates and runs virtual machines, and `mcf-wire` joins two of them with a virtual network cable. The two are not connected yet: VMs made with `mcfabric-cli` have internet access but cannot reach each other. See [docs/mvp.md](docs/mvp.md) for the plan.
 
 ## Build and test
 
@@ -16,7 +16,33 @@ cmake --build --preset mingw
 ctest --preset mingw
 ```
 
-## Try it with two virtual machines
+## Manage virtual machines
+
+Set `MCFABRIC_HOME` to the folder for images and VMs, ideally on a fast disk with plenty of space. Without it, they go in your user data folder. On Windows, `mcfabric-cli` is in `build\mingw`.
+
+```text
+mcfabric-cli check                                    # is this computer ready?
+mcfabric-cli help                                     # every command
+```
+
+Install Ubuntu from an ISO, then reuse it for other VMs:
+
+```text
+mcfabric-cli vm create master --iso ubuntu-26.04-live-server-amd64.iso
+mcfabric-cli vm start master                          # install in the window, then:
+mcfabric-cli vm shutdown master
+mcfabric-cli vm eject master
+mcfabric-cli image save master ubuntu-server
+mcfabric-cli vm create server1 --base ubuntu-server
+```
+
+`vm reset server1` returns it to its image. A VM made from an image stores only its changes, so keep the image.
+
+For an Ubuntu cloud image, add `--password`, which sets the password for the user `ubuntu` and gives the VM its own host name. The password is stored unencrypted in the VM's folder, so use one meant only for labs.
+
+Test all of this with `python tests/vm/test_cli.py`. It takes about two minutes.
+
+## Connect two virtual machines
 
 This needs QEMU, and the Ubuntu cloud image `ubuntu-26.04-server-cloudimg-amd64.img` in `D:\vm\mcfabric\images` (on Linux, `~/mcfabric-vms/images`).
 

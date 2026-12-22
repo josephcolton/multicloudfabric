@@ -1,0 +1,871 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "virtualization/vm.h"
+
+#include <ctype.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "virtualization/qmp.h"
+
+#ifdef _WIN32
+#define EXE ".exe"
+#define PATH_SEPARATOR ';'
+#else
+#define EXE ""
+#define PATH_SEPARATOR ':'
+#endif
+
+enum { DEFAULT_MEMORY = 2048, DEFAULT_CPUS = 2, DEFAULT_DISK_GB = 25, START_MS = 20000 };
+
+static int fail(mcf_vm_manager *m, const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    vsnprintf(m->message, sizeof m->message, format, args);
+    va_end(args);
+    return 0;
+}
+
+const char *mcf_vm_default_accel(void)
+{
+#ifdef _WIN32
+    return "whpx";
+#else
+    return "kvm";
+#endif
+}
+
+/* --- Finding things --------------------------------------------------- */
+
+static int find_program(char out[MCF_PATH], const char *name)
+{
+    const char *folder = getenv("MCFABRIC_QEMU");
+    if (folder) {
+        if (mcf_path(out, "%s/%s" EXE, folder, name) && mcf_exists(out))
+            return 1;
+        out[0] = '\0';
+        return 0;
+    }
+#ifdef _WIN32
+    if (mcf_path(out, "C:/Program Files/qemu/%s" EXE, name) && mcf_exists(out))
+        return 1;
+#endif
+    for (const char *p = getenv("PATH"); p && *p;) {
+        const char *end = strchr(p, PATH_SEPARATOR);
+        int length = end ? (int)(end - p) : (int)strlen(p);
+        if (length > 0 && mcf_path(out, "%.*s/%s" EXE, length, p, name) && mcf_exists(out))
+            return 1;
+        p = end ? end + 1 : NULL;
+    }
+    out[0] = '\0';
+    return 0;
+}
+
+int mcf_vm_manager_open(mcf_vm_manager *m, const char *home)
+{
+    char path[MCF_PATH];
+    memset(m, 0, sizeof *m);
+    if (!home || !*home)
+        home = getenv("MCFABRIC_HOME");
+    if (home && *home) {
+        if (!mcf_absolute_path(m->home, home))
+            return fail(m, "the folder name is too long: %s", home);
+    } else {
+#ifdef _WIN32
+        const char *user = getenv("LOCALAPPDATA");
+        if (!user || !mcf_path(path, "%s/MCFabric", user))
+#else
+        const char *user = getenv("HOME");
+        if (!user || !mcf_path(path, "%s/.local/share/mcfabric", user))
+#endif
+            return fail(m, "cannot find your home folder; set MCFABRIC_HOME");
+        mcf_absolute_path(m->home, path);
+    }
+    if (!mcf_path(path, "%s/images", m->home) || !mcf_make_dirs(path) ||
+        !mcf_path(path, "%s/vms", m->home) || !mcf_make_dirs(path))
+        return fail(m, "cannot create folders in %s", m->home);
+    find_program(m->qemu, "qemu-system-x86_64");
+    find_program(m->qemu_img, "qemu-img");
+    return 1;
+}
+
+static int need_qemu(mcf_vm_manager *m)
+{
+    if (m->qemu[0] && m->qemu_img[0])
+        return 1;
+    return fail(m, "QEMU was not found; run 'mcfabric-cli check' for help");
+}
+
+/* Names become folder names and host names, so they are kept simple. */
+static int valid_name(mcf_vm_manager *m, const char *name)
+{
+    static const char *const reserved[] = {"con", "prn", "aux", "nul"};
+    size_t n = strlen(name);
+    int ok = n > 0 && n < MCF_NAME && name[0] != '-' && name[n - 1] != '-';
+    for (size_t i = 0; i < n; i++)
+        ok = ok && (islower((unsigned char)name[i]) || isdigit((unsigned char)name[i]) ||
+                    name[i] == '-');
+    for (size_t i = 0; i < sizeof reserved / sizeof *reserved; i++)
+        ok = ok && strcmp(name, reserved[i]) != 0;
+    if (n == 4 && (!strncmp(name, "com", 3) || !strncmp(name, "lpt", 3)))
+        ok = 0;
+    return ok ? 1 : fail(m, "'%s' is not a valid name: use up to %d lowercase letters, "
+                            "digits and hyphens", name, MCF_NAME - 1);
+}
+
+static int vm_path(mcf_vm_manager *m, char out[MCF_PATH], const char *name, const char *file)
+{
+    if (mcf_path(out, "%s/vms/%s%s%s", m->home, name, *file ? "/" : "", file))
+        return 1;
+    return fail(m, "the folder name is too long: %s", m->home);
+}
+
+static int find_vm(mcf_vm_manager *m, const char *name)
+{
+    char path[MCF_PATH];
+    if (!valid_name(m, name) || !vm_path(m, path, name, "vm.conf"))
+        return 0;
+    return mcf_exists(path) ? 1 : fail(m, "there is no VM named '%s'", name);
+}
+
+/* Stops two commands from changing the same VM at once. */
+static mcf_lock *lock_vm(mcf_vm_manager *m, const char *name)
+{
+    char path[MCF_PATH];
+    if (!mcf_path(path, "%s/vms/%s.lock", m->home, name)) {
+        fail(m, "the folder name is too long: %s", m->home);
+        return NULL;
+    }
+    mcf_lock *lock = mcf_lock_take(path);
+    if (!lock)
+        fail(m, "another command is working on '%s'; try again shortly", name);
+    return lock;
+}
+
+/* --- Settings file ----------------------------------------------------- */
+
+static int save_config(mcf_vm_manager *m, const mcf_vm *vm)
+{
+    char path[MCF_PATH], part[MCF_PATH];
+    if (!vm_path(m, path, vm->name, "vm.conf") || !vm_path(m, part, vm->name, "vm.conf.new"))
+        return 0;
+    FILE *f = fopen(part, "w");
+    if (!f)
+        return fail(m, "cannot write %s", part);
+    fprintf(f, "# MCFabric virtual machine. Edit only while it is stopped.\n"
+               "[vm]\nversion=1\nname=%s\nmemory=%u\ncpus=%u\nmac=%s\nnet=%s\naccel=%s\n"
+               "base=%s\niso=%s\n",
+            vm->name, vm->memory, vm->cpus, vm->mac, vm->net, vm->accel, vm->base, vm->iso);
+    int ok = !ferror(f);
+    if (fclose(f) != 0 || !ok || !mcf_remove_file(path) || !mcf_rename(part, path))
+        return fail(m, "cannot write %s", path);
+    return 1;
+}
+
+static int copy_text(char *out, size_t size, const char *text)
+{
+    size_t n = strlen(text);
+    if (n >= size)
+        return 0;
+    memcpy(out, text, n + 1);
+    return 1;
+}
+
+static int read_number(const char *text, unsigned low, unsigned high, unsigned *out)
+{
+    char *end;
+    unsigned long n = strtoul(text, &end, 10);
+    if (!isdigit((unsigned char)text[0]) || *end || n < low || n > high)
+        return 0;
+    *out = (unsigned)n;
+    return 1;
+}
+
+static int valid_mac(const char *s)
+{
+    for (int i = 0; i < 17; i++)
+        if (i % 3 == 2 ? s[i] != ':' : !isxdigit((unsigned char)s[i]))
+            return 0;
+    return s[17] == '\0';
+}
+
+int mcf_vm_load(mcf_vm_manager *m, const char *name, mcf_vm *vm)
+{
+    char path[MCF_PATH], line[MCF_PATH + 64];
+    int number = 0, version = 0;
+    memset(vm, 0, sizeof *vm);
+    if (!find_vm(m, name) || !vm_path(m, path, name, "vm.conf"))
+        return 0;
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return fail(m, "cannot read %s", path);
+    while (fgets(line, sizeof line, f)) {
+        number++;
+        line[strcspn(line, "\r\n")] = '\0';
+        if (!line[0] || line[0] == '#' || !strcmp(line, "[vm]"))
+            continue;
+        char *value = strchr(line, '=');
+        int ok = value != NULL;
+        if (ok) {
+            *value++ = '\0';
+            if (!strcmp(line, "version"))
+                ok = version = !strcmp(value, "1");
+            else if (!strcmp(line, "name"))
+                ok = !strcmp(value, name) && copy_text(vm->name, sizeof vm->name, value);
+            else if (!strcmp(line, "memory"))
+                ok = read_number(value, 128, 1048576, &vm->memory);
+            else if (!strcmp(line, "cpus"))
+                ok = read_number(value, 1, 64, &vm->cpus);
+            else if (!strcmp(line, "mac"))
+                ok = valid_mac(value) && copy_text(vm->mac, sizeof vm->mac, value);
+            else if (!strcmp(line, "net"))
+                ok = (!strcmp(value, "nat") || !strcmp(value, "none")) &&
+                     copy_text(vm->net, sizeof vm->net, value);
+            else if (!strcmp(line, "accel"))
+                ok = (!strcmp(value, "whpx") || !strcmp(value, "kvm") ||
+                      !strcmp(value, "tcg")) && copy_text(vm->accel, sizeof vm->accel, value);
+            else if (!strcmp(line, "base"))
+                ok = copy_text(vm->base, sizeof vm->base, value);
+            else if (!strcmp(line, "iso"))
+                ok = copy_text(vm->iso, sizeof vm->iso, value);
+            else
+                ok = 0;
+        }
+        if (!ok) {
+            fclose(f);
+            return fail(m, "%s line %d is not valid", path, number);
+        }
+    }
+    fclose(f);
+    if (!version || !vm->name[0] || !vm->memory || !vm->cpus || !vm->mac[0] ||
+        !vm->net[0] || !vm->accel[0])
+        return fail(m, "%s is missing a setting", path);
+    return 1;
+}
+
+/* --- Disks and images --------------------------------------------------- */
+
+typedef struct { char format[32]; uint64_t size; int has_backing; } disk_info;
+
+static int inspect_disk(mcf_vm_manager *m, const char *path, disk_info *info)
+{
+    char output[8192];
+    const char *argv[] = {m->qemu_img, "info", path, NULL};
+    memset(info, 0, sizeof *info);
+    if (!mcf_exists(path))
+        return fail(m, "there is no file %s", path);
+    if (mcf_run(argv, NULL, output, sizeof output) != 0)
+        return fail(m, "QEMU cannot read %s: %s", path, output);
+    /* Match whole lines, since a file's own name also appears here. */
+    for (char *line = strtok(output, "\r\n"); line; line = strtok(NULL, "\r\n")) {
+        char *bytes;
+        if (!strncmp(line, "file format: ", 13))
+            copy_text(info->format, sizeof info->format, line + 13);
+        else if (!strncmp(line, "virtual size: ", 14) && (bytes = strrchr(line, '(')) != NULL)
+            info->size = strtoull(bytes + 1, NULL, 10);
+        else if (!strncmp(line, "backing file: ", 14) || !strncmp(line, "data file: ", 11))
+            info->has_backing = 1;
+        else if (!strncmp(line, "Child node", 10))
+            break; /* details of inner layers follow */
+    }
+    if (!info->format[0] || !info->size)
+        return fail(m, "cannot understand the disk %s", path);
+    return 1;
+}
+
+static int valid_image_name(mcf_vm_manager *m, const char *name)
+{
+    size_t n = strlen(name);
+    int ok = n > 0 && n < 200 && name[0] != '.' && name[0] != '-';
+    for (size_t i = 0; i < n; i++)
+        ok = ok && (isalnum((unsigned char)name[i]) || strchr("._-", name[i]));
+    return ok ? 1 : fail(m, "'%s' is not a valid image name: use letters, digits, "
+                            "dots, hyphens and underscores", name);
+}
+
+static int find_image(mcf_vm_manager *m, const char *name, char out[256])
+{
+    char path[MCF_PATH];
+    static const char *const endings[] = {"", ".qcow2"};
+    if (!valid_image_name(m, name))
+        return 0;
+    for (int i = 0; i < 2; i++) {
+        snprintf(out, 256, "%s%s", name, endings[i]);
+        if (mcf_path(path, "%s/images/%s", m->home, out) && mcf_exists(path))
+            return 1;
+    }
+    return fail(m, "there is no image named '%s'; see 'mcfabric-cli image list'", name);
+}
+
+/* Copies a disk into images/ as one self-contained read-only file. */
+static int store_image(mcf_vm_manager *m, const char *source, const char *format,
+                       const char *name)
+{
+    char path[MCF_PATH], part[MCF_PATH], output[4096], file[256];
+    size_t n = strlen(name);
+    if (!valid_image_name(m, name))
+        return 0;
+    snprintf(file, sizeof file, "%s%s", name,
+             n > 6 && !strcmp(name + n - 6, ".qcow2") ? "" : ".qcow2");
+    if (!mcf_path(path, "%s/images/%s", m->home, file) ||
+        !mcf_path(part, "%s/images/%s.part", m->home, file))
+        return fail(m, "the folder name is too long: %s", m->home);
+    if (mcf_exists(path))
+        return fail(m, "an image named '%s' already exists", file);
+    /* Compressing makes this several times faster as well as smaller. */
+    const char *argv[] = {m->qemu_img, "convert", "-f", format, "-O", "qcow2", "-c",
+                          "-o", "compression_type=zstd", "-W", "-m", "16", source, part, NULL};
+    if (mcf_run(argv, NULL, output, sizeof output) != 0) {
+        mcf_remove_file(part);
+        return fail(m, "copying the disk failed: %s", output);
+    }
+    if (!mcf_rename(part, path)) {
+        mcf_remove_file(part);
+        return fail(m, "cannot create %s", path);
+    }
+    mcf_make_read_only(path);
+    return 1;
+}
+
+int mcf_image_add(mcf_vm_manager *m, const char *file, const char *name)
+{
+    char path[MCF_PATH], own_name[256];
+    disk_info info;
+    if (!need_qemu(m))
+        return 0;
+    if (!mcf_absolute_path(path, file))
+        return fail(m, "the file name is too long: %s", file);
+    if (!inspect_disk(m, path, &info))
+        return 0;
+    /* Such a disk could name any file on this computer as its other layer. */
+    if (info.has_backing)
+        return fail(m, "%s depends on another file, so it cannot be added", path);
+    if (!name) {
+        const char *last = strrchr(path, '/');
+        snprintf(own_name, sizeof own_name, "%.200s", last ? last + 1 : path);
+        char *dot = strrchr(own_name, '.');
+        if (dot && dot != own_name)
+            *dot = '\0';
+        name = own_name;
+    }
+    return store_image(m, path, info.format, name);
+}
+
+static int make_disk(mcf_vm_manager *m, const mcf_vm *vm, uint64_t size)
+{
+    char folder[MCF_PATH], backing[MCF_PATH], bytes[32], output[4096];
+    const char *argv[12];
+    int n = 0;
+    if (!vm_path(m, folder, vm->name, ""))
+        return 0;
+    snprintf(bytes, sizeof bytes, "%llu", (unsigned long long)size);
+    /* Relative, so that the whole home folder can be moved. */
+    mcf_path(backing, "../../images/%s", vm->base);
+    argv[n++] = m->qemu_img;
+    argv[n++] = "create";
+    argv[n++] = "-q";
+    argv[n++] = "-f";
+    argv[n++] = "qcow2";
+    if (vm->base[0]) {
+        argv[n++] = "-F";
+        argv[n++] = "qcow2";
+        argv[n++] = "-b";
+        argv[n++] = backing;
+    }
+    argv[n++] = "disk.qcow2";
+    argv[n++] = bytes;
+    argv[n] = NULL;
+    if (mcf_run(argv, folder, output, sizeof output) != 0)
+        return fail(m, "cannot create the disk: %s", output);
+    return 1;
+}
+
+/* --- Creating ------------------------------------------------------------ */
+
+static int write_text(mcf_vm_manager *m, const char *path, const char *format, ...)
+{
+    va_list args;
+    FILE *f = fopen(path, "wb");
+    if (!f)
+        return fail(m, "cannot write %s", path);
+    va_start(args, format);
+    vfprintf(f, format, args);
+    va_end(args);
+    int ok = !ferror(f);
+    return (fclose(f) == 0 && ok) ? 1 : fail(m, "cannot write %s", path);
+}
+
+/* Settings that a cloud image reads when it first starts. */
+static int write_seed(mcf_vm_manager *m, const mcf_vm *vm, const char *password)
+{
+    char path[MCF_PATH], quoted[1024];
+    if (!mcf_json_string(quoted, sizeof quoted, password))
+        return fail(m, "the password is too long");
+    return vm_path(m, path, vm->name, "seed") &&
+           (mcf_make_dir(path) || fail(m, "cannot create %s", path)) &&
+           vm_path(m, path, vm->name, "seed/user-data") &&
+           write_text(m, path, "#cloud-config\npassword: %s\nchpasswd: {expire: false}\n"
+                               "ssh_pwauth: true\n", quoted) &&
+           vm_path(m, path, vm->name, "seed/meta-data") &&
+           write_text(m, path, "instance-id: %s-%s\nlocal-hostname: %s\n",
+                      vm->name, vm->mac + 9, vm->name);
+}
+
+static int remove_vm_files(mcf_vm_manager *m, const char *name)
+{
+    /* vm.conf goes last, so an interrupted delete can be repeated. Only known
+     * files are removed; anything the user added keeps the folder in place. */
+    static const char *const files[] = {
+        "disk.qcow2", "seed/user-data", "seed/meta-data", "console.log", "qemu.log",
+        "qmp.sock", "vm.conf.new", "screen.png"};
+    char path[MCF_PATH];
+    for (size_t i = 0; i < sizeof files / sizeof *files; i++)
+        if (!vm_path(m, path, name, files[i]) || !mcf_remove_file(path))
+            return fail(m, "cannot delete %s", path);
+    vm_path(m, path, name, "seed");
+    if (mcf_exists(path) && !mcf_remove_dir(path))
+        return fail(m, "%s holds files that MCFabric did not create; "
+                       "move them, then delete again", path);
+    if (!vm_path(m, path, name, "vm.conf") || !mcf_remove_file(path))
+        return fail(m, "cannot delete %s", path);
+    vm_path(m, path, name, "");
+    if (!mcf_remove_dir(path))
+        return fail(m, "the VM was deleted, but %s still holds files that "
+                       "MCFabric did not create", path);
+    return 1;
+}
+
+typedef struct { mcf_vm_manager *m; const char *mac; int used; } mac_search;
+
+static void compare_mac(const char *name, void *context)
+{
+    mac_search *s = context;
+    mcf_vm other;
+    char path[MCF_PATH];
+    if (mcf_path(path, "%s/vms/%s/vm.conf", s->m->home, name) && mcf_exists(path) &&
+        mcf_vm_load(s->m, name, &other) && !strcmp(other.mac, s->mac))
+        s->used = 1;
+}
+
+static int choose_mac(mcf_vm_manager *m, char out[18])
+{
+    char vms[MCF_PATH];
+    mac_search search = {m, out, 1};
+    mcf_path(vms, "%s/vms", m->home);
+    while (search.used) {
+        unsigned char r[3];
+        if (!mcf_random(r, sizeof r))
+            return fail(m, "the system gave no random numbers");
+        snprintf(out, 18, "52:54:00:%02x:%02x:%02x", r[0], r[1], r[2]);
+        search.used = 0;
+        mcf_list_dir(vms, compare_mac, &search);
+    }
+    return 1;
+}
+
+int mcf_vm_create(mcf_vm_manager *m, mcf_vm *vm, unsigned disk_gb, const char *password)
+{
+    char path[MCF_PATH], file[256];
+    disk_info info;
+    uint64_t size = (uint64_t)(disk_gb ? disk_gb : DEFAULT_DISK_GB) << 30;
+    if (!need_qemu(m) || !valid_name(m, vm->name))
+        return 0;
+    if (!vm->base[0] == !vm->iso[0])
+        return fail(m, "give either an image (--base) or an installer (--iso)");
+    if (password && !vm->base[0])
+        return fail(m, "a password can only be set for a cloud image");
+    if (vm->base[0]) {
+        if (!find_image(m, vm->base, file))
+            return 0;
+        copy_text(vm->base, sizeof vm->base, file);
+        if (!mcf_path(path, "%s/images/%s", m->home, file) || !inspect_disk(m, path, &info))
+            return 0;
+        if (strcmp(info.format, "qcow2") != 0 || info.has_backing)
+            return fail(m, "'%s' cannot be used directly; add it with "
+                           "'mcfabric-cli image add' first", file);
+        if (info.size > size)
+            size = info.size;
+    } else {
+        if (!mcf_absolute_path(path, vm->iso))
+            return fail(m, "the file name is too long: %s", vm->iso);
+        if (!mcf_exists(path))
+            return fail(m, "there is no file %s", path);
+#ifdef _WIN32
+        for (const char *p = path; *p; p++)
+            if ((unsigned char)*p > 126)
+                return fail(m, "QEMU cannot open an installer whose path has accented or "
+                               "other special letters; move it, for example to C:/iso: %s", path);
+#endif
+        copy_text(vm->iso, sizeof vm->iso, path);
+    }
+    if (!vm->memory)
+        vm->memory = DEFAULT_MEMORY;
+    if (!vm->cpus)
+        vm->cpus = DEFAULT_CPUS;
+    if (!vm->net[0])
+        copy_text(vm->net, sizeof vm->net, "nat");
+    if (!vm->accel[0])
+        copy_text(vm->accel, sizeof vm->accel, mcf_vm_default_accel());
+
+    /* Both Windows and Linux allow only short names for socket files. */
+    if (!vm_path(m, path, vm->name, "qmp.sock"))
+        return 0;
+    if (strlen(path) > 100)
+        return fail(m, "the path %s is too long; use a shorter home folder", path);
+
+    mcf_lock *lock = lock_vm(m, vm->name);
+    if (!lock)
+        return 0;
+    int ok = vm_path(m, path, vm->name, "");
+    if (ok && !mcf_make_dir(path)) {
+        fail(m, mcf_exists(path) ? "a VM named '%s' already exists"
+                                 : "cannot create a folder for '%s'", vm->name);
+        ok = 0;
+    } else if (ok) {
+        ok = choose_mac(m, vm->mac) && make_disk(m, vm, size) &&
+             (!password || write_seed(m, vm, password)) && save_config(m, vm);
+        if (!ok) {
+            mcf_vm_manager ignored = *m; /* keep the first error message */
+            remove_vm_files(&ignored, vm->name);
+        }
+    }
+    mcf_lock_release(lock);
+    return ok;
+}
+
+/* --- Running --------------------------------------------------------------- */
+
+static mcf_qmp_status connect_vm(mcf_vm_manager *m, const char *name, mcf_qmp **q)
+{
+    char path[MCF_PATH];
+    *q = NULL;
+    return vm_path(m, path, name, "qmp.sock") ? mcf_qmp_open(path, q) : MCF_QMP_NOT_RUNNING;
+}
+
+mcf_vm_state mcf_vm_get_state(mcf_vm_manager *m, const char *name)
+{
+    mcf_qmp *q;
+    char reply[4096];
+    mcf_qmp_status status = connect_vm(m, name, &q);
+    if (status == MCF_QMP_NOT_RUNNING)
+        return MCF_VM_STOPPED;
+    mcf_vm_state state = MCF_VM_NOT_RESPONDING;
+    if (q && mcf_qmp_command(q, "query-status", NULL, reply, sizeof reply))
+        state = strstr(reply, "\"running\": true") ? MCF_VM_RUNNING : MCF_VM_PAUSED;
+    mcf_qmp_close(q);
+    return state;
+}
+
+static int need_stopped(mcf_vm_manager *m, const char *name)
+{
+    return mcf_vm_get_state(m, name) == MCF_VM_STOPPED
+               ? 1 : fail(m, "'%s' is running; shut it down first", name);
+}
+
+/* QEMU separates options with commas, so commas in file names are doubled. */
+static int option_path(char out[MCF_PATH], const char *before, const char *path,
+                       const char *after)
+{
+    char escaped[MCF_PATH];
+    size_t n = 0;
+    for (; *path; path++) {
+        if (n + 3 > sizeof escaped)
+            return 0;
+        escaped[n++] = *path;
+        if (*path == ',')
+            escaped[n++] = ',';
+    }
+    escaped[n] = '\0';
+    return mcf_path(out, "%s%s%s", before, escaped, after);
+}
+
+static void read_tail(const char *path, char *out, size_t size)
+{
+    size_t n = 0;
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        n = fread(out, 1, size - 1, f);
+        fclose(f);
+    }
+    while (n > 0 && isspace((unsigned char)out[n - 1]))
+        n--;
+    out[n] = '\0';
+}
+
+/* Starts QEMU and waits until it answers, or explains why it did not. QEMU
+ * runs inside 'folder' and is given names relative to it, because on Windows
+ * it cannot open paths with accented letters. */
+static int launch(mcf_vm_manager *m, const char *const argv[], const char *folder,
+                  const char *socket_path, const char *log, mcf_qmp **q)
+{
+    char output[1024];
+    if (!mcf_remove_file(socket_path))
+        return fail(m, "cannot replace %s", socket_path);
+    mcf_process *p = mcf_spawn(argv, folder, log);
+    if (!p)
+        return fail(m, "cannot start %s", argv[0]);
+    int64_t deadline = mcf_clock_ms() + START_MS;
+    *q = NULL;
+    while (!*q && mcf_process_running(p) && mcf_clock_ms() < deadline) {
+        mcf_sleep(50);
+        if (mcf_exists(socket_path))
+            mcf_qmp_open(socket_path, q);
+    }
+    if (!*q) {
+        int stuck = mcf_process_running(p);
+        if (stuck)
+            mcf_process_kill(p);
+        read_tail(log, output, sizeof output);
+        fail(m, stuck ? "QEMU started but did not respond: %s" : "QEMU stopped at once: %s",
+             output);
+    }
+    mcf_process_release(p);
+    return *q != NULL;
+}
+
+int mcf_vm_start(mcf_vm_manager *m, const char *name, int headless)
+{
+    mcf_vm vm;
+    char folder[MCF_PATH], cd[MCF_PATH], path[MCF_PATH], log[MCF_PATH];
+    char nic[128], memory[16], cpus[16];
+    const char *argv[64];
+    int n = 0, ok = 0;
+    if (!need_qemu(m) || !mcf_vm_load(m, name, &vm))
+        return 0;
+    mcf_lock *lock = lock_vm(m, name);
+    if (!lock)
+        return 0;
+    if (!need_stopped(m, name))
+        goto done;
+    if (vm.base[0] && (!mcf_path(path, "%s/images/%s", m->home, vm.base) || !mcf_exists(path))) {
+        fail(m, "'%s' needs the image %s, which is missing", name, vm.base);
+        goto done;
+    }
+    if (vm.iso[0] && !mcf_exists(vm.iso)) {
+        fail(m, "the installer %s is missing; use 'mcfabric-cli vm eject %s' if it is "
+                "no longer needed", vm.iso, name);
+        goto done;
+    }
+    snprintf(memory, sizeof memory, "%u", vm.memory);
+    snprintf(cpus, sizeof cpus, "%u", vm.cpus);
+    if (!vm_path(m, folder, name, "") || !vm_path(m, log, name, "qemu.log") ||
+        !vm_path(m, path, name, "seed") ||
+        !option_path(cd, "media=cdrom,format=raw,read-only=on,file=", vm.iso, ""))
+        goto done;
+    int has_seed = mcf_exists(path);
+    if (!vm_path(m, path, name, "qmp.sock"))
+        goto done;
+
+    argv[n++] = m->qemu;
+    argv[n++] = "-name";      argv[n++] = vm.name;
+    argv[n++] = "-nodefaults";
+    argv[n++] = "-machine";   argv[n++] = "q35";
+    argv[n++] = "-accel";     argv[n++] = vm.accel;
+    argv[n++] = "-cpu";       argv[n++] = "max";
+    argv[n++] = "-m";         argv[n++] = memory;
+    argv[n++] = "-smp";       argv[n++] = cpus;
+    argv[n++] = "-boot";      argv[n++] = "order=cd"; /* disk, then CD */
+    argv[n++] = "-drive";
+    argv[n++] = "file=disk.qcow2,format=qcow2,if=virtio,discard=unmap";
+    if (vm.iso[0]) {
+        argv[n++] = "-drive"; argv[n++] = cd;
+    }
+    if (has_seed) {
+        argv[n++] = "-drive";
+        argv[n++] = "file.driver=vvfat,file.dir=seed,file.label=CIDATA,format=raw,"
+                    "if=virtio,read-only=on";
+    }
+    if (!strcmp(vm.net, "nat")) {
+        /* QEMU's own NAT, until MCFabric networks can be attached. */
+        snprintf(nic, sizeof nic, "virtio-net-pci,netdev=net0,mac=%s", vm.mac);
+        argv[n++] = "-netdev"; argv[n++] = "user,id=net0,ipv6=off";
+        argv[n++] = "-device"; argv[n++] = nic;
+    }
+    argv[n++] = "-device";    argv[n++] = "VGA";
+    argv[n++] = "-device";    argv[n++] = "qemu-xhci";
+    argv[n++] = "-device";    argv[n++] = "usb-tablet"; /* mouse follows the pointer */
+    argv[n++] = "-serial";    argv[n++] = "file:console.log";
+    argv[n++] = "-qmp";       argv[n++] = "unix:qmp.sock,server=on,wait=off";
+    argv[n++] = "-display";
+    /* Closing the window must not cut the VM's power. */
+    argv[n++] = headless ? "none" : "gtk,window-close=off";
+    argv[n] = NULL;
+
+    mcf_qmp *q;
+    ok = launch(m, argv, folder, path, log, &q);
+    mcf_qmp_close(ok ? q : NULL);
+done:
+    mcf_lock_release(lock);
+    return ok;
+}
+
+/* Connects to a VM that should be running. */
+static mcf_qmp *need_running(mcf_vm_manager *m, const char *name)
+{
+    mcf_qmp *q = NULL;
+    if (!find_vm(m, name))
+        return NULL;
+    mcf_qmp_status status = connect_vm(m, name, &q);
+    if (status == MCF_QMP_NOT_RUNNING)
+        fail(m, "'%s' is not running", name);
+    else if (status == MCF_QMP_NO_REPLY)
+        fail(m, "'%s' is running but QEMU is not responding", name);
+    return q;
+}
+
+static int wait_stopped(mcf_vm_manager *m, const char *name, unsigned seconds)
+{
+    int64_t deadline = mcf_clock_ms() + (int64_t)seconds * 1000;
+    do {
+        if (mcf_vm_get_state(m, name) == MCF_VM_STOPPED)
+            return 1;
+        mcf_sleep(300);
+    } while (mcf_clock_ms() < deadline);
+    return 0;
+}
+
+int mcf_vm_shutdown(mcf_vm_manager *m, const char *name, unsigned wait_seconds)
+{
+    char reply[4096];
+    mcf_qmp *q = need_running(m, name);
+    if (!q)
+        return 0;
+    int ok = mcf_qmp_command(q, "system_powerdown", NULL, reply, sizeof reply);
+    mcf_qmp_close(q);
+    if (!ok)
+        return fail(m, "QEMU refused: %s", reply);
+    if (!wait_stopped(m, name, wait_seconds))
+        return fail(m, "'%s' has not shut down after %u seconds. It may still be starting, "
+                       "or waiting for an answer on its screen. 'mcfabric-cli vm stop %s' "
+                       "cuts its power", name, wait_seconds, name);
+    return 1;
+}
+
+int mcf_vm_stop(mcf_vm_manager *m, const char *name)
+{
+    char reply[4096];
+    mcf_qmp *q = need_running(m, name);
+    if (!q)
+        return 0;
+    /* QEMU may close the connection before its reply arrives. */
+    mcf_qmp_command(q, "quit", NULL, reply, sizeof reply);
+    mcf_qmp_close(q);
+    return wait_stopped(m, name, 15) ? 1 : fail(m, "'%s' did not stop", name);
+}
+
+static int copy_file(const char *from, const char *to)
+{
+    char data[16384];
+    size_t n;
+    FILE *in = fopen(from, "rb"), *out = in ? fopen(to, "wb") : NULL;
+    int ok = out != NULL;
+    while (ok && (n = fread(data, 1, sizeof data, in)) > 0)
+        ok = fwrite(data, 1, n, out) == n;
+    ok = ok && !ferror(in);
+    if (in)
+        fclose(in);
+    return (out && fclose(out) != 0) ? 0 : ok;
+}
+
+int mcf_vm_screenshot(mcf_vm_manager *m, const char *name, const char *file)
+{
+    char path[MCF_PATH], reply[4096];
+    mcf_qmp *q = need_running(m, name);
+    if (!q)
+        return 0;
+    int ok = mcf_qmp_command(q, "screendump",
+                             "{\"filename\":\"screen.png\",\"format\":\"png\"}",
+                             reply, sizeof reply);
+    mcf_qmp_close(q);
+    if (!ok)
+        return fail(m, "QEMU refused: %s", reply);
+    if (!vm_path(m, path, name, "screen.png"))
+        return 0;
+    ok = copy_file(path, file);
+    mcf_remove_file(path);
+    return ok ? 1 : fail(m, "cannot write %s", file);
+}
+
+/* --- Changing stopped VMs ------------------------------------------------- */
+
+int mcf_image_save(mcf_vm_manager *m, const char *name, const char *image)
+{
+    char path[MCF_PATH];
+    if (!need_qemu(m) || !find_vm(m, name))
+        return 0;
+    mcf_lock *lock = lock_vm(m, name);
+    int ok = lock && need_stopped(m, name) && vm_path(m, path, name, "disk.qcow2") &&
+             store_image(m, path, "qcow2", image);
+    mcf_lock_release(lock);
+    return ok;
+}
+
+int mcf_vm_reset(mcf_vm_manager *m, const char *name)
+{
+    mcf_vm vm;
+    char path[MCF_PATH];
+    disk_info info;
+    if (!need_qemu(m) || !mcf_vm_load(m, name, &vm))
+        return 0;
+    if (!vm.base[0])
+        return fail(m, "'%s' was installed from an ISO, so it has no image to go back to", name);
+    mcf_lock *lock = lock_vm(m, name);
+    int ok = lock && need_stopped(m, name) && vm_path(m, path, name, "disk.qcow2");
+    if (ok) {
+        char image[MCF_PATH];
+        /* Check everything the new disk needs before removing the old one. */
+        ok = mcf_path(image, "%s/images/%s", m->home, vm.base) &&
+             inspect_disk(m, image, &info) && inspect_disk(m, path, &info);
+        if (ok && !mcf_remove_file(path))
+            ok = fail(m, "cannot delete %s", path);
+        ok = ok && make_disk(m, &vm, info.size);
+    }
+    mcf_lock_release(lock);
+    return ok;
+}
+
+int mcf_vm_eject(mcf_vm_manager *m, const char *name)
+{
+    mcf_vm vm;
+    if (!mcf_vm_load(m, name, &vm))
+        return 0;
+    mcf_lock *lock = lock_vm(m, name);
+    vm.iso[0] = '\0';
+    int ok = lock && need_stopped(m, name) && save_config(m, &vm);
+    mcf_lock_release(lock);
+    return ok;
+}
+
+int mcf_vm_delete(mcf_vm_manager *m, const char *name)
+{
+    if (!find_vm(m, name))
+        return 0;
+    mcf_lock *lock = lock_vm(m, name);
+    int ok = lock && need_stopped(m, name) && remove_vm_files(m, name);
+    mcf_lock_release(lock);
+    return ok;
+}
+
+int mcf_vm_test_accel(mcf_vm_manager *m, const char *accel)
+{
+    char socket_path[MCF_PATH], log[MCF_PATH], reply[4096];
+    if (!need_qemu(m))
+        return 0;
+    if (!mcf_path(socket_path, "%s/check.sock", m->home) || strlen(socket_path) > 100 ||
+        !mcf_path(log, "%s/check.log", m->home))
+        return fail(m, "the folder name is too long: %s", m->home);
+    const char *argv[] = {m->qemu, "-nodefaults", "-machine", "q35", "-accel", accel,
+                          "-cpu", "max", "-m", "128", "-display", "none", "-qmp",
+                          "unix:check.sock,server=on,wait=off", NULL};
+    mcf_qmp *q;
+    int ok = launch(m, argv, m->home, socket_path, log, &q);
+    if (ok) {
+        mcf_qmp_command(q, "quit", NULL, reply, sizeof reply);
+        mcf_qmp_close(q);
+    }
+    mcf_remove_file(socket_path);
+    mcf_remove_file(log);
+    return ok;
+}

@@ -102,6 +102,7 @@ Names are provisional.
 
 ```text
 mcfabric-cli check
+mcfabric-cli image add ubuntu.qcow2
 mcfabric-cli vm create server1 --base ubuntu.qcow2 --memory 2048
 mcfabric-cli vm reset server1
 mcfabric-cli validate small-lan.topology
@@ -117,7 +118,8 @@ An interface belongs to only one link, so naming either end is enough to identif
 
 ## Open questions
 
-1. Which Ubuntu release do classes use?
-2. Should MCFabric supply the Desktop and Server base images, or explain how to make them?
-3. How are VM-to-host attachments saved? A small text file in the same style as the topology file is the likely answer.
-4. What do students submit for a lab? This shapes the classroom release, not the MVP.
+1. VMs made from a saved installation keep its host name and machine ID. What should MCFabric change for each new VM, and what should students do themselves?
+2. Which Ubuntu release do classes use?
+3. Should MCFabric supply the Desktop and Server base images, or explain how to make them?
+4. How are VM-to-host attachments saved? A small text file in the same style as the topology file is the likely answer.
+5. What do students submit for a lab? This shapes the classroom release, not the MVP.

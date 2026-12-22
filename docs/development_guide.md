@@ -45,13 +45,13 @@ Treat these as product requirements, not optional agent suggestions.
 | Initial supported architecture | x86-64 host and guest; additional architectures later |
 | Network attachment | QEMU stream/socket Ethernet backend on loopback; one connection per NIC |
 | NAT backend | libslirp, shown to work with multiple internal subnets on Windows (`experiments/nat/README.md`). MVP: host default connection. Later: interface selection, with its own proof of concept |
-| Persistence | Topologies: text format in `topology_format.md`. VM definitions, experiments and the internal API: versioned JSON. UTF-8, atomic updates; optional SQLite statistics/index cache |
+| Persistence | Topologies: text format in `topology_format.md`. VM settings: a short text file, `vm.conf`. Experiments and the internal API: versioned JSON. UTF-8, atomic updates; optional SQLite statistics/index cache |
 | Control | Local authenticated service/IPC, JSON requests/events; Python client and CLI |
 | Build | CMake + CTest, Ninja, pinned dependencies, Windows GCC (MSYS2 UCRT64) first, matching the owner's existing setup, and Linux GCC/Clang; keep code MSVC-compatible where practical |
 | Packaging | Windows installer/portable distribution and Linux packages; no bundled proprietary firmware without permission |
 | License | GPL-3.0-or-later (decided); review dependencies before release |
 | Routing | IPv4 first, hop count or explicit positive link cost, deterministic tie-break; IPv6 later |
-| File extensions | `.topology` and `.metrics` (text); `.mcfvm` and `.mcfexp` (JSON) |
+| File extensions | `.topology` and `.metrics` (text); `vm.conf` (text) in each VM's folder; `.mcfexp` (JSON) |
 
 **Scope boundary:** MCFabric does not recreate Cisco IOS, implement OSPF/BGP, emulate every commercial networking device, write a new hypervisor, or guarantee hard-real-time scheduling. The first release supports x86-64 hosts only; Apple Silicon is unsupported because it cannot be tested. VLANs are not planned for the first release. Full VirtualBox appliance parity, GPU acceleration, live migration, IPv6 routing, containers, remote physical hosts, and distributed multi-host fabrics are later extensions. Do not promise an exact VirtualBox feature equivalent.
 
@@ -273,27 +273,24 @@ State machine: STOPPED → STARTING → RUNNING ↔ PAUSED → STOPPING → STOP
 
 QMP server and console are local only; use restricted local IPC where possible, avoid TCP without authentication on shared systems, use private ports for trusted local single-user operation with clear limitations. VNC never default to unauthenticated public listener. The QMP manager maps commands/events to typed internal state and capability checks; do not parse human monitor output as primary API. Preserve guest isolation and keep VM console passwords/tokens out of logs/config exports.
 
-### 8.3 Example VM manifest
+### 8.3 VM settings file
 
-```json
-{
-  "schema_version": 1,
-  "id": "vm-linux-1",
-  "name": "Ubuntu client",
-  "os": "linux",
-  "architecture": "x86_64",
-  "machine": "q35",
-  "accelerator": "auto",
-  "vcpu": 2,
-  "memory_mib": 2048,
-  "firmware": "bios",
-  "disks": [{"id":"root","path":"machines/vm-linux-1/root.qcow2","format":"qcow2","readonly":false}],
-  "iso": null,
-  "boot_order": ["disk","cdrom"],
-  "nics": [{"id":"nic0","model":"virtio-net-pci","mac":"52:54:00:12:34:56","mode":"fabric"}],
-  "display": {"mode":"native"}
-}
+Each VM has its own folder, `vms/<name>/`, holding its disk, logs and `vm.conf`:
+
+```ini
+[vm]
+version=1
+name=client
+memory=2048
+cpus=2
+mac=52:54:00:12:34:56
+net=nat
+accel=whpx
+base=ubuntu-server.qcow2
+iso=
 ```
+
+`base` names a file in `images/`. QEMU runs inside the VM's folder and is given relative names, because on Windows it cannot open paths with accented letters. The settings file does not record whether the VM is running; MCFabric asks QEMU through its QMP socket.
 
 Attachment is a separate object mapping VM and NIC IDs to topology host port. Validate exclusive writable disk access before launch. QEMU command builders are backend-specific and testable; structured JSON block/device args preferred where supported; correctly escape commas/paths in legacy option values. Preserve generated argv for diagnostics with secrets redacted.
 

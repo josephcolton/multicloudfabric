@@ -5,6 +5,7 @@
 
 #ifdef _WIN32
 #include <ws2tcpip.h>
+#include <afunix.h>
 typedef int socket_length;
 #else
 #include <arpa/inet.h>
@@ -14,6 +15,7 @@ typedef int socket_length;
 #include <netinet/tcp.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 typedef socklen_t socket_length;
 #endif
@@ -96,6 +98,25 @@ mcf_socket mcf_net_listen(uint16_t *port)
         return MCF_NO_SOCKET;
     }
     *port = ntohs(address.sin_port);
+    return s;
+}
+
+mcf_socket mcf_net_connect_file(const char *path)
+{
+    struct sockaddr_un address;
+    memset(&address, 0, sizeof address);
+    address.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof address.sun_path)
+        return MCF_NO_SOCKET;
+    memcpy(address.sun_path, path, strlen(path));
+    mcf_socket s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s == MCF_NO_SOCKET)
+        return s;
+    if (connect(s, (struct sockaddr *)&address, sizeof address) != 0 ||
+        !set_nonblocking(s)) {
+        mcf_net_close(s);
+        return MCF_NO_SOCKET;
+    }
     return s;
 }
 
