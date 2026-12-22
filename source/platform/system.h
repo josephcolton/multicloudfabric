@@ -18,6 +18,10 @@ int mcf_make_dirs(const char *path); /* succeeds if it already exists */
 int mcf_remove_file(const char *path);
 int mcf_remove_dir(const char *path); /* only if empty */
 int mcf_rename(const char *from, const char *to); /* fails if 'to' exists */
+int mcf_copy_file(const char *from, const char *to); /* replaces 'to' */
+/* Reads the start of a text file, or "" if it cannot be read. */
+void mcf_read_text(const char *path, char *out, size_t size);
+int mcf_program_folder(char out[MCF_PATH]); /* where this program is */
 int mcf_make_read_only(const char *path);
 /* Calls visit for each name in a folder, except "." and "..". */
 int mcf_list_dir(const char *path, void (*visit)(const char *name, void *context),

@@ -101,14 +101,37 @@ mcf_socket mcf_net_listen(uint16_t *port)
     return s;
 }
 
+static int file_address(struct sockaddr_un *address, const char *path)
+{
+    memset(address, 0, sizeof *address);
+    address->sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof address->sun_path)
+        return 0;
+    memcpy(address->sun_path, path, strlen(path));
+    return 1;
+}
+
+mcf_socket mcf_net_listen_file(const char *path)
+{
+    struct sockaddr_un address;
+    if (!file_address(&address, path))
+        return MCF_NO_SOCKET;
+    mcf_socket s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s == MCF_NO_SOCKET)
+        return s;
+    if (bind(s, (struct sockaddr *)&address, sizeof address) != 0 || listen(s, 4) != 0 ||
+        !set_nonblocking(s)) {
+        mcf_net_close(s);
+        return MCF_NO_SOCKET;
+    }
+    return s;
+}
+
 mcf_socket mcf_net_connect_file(const char *path)
 {
     struct sockaddr_un address;
-    memset(&address, 0, sizeof address);
-    address.sun_family = AF_UNIX;
-    if (strlen(path) >= sizeof address.sun_path)
+    if (!file_address(&address, path))
         return MCF_NO_SOCKET;
-    memcpy(address.sun_path, path, strlen(path));
     mcf_socket s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s == MCF_NO_SOCKET)
         return s;
@@ -125,9 +148,11 @@ mcf_socket mcf_net_accept(mcf_socket listener)
     mcf_socket s = accept(listener, NULL, NULL);
     if (s == MCF_NO_SOCKET)
         return s;
-    int on = 1; /* send small frames at once instead of batching them */
-    if (!set_nonblocking(s) ||
-        setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on) != 0) {
+    /* Send small frames at once instead of batching them. This fails for
+     * socket files, which never batch. */
+    int on = 1;
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on);
+    if (!set_nonblocking(s)) {
         mcf_net_close(s);
         return MCF_NO_SOCKET;
     }

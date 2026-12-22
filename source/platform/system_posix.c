@@ -24,6 +24,16 @@ int mcf_absolute_path(char out[MCF_PATH], const char *path)
     return getcwd(here, sizeof here) && mcf_path(out, "%s/%s", here, path);
 }
 
+int mcf_program_folder(char out[MCF_PATH])
+{
+    ssize_t n = readlink("/proc/self/exe", out, MCF_PATH - 1);
+    if (n <= 0)
+        return 0;
+    out[n] = '\0';
+    *strrchr(out, '/') = '\0';
+    return 1;
+}
+
 int mcf_exists(const char *path) { return access(path, F_OK) == 0; }
 int mcf_make_dir(const char *path) { return mkdir(path, 0700) == 0; }
 int mcf_remove_file(const char *path) { return unlink(path) == 0 || errno == ENOENT; }

@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Connects real Ubuntu VMs to MCFabric networks and tests from inside them.
+
+    python tests/vm/test_net.py [routed | own-dhcp]
+
+routed    docs/examples/small-network.topology: a server and another machine in
+          a DMZ, a client on its own LAN, and one router between them
+own-dhcp  a LAN whose DHCP server is one of the VMs, as a student would set up
+
+With no name, both run together, which needs about 5 GB of free memory. The
+internet must be reachable.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+WINDOWS = os.name == "nt"
+BASE = Path("D:/vm/mcfabric") if WINDOWS else Path.home() / "mcfabric-vms"
+NAME = "ubuntu-26.04-server-cloudimg-amd64.img"
+IMAGE = BASE / "images" / NAME
+CLI = ROOT / "build" / ("mingw/mcfabric-cli.exe" if WINDOWS else "linux/mcfabric-cli")
+SIZE = 30_000_000
+started = time.monotonic()
+
+# Each guest writes its results to the serial port, opening it anew each time
+# because the login prompt disconnects whatever else is using it.
+PRELUDE = r"""#!/bin/bash
+say() { echo "MCF $*" > /dev/ttyS0; }
+check() { local name=$1 out t=$SECONDS; shift; if out=$("$@" 2>&1); then say "$name ok $(echo $out) [$((SECONDS-t)) s]"; else say "$name FAILED $(echo $out) [$((SECONDS-t)) s]"; fi; }
+address() { ip -4 -o addr show scope global | awk '{print $4}'; }
+retry() { for i in $(seq 60); do "$@" >/dev/null 2>&1 && return; sleep 1; done; "$@"; }
+"""
+SERVER = PRELUDE + r"""
+mkdir -p /srv/www; cd /srv/www; echo "hello from server" > index.html
+head -c 200M /dev/urandom > big; sha256sum big | cut -c1-64 > big.sum
+systemd-run --unit=web --working-directory=/srv/www python3 -m http.server 80
+check address address
+say END
+"""
+CLIENT = PRELUDE + r"""
+fetch() { curl -sS --max-time 40 http://192.168.0.10/; }
+big() { curl -sS --max-time 40 -w '%{stderr}%{speed_download}' http://192.168.0.10/big | sha256sum | cut -c1-64 | grep -xf <(curl -sS http://192.168.0.10/big.sum); }
+download() { curl -sSL --max-time 60 -r 0-$((SIZE-1)) https://cloud-images.ubuntu.com/releases/26.04/release/NAME | sha256sum | cut -c1-64; }
+refused() { curl -sS --max-time 5 http://192.168.1.1/; [ $? = 7 ]; }
+nobody() { ping -c1 -W8 192.168.0.99 | grep "Host Unreachable"; }
+blocked() { ! timeout 4 bash -c 'echo > /dev/tcp/192.168.77.1/80'; }
+hops() { tracepath -n -m 5 192.168.0.10 | grep -E '^ *[12]:' ; }
+check address address
+check dns-server bash -c "resolvectl dns | grep -o 192.168.1.1"
+retry fetch
+check web fetch
+check ping bash -c 'ping -c20 -i0.2 192.168.0.10 | tail -2'
+check ttl bash -c 'ping -c1 192.168.0.10 | grep -o ttl=63'
+check hops hops
+check refused refused
+check nobody nobody
+check big big
+check names getent ahostsv4 archive.ubuntu.com
+check internet download
+check blocked blocked
+say END
+while true; do ping -c1 -W1 192.168.0.10 >/dev/null; sleep 1; done
+""".replace("SIZE", str(SIZE)).replace("NAME", NAME)
+OTHER = PRELUDE + r"""
+check address address
+check ping bash -c 'ping -c3 192.168.0.10 | grep -o "3 received"'
+check ttl bash -c 'ping -c1 192.168.0.10 | grep -o ttl=64'
+check apt timeout 80 bash -c 'apt-get update 2>&1 | tee /dev/ttyS0 | grep -E "^(Err|W:|E:)" && exit 1; exit 0'
+say END
+"""
+STUDENT_DHCP = PRELUDE + r"""
+mkdir -p /etc/systemd/network/10-netplan-lan.network.d
+printf '[Network]\nDHCPServer=yes\n[DHCPServer]\nPoolOffset=50\nPoolSize=10\nEmitRouter=no\n' \
+  > /etc/systemd/network/10-netplan-lan.network.d/dhcp.conf
+networkctl reload; networkctl reconfigure $(ip -o -4 addr show | awk '/10.9.0.1/{print $2}')
+check address address
+say END
+"""
+STUDENT_CLIENT = PRELUDE + r"""
+retry bash -c "ip -4 -o addr show scope global | grep 10.9.0"
+check address address
+check ping bash -c 'ping -c3 10.9.0.1 | grep -o "3 received"'
+say END
+"""
+
+
+def step(text):
+    print(f"{time.monotonic() - started:5.1f} s  {PART}: {text}", flush=True)
+
+
+def cli(*args, ok=True, says=""):
+    r = subprocess.run([str(CLI), "--home", str(HOME), *args], capture_output=True, text=True,
+                       encoding="utf-8", timeout=120)
+    text = r.stdout + r.stderr
+    assert (r.returncode == 0) == ok and says in text, f"{args} gave {r.returncode}: {text}"
+    return text
+
+
+def make(vm, script, network=None):
+    cli("vm", "create", vm, "--base", NAME, "--memory", "1024", "--password", "ubuntu")
+    seed = HOME / "vms" / vm / "seed"
+    (seed / "user-data").write_text("#cloud-config\n" + json.dumps({
+        "password": "ubuntu", "chpasswd": {"expire": False},
+        "write_files": [{"path": "/opt/test.sh", "content": script}],
+        "runcmd": [["systemd-run", "--unit=mcf-test", "bash", "/opt/test.sh"]]}), newline="\n")
+    if network:
+        (seed / "network-config").write_text(json.dumps(network), newline="\n")
+
+
+def results(vm, seconds=110):
+    """Waits for a guest's results: a dictionary of name to text."""
+    deadline = time.monotonic() + seconds
+    log = HOME / "vms" / vm / "console.log"
+    while True:
+        text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+        if "MCF END" in text:
+            break
+        assert time.monotonic() < deadline, f"{vm} did not finish; see {log}"
+        time.sleep(0.5)
+    found = dict(re.findall(r"MCF (\S+) (.*?)\s*\n", text.replace("\r", "\n")))
+    for name, value in found.items():
+        print(f"         {vm} {name}: {value[:110]}")
+    failed = [n for n, v in found.items() if not v.startswith("ok")]
+    assert not failed, f"{vm} failed: {failed}"
+    return found
+
+
+def address_of(host):
+    line = next(x for x in cli("net", "status", NET).splitlines() if x.startswith(host + ".int1"))
+    return line.split()[-1]
+
+
+def routed():
+    global NET
+    NET = "small-network"
+    file = ROOT / "docs" / "examples" / "small-network.topology"
+    cli("net", "attach", NET, "client", "x", ok=False, says="there is no network")
+    cli("net", "start", str(file))
+    # The VMs' own names differ from the topology's labels on purpose.
+    for vm, host, script in (("ada", "client", CLIENT), ("web1", "server", SERVER),
+                             ("bob", "other", OTHER)):
+        make(vm, script)
+        cli("net", "attach", NET, host, vm)
+    cli("net", "attach", NET, "server", "bob", ok=False, says="already there")
+    cli("net", "attach", NET, "r1.int2", "bob", ok=False, says="not a host")
+    for vm in ("web1", "ada", "bob"):
+        cli("vm", "start", vm, "--headless")
+    step("three VMs started")
+    client, server, other = results("ada"), results("web1"), results("bob")
+    assert "192.168.1.10" in client["address"] and "192.168.0.10/24" in server["address"]
+    assert "192.168.0.100/24" in other["address"]
+    assert "hello from server" in client["web"] and "192.168.1.1" in client["hops"]
+    with open(IMAGE, "rb") as f:
+        assert hashlib.sha256(f.read(SIZE)).hexdigest() in client["internet"]
+    assert address_of("server") == "192.168.0.10" and address_of("client") == "192.168.1.100"
+    status = cli("net", "status", NET)
+    assert re.search(r"server\.int1\s+Server Machine\s+web1\s+connected", status)
+    step("every check inside the VMs passed")
+
+    cli("vm", "stop", "bob")
+    assert re.search(r"other\.int1 .* empty", cli("net", "status", NET))
+    cli("net", "stop", NET)
+    cli("net", "start", str(file))
+    deadline = time.monotonic() + 20
+    while address_of("client") != "192.168.1.100" or address_of("server") != "192.168.0.10":
+        assert time.monotonic() < deadline, "the VMs did not reconnect"
+        time.sleep(0.5)
+    step("the VMs reconnected by themselves after the network was restarted")
+
+
+def own_dhcp():
+    global NET
+    NET = "own-dhcp"
+    file = HOME / "own-dhcp.topology"
+    file.write_text("""[global]
+version=1
+name=Student DHCP
+[routers]
+r1|Router
+-iface|int1|address=10.9.0.254/24|dhcp=off
+[switches]
+s1|Switch
+-iface|intX
+[hosts]
+server|Server
+-iface|int1
+client|Client
+-iface|int1
+[links]
+r1.int1|s1.intX
+server.int1|s1.intX
+client.int1|s1.intX
+""")
+    cli("net", "start", str(file))
+    make("dhcp-server", STUDENT_DHCP, {"version": 2, "ethernets": {"lan": {
+        "match": {"driver": "virtio_net"}, "addresses": ["10.9.0.1/24"], "optional": True}}})
+    make("dhcp-client", STUDENT_CLIENT, {"version": 2, "ethernets": {"lan": {
+        "match": {"driver": "virtio_net"}, "dhcp4": True, "optional": True}}})
+    for vm, host in (("dhcp-server", "server"), ("dhcp-client", "client")):
+        cli("net", "attach", NET, host, vm)
+        cli("vm", "start", vm, "--headless")
+    results("dhcp-server")
+    client = results("dhcp-client")
+    assert re.search(r"10\.9\.0\.5\d/24", client["address"]), client["address"]
+    step("the client got its address from the student's DHCP server")
+
+
+PARTS = {"routed": routed, "own-dhcp": own_dhcp}
+if len(sys.argv) == 1:
+    runs = [subprocess.Popen([sys.executable, __file__, part]) for part in PARTS]
+    failed = [r.args[-1] for r in runs if r.wait() != 0]
+    print("FAILED: " + ", ".join(failed) if failed else "PASSED")
+    sys.exit(bool(failed))
+
+PART = sys.argv[1]
+HOME = BASE / "runs" / f"net-{PART}"
+VMS = ("ada", "web1", "bob", "dhcp-server", "dhcp-client")
+
+
+def stop_all():
+    for vm in VMS:
+        subprocess.run([str(CLI), "--home", str(HOME), "vm", "stop", vm], capture_output=True)
+    for net in ("small-network", "own-dhcp"):
+        subprocess.run([str(CLI), "--home", str(HOME), "net", "stop", net], capture_output=True)
+
+
+if HOME.exists():
+    stop_all()
+    shutil.rmtree(HOME)
+(HOME / "images").mkdir(parents=True)
+os.link(IMAGE, HOME / "images" / NAME)
+passed = False
+try:
+    PARTS[PART]()
+    passed = True
+finally:
+    stop_all()
+    if passed:
+        shutil.rmtree(HOME)  # after a failure, the logs stay for inspection

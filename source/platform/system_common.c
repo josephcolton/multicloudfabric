@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "platform/system.h"
 
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -32,4 +33,31 @@ int mcf_make_dirs(const char *path)
         }
     }
     return mcf_exists(part) || mcf_make_dir(part) || mcf_exists(part);
+}
+
+int mcf_copy_file(const char *from, const char *to)
+{
+    char data[16384];
+    size_t n;
+    FILE *in = fopen(from, "rb"), *out = in ? fopen(to, "wb") : NULL;
+    int ok = out != NULL;
+    while (ok && (n = fread(data, 1, sizeof data, in)) > 0)
+        ok = fwrite(data, 1, n, out) == n;
+    ok = ok && !ferror(in);
+    if (in)
+        fclose(in);
+    return (out && fclose(out) != 0) ? 0 : ok;
+}
+
+void mcf_read_text(const char *path, char *out, size_t size)
+{
+    size_t n = 0;
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        n = fread(out, 1, size - 1, f);
+        fclose(f);
+    }
+    while (n > 0 && isspace((unsigned char)out[n - 1]))
+        n--;
+    out[n] = '\0';
 }

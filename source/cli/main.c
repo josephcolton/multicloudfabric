@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* mcfabric-cli: manages virtual machines from the command line. */
+/* mcfabric-cli: manages virtual machines and networks from the command line. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/lab.h"
 #include "platform/net.h"
 #include "platform/system.h"
 #include "virtualization/vm.h"
@@ -33,6 +34,14 @@ static const char usage[] =
     "  vm eject NAME               remove the installer after installing\n"
     "  vm delete NAME [--yes]\n"
     "  vm screenshot NAME FILE.png\n"
+    "\n"
+    "  net check FILE              look for mistakes in a topology file\n"
+    "  net start FILE              start the network described by a topology file\n"
+    "  net status [NETWORK]        show which VMs are connected, and their addresses\n"
+    "  net stop NETWORK\n"
+    "  net attach NETWORK HOST VM  plug a stopped VM in at one of the hosts\n"
+    "  net detach VM               unplug it, and give it internet access directly\n"
+    "A network is named after its file: small-lan.topology becomes small-lan.\n"
     "\n"
     "Files are kept in --home, or MCFABRIC_HOME, or your user data folder.\n";
 
@@ -160,7 +169,8 @@ static int list_vms(void)
     mcf_list_dir(path, collect_vm, &list);
     if (list.count) {
         qsort(list.names, list.count, sizeof *list.names, by_name);
-        printf("%-20s %-15s %8s %5s  %s\n", "NAME", "STATE", "MEMORY", "CPUS", "MADE FROM");
+        printf("%-20s %-15s %8s %5s  %-28s %s\n", "NAME", "STATE", "MEMORY", "CPUS",
+               "NETWORK", "MADE FROM");
     } else {
         printf("There are no VMs yet.\n");
     }
@@ -168,8 +178,8 @@ static int list_vms(void)
         mcf_vm vm;
         if (mcf_vm_load(&manager, list.names[i], &vm)) {
             const char *iso = strrchr(vm.iso, '/');
-            printf("%-20s %-15s %5u MB %5u  %s\n", vm.name,
-                   states[mcf_vm_get_state(&manager, vm.name)], vm.memory, vm.cpus,
+            printf("%-20s %-15s %5u MB %5u  %-28s %s\n", vm.name,
+                   states[mcf_vm_get_state(&manager, vm.name)], vm.memory, vm.cpus, vm.net,
                    vm.base[0] ? vm.base : iso ? iso + 1 : "installer (ejected)");
         } else {
             printf("%-20s %s\n", list.names[i], manager.message);
@@ -233,6 +243,13 @@ static int start(const char *name, int headless)
 {
     mcf_vm vm;
     if (mcf_vm_load(&manager, name, &vm)) {
+        char *slash = strchr(vm.net, '/');
+        if (slash) {
+            *slash = '\0';
+            if (!mcf_lab_running(&manager, vm.net))
+                fprintf(stderr, "Note: the network '%s' is not running. %s will be connected "
+                                "when it starts.\n", vm.net, name);
+        }
         long long memory = mcf_free_memory();
         if (memory >= 0 && memory < (long long)vm.memory)
             fprintf(stderr, "Warning: %s uses %u MB of memory, but only %lld MB is free. "
@@ -296,6 +313,114 @@ static int vm_command(int argc, char **argv)
     return usage_error("unknown or incomplete 'vm' command: ", command);
 }
 
+/* --- Networks -------------------------------------------------------------- */
+
+static void print_host(void *context, char *line)
+{
+    char *field[9], *s = line, net[160], vm[MCF_NAME];
+    int n = 0;
+    for (; s && n < 9; n++) {
+        field[n] = s;
+        if ((s = strchr(s, '|')) != NULL)
+            *s++ = '\0';
+    }
+    if (n == 2 && !strcmp(field[0], "network")) {
+        printf("%s (%s) is running\n\n%-22s %-22s %-16s %-10s %s\n", field[1], (char *)context,
+               "HOST", "LABEL", "VM", "CABLE", "ADDRESS");
+    } else if (n == 9 && !strcmp(field[0], "host")) {
+        snprintf(net, sizeof net, "%s/%s", (char *)context, field[1]);
+        if (!mcf_vm_find_by_net(&manager, net, "", vm))
+            strcpy(vm, "-");
+        printf("%-22s %-22s %-16s %-10s %s\n", field[1], field[2], vm, field[3], field[4]);
+    }
+}
+
+static void print_network(const char *name, void *count)
+{
+    char path[MCF_PATH];
+    if (!mcf_path(path, "%s/networks/%s/active.topology", manager.home, name) || !mcf_exists(path))
+        return;
+    printf("%-30s %s\n", name, mcf_lab_running(&manager, name) ? "running" : "stopped");
+    ++*(int *)count;
+}
+
+static int check_topology(const char *file)
+{
+    static const char *const kinds[] = {"router", "switch", "host"};
+    mcf_topology *t = malloc(sizeof *t);
+    char id[MCF_NAME], ip[16];
+    int ok = t != NULL;
+    if (ok && !mcf_topology_load(t, file))
+        ok = mcf_vm_fail(&manager, "%s: %s", file, t->error);
+    ok = ok && mcf_lab_id(&manager, file, id);
+    for (int i = 0; ok && i < t->iface_count; i++) {
+        const mcf_iface *x = &t->ifaces[i];
+        const mcf_device *d = &t->devices[x->device];
+        int peer = mcf_topology_peer(t, i);
+        if (x->wildcard)
+            continue;
+        if (i == 0)
+            printf("%s\n\n", t->name);
+        printf("%-7s %s.%s", kinds[d->type], d->name, x->name);
+        if (x->address) {
+            mcf_format_ip(ip, x->address);
+            printf("  %s%s", ip, x->dhcp ? " (DHCP server)" : "");
+        }
+        if (x->nat)
+            printf("  internet access");
+        else if (peer >= 0)
+            printf("  -> %s.%s", t->devices[t->ifaces[peer].device].name, t->ifaces[peer].name);
+        else
+            printf("  not connected");
+        printf("\n");
+    }
+    free(t);
+    return finish(ok, "\n%s has no mistakes.\n", file);
+}
+
+static int start_network(const char *file)
+{
+    char id[MCF_NAME];
+    int ok = mcf_lab_start(&manager, file, id);
+    mcf_topology *t = ok ? malloc(sizeof *t) : NULL;
+    if (t && mcf_lab_load(&manager, id, t))
+        for (int i = 0; i < t->link_count; i++)
+            if (t->links[i].settings.impaired) {
+                fprintf(stderr, "Note: delay, loss and bandwidth are not applied yet.\n");
+                break;
+            }
+    free(t);
+    return finish(ok, "The network '%s' is running.\n", id);
+}
+
+static int net_command(int argc, char **argv)
+{
+    char path[MCF_PATH];
+    if (argc == 1 && !strcmp(argv[0], "status")) {
+        int count = 0;
+        mcf_path(path, "%s/networks", manager.home);
+        mcf_list_dir(path, print_network, &count);
+        if (!count)
+            printf("There are no networks yet. Start one with 'mcfabric-cli net start FILE'.\n");
+        return 0;
+    }
+    if (argc == 2) {
+        if (!strcmp(argv[0], "check"))
+            return check_topology(argv[1]);
+        if (!strcmp(argv[0], "start"))
+            return start_network(argv[1]);
+        if (!strcmp(argv[0], "status"))
+            return finish(mcf_lab_request(&manager, argv[1], "status", print_host, argv[1]), "", "");
+        if (!strcmp(argv[0], "stop"))
+            return finish(mcf_lab_stop(&manager, argv[1]), "Stopped the network '%s'.\n", argv[1]);
+        if (!strcmp(argv[0], "detach"))
+            return finish(mcf_vm_set_net(&manager, argv[1], "nat"), "Detached %s.\n", argv[1]);
+    }
+    if (argc == 4 && !strcmp(argv[0], "attach"))
+        return finish(mcf_lab_attach(&manager, argv[1], argv[2], argv[3]), "Attached %s.\n", argv[3]);
+    return usage_error("unknown or incomplete 'net' command: ", argc ? argv[0] : "");
+}
+
 int main(int argc, char **argv)
 {
     const char *home = NULL;
@@ -321,6 +446,8 @@ int main(int argc, char **argv)
         result = image_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "vm"))
         result = vm_command(argc - first - 1, argv + first + 1);
+    else if (!strcmp(argv[first], "net"))
+        result = net_command(argc - first - 1, argv + first + 1);
     else
         result = usage_error("unknown command ", argv[first]);
     mcf_net_stop();

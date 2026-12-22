@@ -1,6 +1,6 @@
 # Topology file format
 
-**Status:** draft, version 1. Examples: [`small-lan.topology`](examples/small-lan.topology), [`multi-cloud-relay.topology`](examples/multi-cloud-relay.topology)
+**Status:** draft, version 1. Examples: [`small-lan.topology`](examples/small-lan.topology), [`small-network.topology`](examples/small-network.topology), [`multi-cloud-relay.topology`](examples/multi-cloud-relay.topology)
 
 A topology file describes devices and how they are connected. It is plain text, meant to be read and edited by hand. It does not say which VM is attached to which host, so one topology can be reused with different VMs.
 
@@ -42,7 +42,7 @@ Routers also accept reservations: `-reserve|host.interface|address`. The address
 
 A router running DHCP gives out its own address as the gateway. If it also has a `nat` interface, it gives out its own address as the DNS server and forwards the queries.
 
-On a switch, `intX` means "as many ports as needed". Each use in `[links]` creates the next unused number, in file order. In the example, `client`, `server` and `other` get `s1.int2`, `s1.int3` and `s1.int4`. These names appear in captures and statistics.
+On a switch, `intX` means "as many ports as needed". Each use in `[links]` creates the next unused number, in file order. In `small-lan.topology`, `client`, `server` and `other` get `s1.int2`, `s1.int3` and `s1.int4`. These names appear in captures and statistics.
 
 Hosts have no address settings, because addressing is configured inside the VM's operating system.
 
@@ -99,6 +99,13 @@ Each link is `interface|interface|settings...`. An interface can be used in only
 | `loss=1%` | Packet loss, applied in each direction. |
 | `bandwidth=50mbps` | Rate limit in each direction. Units: `kbps`, `mbps`, `gbps`. |
 
+Version 1 has these limits, and reports an error when a file breaks one:
+
+- A LAN has at most one router, so routers cannot be connected to each other.
+- Links must not form a loop.
+- Subnets must not overlap.
+- A router has at most one `nat` interface.
+
 ## MAC addresses
 
 MCFabric uses *locally administered* unicast addresses, which are set aside for private use and never assigned to a hardware vendor. Their first byte ends in `2`, `6`, `A` or `E` in hexadecimal.
@@ -125,4 +132,3 @@ DHCP leases are tracked by MAC address, not by the client ID the guest sends. Cl
 ## Still to be designed
 
 - Different settings for each direction of a link.
-- The file that attaches VMs to hosts.

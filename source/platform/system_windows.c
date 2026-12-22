@@ -19,6 +19,16 @@ int mcf_absolute_path(char out[MCF_PATH], const char *path)
     return 1;
 }
 
+int mcf_program_folder(char out[MCF_PATH])
+{
+    char path[MCF_PATH];
+    DWORD n = GetModuleFileNameA(NULL, path, MCF_PATH);
+    if (n == 0 || n >= MCF_PATH || !mcf_absolute_path(out, path))
+        return 0;
+    *strrchr(out, '/') = '\0';
+    return 1;
+}
+
 int mcf_exists(const char *path)
 {
     return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;

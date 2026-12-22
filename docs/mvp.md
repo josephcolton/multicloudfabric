@@ -15,16 +15,16 @@ MCFabric runs QEMU virtual machines on one computer and connects them through an
 
 ### Scenario 1: small LAN
 
-Using [`small-lan.topology`](examples/small-lan.topology):
+Using [`small-lan.topology`](examples/small-lan.topology), or [`small-network.topology`](examples/small-network.topology), which puts the server in a DMZ on its own subnet. Checked items were tested on Windows with Ubuntu Server VMs and `small-network.topology`, by `tests/vm/test_net.py` and `tests/vm/test_cli.py`.
 
 - [ ] One Ubuntu Desktop and two Ubuntu Server VMs, created from shared base images, start and attach to `client`, `server` and `other`.
-- [ ] Each VM gets its address by DHCP, and `server` always gets `192.168.0.10`.
-- [ ] The client reaches a service on the server, such as a web server.
-- [ ] VMs can install packages from the internet through the router's `nat` interface.
-- [ ] With `dhcp=off`, a DHCP server running in one of the VMs serves the others.
+- [x] Each VM gets its address by DHCP, and `server` always gets `192.168.0.10`.
+- [x] The client reaches a service on the server, such as a web server.
+- [x] VMs can reach Ubuntu's package servers from the internet through the router's `nat` interface.
+- [x] With `dhcp=off`, a DHCP server running in one of the VMs serves the others.
 - [ ] All three VMs run together on a laptop with 16 GB of memory, with a web browser open.
-- [ ] Shutting down one VM does not affect the others or the network.
-- [ ] A broken VM can be reset to its original state without affecting the others.
+- [x] Shutting down one VM does not affect the others or the network.
+- [x] A broken VM can be reset to its original state without affecting the others.
 
 ### Scenario 2: multi-cloud relay
 
@@ -94,32 +94,37 @@ Each step ends with something that can be demonstrated.
 3. **Small LAN.** Topology loader, switches, router interfaces, DHCP, DNS and NAT. *Scenario 1 passes.* Students could try it at this point, from the command line.
 4. **Multi-cloud.** Link settings, backbones, metrics files and capture. *Scenario 2 passes.*
 
-NAT will use libslirp. An [experiment](../experiments/nat/README.md) showed it serving two subnets at once on Windows; Linux is still to be tested.
+NAT uses libslirp. An [experiment](../experiments/nat/README.md) showed it serving two subnets at once on Windows; Linux is still to be tested.
 
 ## Command-line sketch
 
-Names are provisional.
+The `check`, `image`, `vm` and `net` commands exist now; the last three lines are provisional.
 
 ```text
 mcfabric-cli check
 mcfabric-cli image add ubuntu.qcow2
 mcfabric-cli vm create server1 --base ubuntu.qcow2 --memory 2048
 mcfabric-cli vm reset server1
-mcfabric-cli validate small-lan.topology
-mcfabric-cli start small-lan.topology
-mcfabric-cli attach small-lan server.int1 server1
+mcfabric-cli net check small-lan.topology
+mcfabric-cli net start small-lan.topology
+mcfabric-cli net attach small-lan server server1
+mcfabric-cli net status small-lan
+mcfabric-cli net stop small-lan
 mcfabric-cli link set small-lan client.int1 --delay 20ms --loss 1%
 mcfabric-cli path set multi-cloud-relay aws.ap-south-2 gcp.me-central1 --rtt 200ms
 mcfabric-cli capture start small-lan client.int1 --output client.pcapng
-mcfabric-cli stop small-lan
 ```
 
 An interface belongs to only one link, so naming either end is enough to identify the link.
 
+## Decisions
+
+- **Students build and configure their own VMs, including the host name.** MCFabric changes nothing inside a VM. A VM's name, its host name and its label in the topology can all differ. The one exception is a cloud image created with `--password`, which has no installer to ask these questions.
+- **Copies of a VM may share a machine ID.** DHCP identifies VMs by MAC address, so they still get different addresses.
+- **Attachments are stored with the VM**, in its `vm.conf`. A topology file never names a VM.
+
 ## Open questions
 
-1. VMs made from a saved installation keep its host name and machine ID. What should MCFabric change for each new VM, and what should students do themselves?
-2. Which Ubuntu release do classes use?
-3. Should MCFabric supply the Desktop and Server base images, or explain how to make them?
-4. How are VM-to-host attachments saved? A small text file in the same style as the topology file is the likely answer.
-5. What do students submit for a lab? This shapes the classroom release, not the MVP.
+1. Which Ubuntu release do classes use?
+2. Should MCFabric supply the Desktop and Server base images, or explain how to make them?
+3. What do students submit for a lab? This shapes the classroom release, not the MVP.

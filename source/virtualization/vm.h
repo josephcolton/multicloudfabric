@@ -28,11 +28,16 @@ typedef struct {
     char name[MCF_NAME];
     char base[256];      /* file in images/, or empty */
     char iso[MCF_PATH];  /* installer in the CD drive, or empty */
-    char mac[18], accel[8], net[8];
+    char mac[18], accel[8];
+    char net[104];       /* "nat", "none", or network/host.interface */
     unsigned memory, cpus; /* memory in MB */
 } mcf_vm;
 
 typedef enum { MCF_VM_STOPPED, MCF_VM_RUNNING, MCF_VM_PAUSED, MCF_VM_NOT_RESPONDING } mcf_vm_state;
+
+/* Records why something failed, and returns 0. */
+int mcf_vm_fail(mcf_vm_manager *m, const char *format, ...);
+int mcf_valid_name(mcf_vm_manager *m, const char *name);
 
 /* home may be NULL for the default. Functions return 1 on success. */
 int mcf_vm_manager_open(mcf_vm_manager *m, const char *home);
@@ -56,6 +61,11 @@ int mcf_vm_start(mcf_vm_manager *m, const char *name, int headless);
 int mcf_vm_shutdown(mcf_vm_manager *m, const char *name, unsigned wait_seconds);
 int mcf_vm_stop(mcf_vm_manager *m, const char *name); /* like pulling the plug */
 int mcf_vm_reset(mcf_vm_manager *m, const char *name); /* back to its image */
+/* Changes where a stopped VM's network cable goes. */
+int mcf_vm_set_net(mcf_vm_manager *m, const char *name, const char *net);
+/* Finds the VM, other than 'except', that is connected at a place. */
+int mcf_vm_find_by_net(mcf_vm_manager *m, const char *net, const char *except,
+                       char out[MCF_NAME]);
 int mcf_vm_eject(mcf_vm_manager *m, const char *name);
 int mcf_vm_delete(mcf_vm_manager *m, const char *name);
 int mcf_vm_screenshot(mcf_vm_manager *m, const char *name, const char *file);

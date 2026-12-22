@@ -26,6 +26,8 @@ void mcf_net_stop(void);
 
 /* Listens on 127.0.0.1 only. Port 0 picks a free port; *port gets the result. */
 mcf_socket mcf_net_listen(uint16_t *port);
+/* Listens on a socket file. The path must not exist yet. */
+mcf_socket mcf_net_listen_file(const char *path);
 /* Connects to a program on this machine through a socket file. */
 mcf_socket mcf_net_connect_file(const char *path);
 /* Returns MCF_NO_SOCKET if nobody is waiting. */

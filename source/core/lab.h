@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef MCF_LAB_H
+#define MCF_LAB_H
+
+#include "topology/topology.h"
+#include "virtualization/vm.h"
+
+/*
+ * Starts networks in the background and connects VMs to them. Each network
+ * has a folder, <home>/networks/<id>/, whose id is the topology file's name
+ * without its ending. Which VM is at which host is stored with the VM, so a
+ * topology file can be shared and reused.
+ */
+typedef void (*mcf_lab_line)(void *context, char *line);
+
+/* Turns a topology's file name into its id. */
+int mcf_lab_id(mcf_vm_manager *m, const char *file, char id[MCF_NAME]);
+int mcf_lab_start(mcf_vm_manager *m, const char *file, char id[MCF_NAME]);
+int mcf_lab_stop(mcf_vm_manager *m, const char *id);
+int mcf_lab_running(mcf_vm_manager *m, const char *id);
+/* Loads the topology that a network was last started with. */
+int mcf_lab_load(mcf_vm_manager *m, const char *id, mcf_topology *t);
+/* Sends a request to a running network, passing on each line of the answer. */
+int mcf_lab_request(mcf_vm_manager *m, const char *id, const char *request, mcf_lab_line line,
+                    void *context);
+/* 'host' is an interface such as "client.int1", or "client" if it has one. */
+int mcf_lab_attach(mcf_vm_manager *m, const char *id, const char *host, const char *vm);
+
+#endif

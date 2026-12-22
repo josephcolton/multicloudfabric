@@ -9,7 +9,8 @@
       "environment": { "PATH": "C:/msys64/ucrt64/bin;$penv{PATH}" },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_C_COMPILER": "C:/msys64/ucrt64/bin/gcc.exe"
+        "CMAKE_C_COMPILER": "C:/msys64/ucrt64/bin/gcc.exe",
+        "MCF_SLIRP_ROOT": "D:/vm/mcfabric/deps/root/ucrt64"
       }
     },
     {
