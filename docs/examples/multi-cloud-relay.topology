@@ -1,0 +1,35 @@
+# Direct path or relay? Figures from paths-20250202-0000.paths:
+#   direct  cost=109.30  delay=150.00 ms RTT
+#   relay   cost=208.30  delay=53.50 ms RTT   (includes 1 ms for the relay itself)
+
+[global]
+version=1
+name=Multi-Cloud Relay
+
+[backbones]
+clouds|Cloud Backbone
+-metrics|summary-20250202-0000.metrics|delay=rtt-ms|bandwidth=kbps
+-region|aws.ap-south-2|address=10.1.0.1/24|dhcp=server          # Hyderabad
+-region|azure.qatarcentral|address=10.2.0.1/24|dhcp=server      # Doha
+-region|gcp.me-central1|address=10.3.0.1/24|dhcp=server         # Doha
+# Add |nat to a region to give its hosts internet access, for example to install software.
+-reserve|source.int1|10.1.0.10
+-reserve|relay.int1|10.2.0.10
+-reserve|dest.int1|10.3.0.10
+# Replace individual metrics between tests, in both directions:
+# -path|aws.ap-south-2|gcp.me-central1|rtt=200ms|bandwidth=20mbps|loss=1%
+
+[hosts]
+source|Source Machine
+-iface|int1
+
+relay|Relay Machine
+-iface|int1
+
+dest|Destination Machine
+-iface|int1
+
+[links]
+source.int1|aws.ap-south-2.intX
+relay.int1|azure.qatarcentral.intX
+dest.int1|gcp.me-central1.intX

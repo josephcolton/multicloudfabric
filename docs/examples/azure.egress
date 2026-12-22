@@ -1,0 +1,353 @@
+[global]
+date=2025-04-10
+cloud=azure
+datasize=1000G
+currency=USD
+
+[area|north_america]
+centralus
+eastus
+eastus2
+northcentralus
+southcentralus
+westcentralus
+westus
+westus2
+westus3
+canadacentral
+canadaeast
+mexicocentral
+
+[area|europe]
+uksouth
+ukwest
+switzerlandnorth
+switzerlandwest
+swedencentral
+norwayeast
+norwaywest
+germanynorth
+germanywestcentral
+francecentral
+francesouth
+northeurope
+westeurope
+polandcentral
+italynorth
+spaincentral
+
+[area|asia]
+chinanorth
+chinanorth2
+eastasia
+chinaeast
+chinaeast2
+southindia
+westindia
+centralindia
+japaneast
+japanwest
+southeastasia
+koreasouth
+koreacentral
+
+[area|oceania]
+australiacentral
+australiacentral2
+australiaeast
+australiasoutheast
+newzealandnorth
+
+[area|middle_east]
+uaecentral
+uaenorth
+qatarcentral
+israelcentral
+
+[area|africa]
+southafricawest
+southafricanorth
+
+[area|south_america]
+brazilsouth
+
+[region|centralus] # North America - Iowa
+internet|72
+intra-region|20
+inter-region|50
+area|north_america|20
+
+[region|eastus] # North America - Virginia
+internet|72
+intra-region|20
+inter-region|50
+area|north_america|20
+
+[region|eastus2] # North America - Virginia
+internet|72
+intra-region|20
+inter-region|50
+area|north_america|20
+
+[region|northcentralus] # North America - Illinois
+internet|72
+intra-region|20
+inter-region|50
+area|north_america|20
+
+[region|southcentralus] # North America - Texas
+internet|72
+intra-region|20
+inter-region|50
+area|north_america|20
+
+[region|westcentralus] # North America - Wyoming
+internet|72
+intra-region|20
+inter-region|50
+area|north_america|20
+
+[region|westus] # North America - California
+internet|72
+intra-region|20
+inter-region|50
+area|north_america|20
+
+[region|westus2] # North America - Washington
+internet|72
+intra-region|20
+inter-region|50
+area|north_america|20
+
+[region|westus3] # North America - Arizona
+internet|72
+intra-region|20
+inter-region|50
+area|north_america|20
+
+[region|canadacentral] # North America - Toronto
+internet|72
+intra-region|20
+inter-region|50
+area|north_america|20
+
+[region|canadaeast] # North America - Quebec City
+internet|72
+intra-region|20
+inter-region|50
+area|north_america|20
+
+[region|mexicocentral] # North America - Queretaro
+internet|72
+intra-region|20
+inter-region|50
+area|north_america|20
+
+[region|uksouth] # Europe - London, UK
+internet|72
+intra-region|20
+inter-region|50
+area|europe|20
+
+[region|ukwest] # Europe - Cardiff, UK
+internet|72
+intra-region|20
+inter-region|50
+area|europe|20
+
+[region|switzerlandnorth] # Europe - Zurich
+internet|72
+intra-region|20
+inter-region|50
+area|europe|20
+
+[region|switzerlandwest] # Europe - Geneva
+internet|72
+intra-region|20
+inter-region|50
+area|europe|20
+
+[region|swedencentral] # Europe - Sweden Central
+internet|72
+intra-region|20
+inter-region|50
+area|europe|20
+
+[region|norwayeast] # Europe - Oslo
+internet|72
+intra-region|20
+inter-region|50
+area|europe|20
+
+[region|norwaywest] # Europe - Stavanger
+internet|72
+intra-region|20
+inter-region|50
+area|europe|20
+
+[region|germanynorth] # Europe - Berlin
+internet|72
+intra-region|20
+inter-region|50
+area|europe|20
+
+[region|germanywestcentral] # Europe - Frankfurt
+internet|72
+intra-region|20
+inter-region|50
+area|europe|20
+
+[region|francecentral] # Europe - Paris
+internet|72
+intra-region|20
+inter-region|50
+area|europe|20
+
+[region|francesouth] # Europe - Marseille
+internet|72
+intra-region|20
+inter-region|50
+area|europe|20
+
+[region|northeurope] # Europe - Ireland
+internet|72
+intra-region|20
+inter-region|50
+area|europe|20
+
+[region|westeurope] # Europe - Netherlands
+internet|72
+intra-region|20
+inter-region|50
+area|europe|20
+
+[region|polandcentral] # Europe - Poland Central
+internet|72
+intra-region|20
+inter-region|50
+area|europe|20
+
+[region|italynorth] # Europe - Milan
+internet|72
+intra-region|20
+inter-region|50
+area|europe|20
+
+[region|spaincentral] # Europe - Madrid
+internet|72
+intra-region|20
+inter-region|50
+area|europe|20
+
+[region|chinanorth] # Asia - Beijing
+internet|99
+intra-region|80
+inter-region|80
+
+[region|chinanorth2] # Asia - Beijing
+internet|99
+intra-region|80
+inter-region|80
+
+[region|eastasia] # Asia - Hong Kong
+internet|99
+intra-region|80
+inter-region|80
+
+[region|chinaeast] # Asia - Shanghai
+internet|99
+intra-region|80
+inter-region|80
+
+[region|chinaeast2] # Asia - Shanghai
+internet|99
+intra-region|80
+inter-region|80
+
+[region|southindia] # Asia - Chennai
+internet|99
+intra-region|80
+inter-region|80
+
+[region|westindia] # Asia - Mumbai
+internet|99
+intra-region|80
+inter-region|80
+
+[region|centralindia] # Asia - Pune
+internet|99
+intra-region|80
+inter-region|80
+
+[region|japaneast] # Asia - Tokyo
+internet|99
+intra-region|80
+inter-region|80
+
+[region|japanwest] # Asia - Osaka
+internet|99
+intra-region|80
+inter-region|80
+
+[region|southeastasia] # Asia - Singapore
+internet|99
+intra-region|80
+inter-region|80
+
+[region|koreasouth] # Asia - Busan
+internet|99
+intra-region|80
+inter-region|80
+
+[region|koreacentral] # Asia - Seoul
+internet|99
+intra-region|80
+inter-region|80
+
+[region|australiacentral] # Oceania - Canberra
+internet|99
+inter-region|80
+
+[region|australiacentral2] # Oceania - Canberra
+internet|99
+inter-region|80
+
+[region|australiaeast] # Oceania - Sydney
+internet|99
+inter-region|80
+
+[region|australiasoutheast] # Oceania - Victoria
+internet|99
+inter-region|80
+
+[region|newzealandnorth] # Oceania - New Zealand
+internet|104
+inter-region|80
+
+[region|uaecentral] # Middle East - UAE Central
+internet|108
+inter-region|80
+
+[region|uaenorth] # Middle East - UAE North
+internet|108
+inter-region|80
+
+[region|qatarcentral] # Middle East - Qatar Central
+internet|99
+inter-region|80
+
+[region|israelcentral] # Middle East - Israel
+internet|72
+inter-region|80
+
+[region|southafricawest] # Africa - Cape Town
+internet|108
+inter-region|80
+
+[region|southafricanorth] # Africa - Johannesburg
+internet|108
+inter-region|80
+
+[region|brazilsouth] # South America - Sao Paulo
+internet|108
+inter-region|160
