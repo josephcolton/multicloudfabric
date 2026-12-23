@@ -15,10 +15,17 @@ typedef void (*mcf_lab_line)(void *context, char *line);
 
 /* Turns a topology's file name into its id. */
 int mcf_lab_id(mcf_vm_manager *m, const char *file, char id[MCF_NAME]);
-int mcf_lab_start(mcf_vm_manager *m, const char *file, char id[MCF_NAME]);
+/* Checks a topology file and keeps a copy to run from, so that editing the file
+ * cannot disturb a running network. Replaces a stopped network of that name. */
+int mcf_lab_open(mcf_vm_manager *m, const char *file, char id[MCF_NAME]);
+int mcf_lab_run(mcf_vm_manager *m, const char *id); /* starts an opened network */
+int mcf_lab_start(mcf_vm_manager *m, const char *file, char id[MCF_NAME]); /* both */
 int mcf_lab_stop(mcf_vm_manager *m, const char *id);
+/* Forgets a stopped network. Its VMs, which must be off, get plain internet
+ * access. The file it was opened from is not touched. */
+int mcf_lab_delete(mcf_vm_manager *m, const char *id);
 int mcf_lab_running(mcf_vm_manager *m, const char *id);
-/* Loads the topology that a network was last started with. */
+/* Loads the topology that a network runs from. */
 int mcf_lab_load(mcf_vm_manager *m, const char *id, mcf_topology *t);
 /* Sends a request to a running network, passing on each line of the answer. */
 int mcf_lab_request(mcf_vm_manager *m, const char *id, const char *request, mcf_lab_line line,

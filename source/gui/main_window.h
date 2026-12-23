@@ -7,6 +7,7 @@
 #include <QMap>
 #include <QTimer>
 
+#include "gui/networks.h"
 #include "gui/vms.h"
 
 class QAction;
@@ -14,8 +15,11 @@ class QLabel;
 class QPushButton;
 class QStackedWidget;
 class QTableWidget;
+class QTabWidget;
+class QToolBar;
+class NetworkPage;
 
-/* The list of virtual machines, and what can be done with them. */
+/* The virtual machines and networks, and what can be done with them. */
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -26,6 +30,8 @@ public:
     /* Creates a VM as described, and starts it if asked. */
     void createVm(const mcf_vm &settings, unsigned diskGb, const QByteArray &password, bool start);
     void selectVm(const QString &name);
+    /* Adds a network from a topology file, replacing a stopped one of that name. */
+    void openNetwork(const QString &file);
     /* Keeps VMs in another folder from now on. Returns what went wrong, if anything. */
     QString useFolder(const QString &folder);
 
@@ -36,11 +42,12 @@ private:
     using Work = std::function<bool(mcf_vm_manager &)>;
 
     void makeActions();
+    void fillToolbar();
     void refresh();
     void display(const QList<VmInfo> &now);
     void updateActions();
     void updateAdvice(const VmInfo *vm);
-    /* Runs work on a VM in the background, with a note of what it is doing. The
+    /* Runs work on a VM or network in the background, with a note of what it is doing. The
      * name is a copy, because one from the list disappears when that is updated. */
     void run(QString name, const QString &doing, Work work, std::function<void()> then = {});
     const VmInfo *selected() const;
@@ -56,22 +63,34 @@ private:
     void saveImage();
     void resetVm();
     void deleteVm();
+    void chooseTopology();
+    void startNetwork(QString id);
+    void stopNetwork();
+    void deleteNetwork();
+    void plugIn(QString network, QString iface, QString vm);
+    QString placeText(const mcf_vm &vm) const;
     void checkComputer(bool quietly);
     void chooseFolder();
     void showFolder();
 
     mcf_vm_manager manager;
     QList<VmInfo> vms;
-    QMap<QString, QString> busy;         /* VM to what is being done with it */
+    QList<NetInfo> networks;
+    QMap<QString, QString> busy;         /* VM, or networkKey(), to what is being done */
     QMap<QString, qint64> shuttingDown;  /* VM to when it was asked */
     QTimer timer, repeat;
+    QString chooseNext; /* a network to select once it is listed */
     bool reading = false;
     int changes = 0; /* counts every start and end of an entry in busy */
 
+    QTabWidget *tabs;
+    NetworkPage *networkPage;
+    QToolBar *bar;
     QStackedWidget *pages;
     QTableWidget *table;
     QLabel *title, *facts, *advice, *problems, *where;
     QPushButton *installed;
     QAction *newAction, *startAction, *shutDownAction, *powerOffAction, *settingsAction,
-            *ejectAction, *imageAction, *resetAction, *deleteAction, *folderAction;
+            *ejectAction, *imageAction, *resetAction, *deleteAction, *folderAction, *openAction,
+            *startNetAction, *stopNetAction, *deleteNetAction;
 };

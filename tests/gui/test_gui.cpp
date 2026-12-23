@@ -4,14 +4,17 @@
  * also saves pictures of the windows there. */
 #include <QAction>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDir>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSettings>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -190,6 +193,113 @@ private slots:
         QCOMPARE(w.useFolder(home.path()), QString());
         QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 1, 5000);
         QSettings().clear();
+    }
+
+    void network()
+    {
+        QString said;
+        QVERIFY(QDir(home.filePath("vms/server1")).removeRecursively()); /* damaged by the test above */
+        for (const char *name : {"desktop1", "web1"}) {
+            mcf_vm vm{};
+            qstrcpy(vm.name, name);
+            qstrcpy(vm.iso, iso.toUtf8().constData());
+            vm.memory = 128;
+            QVERIFY2(mcf_vm_create(&manager, &vm, 5, nullptr), manager.message);
+        }
+        auto netOf = [this](const char *name) {
+            mcf_vm vm;
+            return mcf_vm_load(&manager, name, &vm) ? QString(vm.net) : QString("?");
+        };
+        MainWindow w(manager);
+        w.show();
+        auto *tabs = find<QTabWidget>(w, "tabs");
+        auto *list = find<QListWidget>(w, "networks");
+        auto *hosts = find<QTableWidget>(w, "hosts");
+        auto *vms = find<QTableWidget>(w, "table");
+        QTRY_COMPARE(vms->rowCount(), 2);
+        tabs->setCurrentIndex(1);
+        QVERIFY(find<QPushButton>(w, "openFirst")->isVisible());
+        QVERIFY(find<QAction>(w, "open")->isEnabled() && !find<QAction>(w, "startNet")->isEnabled());
+        QVERIFY(!find<QAction>(w, "delete")->isEnabled()); /* belongs to the other page */
+        picture(w, "no-networks");
+
+        /* A mistake in the file is explained, with its line. */
+        QFile bad(home.filePath("bad.topology"));
+        QVERIFY(bad.open(QIODevice::WriteOnly) && bad.write("[global]\nversion=1\nname=Bad\n[hosts]\n-iface|int1\n") > 0);
+        bad.close();
+        answer(QMessageBox::Ok, &said);
+        w.openNetwork(bad.fileName());
+        QTRY_VERIFY(said.contains("line 5"));
+        QCOMPARE(list->count(), 0);
+
+        w.openNetwork(EXAMPLES "/small-network.topology");
+        QTRY_COMPARE(list->count(), 1);
+        QTRY_VERIFY(list->item(0)->text() == "small-network\nOff" && hosts->rowCount() == 3);
+        auto box = [&](const char *name) { return find<QComboBox>(w, name); };
+        auto choose = [&](const char *host, const QString &vm) {
+            QComboBox *b = box(host);
+            for (int i = 0; i < b->count(); i++)
+                if (b->itemText(i).startsWith(vm)) {
+                    b->setCurrentIndex(i);
+                    emit b->activated(i);
+                    return;
+                }
+            qFatal("%s is not offered", qPrintable(vm));
+        };
+        choose("server.int1", "web1");
+        QTRY_COMPARE(netOf("web1"), "small-network/server.int1");
+        QTRY_VERIFY(box("server.int1")->currentText() == "web1" && box("server.int1")->isEnabled());
+        QCOMPARE(vms->item(1, 4)->text(), "Server Machine in small-network");
+
+        /* Moving a VM, and replacing one with another. */
+        choose("client.int1", "web1");
+        QTRY_COMPARE(netOf("web1"), "small-network/client.int1");
+        QTRY_VERIFY(box("client.int1")->currentText() == "web1" && box("client.int1")->isEnabled());
+        choose("client.int1", "desktop1");
+        QTRY_COMPARE(netOf("desktop1"), "small-network/client.int1");
+        QCOMPARE(netOf("web1"), "nat");
+        QTRY_VERIFY(box("client.int1")->currentText() == "desktop1" && box("client.int1")->isEnabled());
+        choose("client.int1", "(none)");
+        QTRY_COMPARE(netOf("desktop1"), "nat");
+        QTRY_VERIFY(box("client.int1")->currentText() == "(none)");
+        choose("client.int1", "desktop1");
+        QTRY_COMPARE(netOf("desktop1"), "small-network/client.int1");
+        QTRY_VERIFY(find<QAction>(w, "startNet")->isEnabled());
+
+        find<QAction>(w, "startNet")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(list->item(0)->text(), "small-network\nRunning", 15000);
+        QVERIFY(mcf_lab_running(&manager, "small-network"));
+        QCOMPARE(hosts->item(0, 2)->text(), "Not connected");
+        QVERIFY(!find<QAction>(w, "deleteNet")->isEnabled() && !find<QAction>(w, "startNet")->isEnabled());
+        picture(w, "network");
+        answer(QMessageBox::Ok, &said); /* it cannot be replaced while it is on */
+        w.openNetwork(EXAMPLES "/small-network.topology");
+        QVERIFY(said.contains("is on"));
+
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(list->item(0)->text(), "small-network\nOff", 15000);
+        QVERIFY(!mcf_lab_running(&manager, "small-network"));
+        QTRY_VERIFY(find<QAction>(w, "deleteNet")->isEnabled());
+        answer(QMessageBox::Yes, &said); /* replacing keeps the VMs in place */
+        w.openNetwork(EXAMPLES "/small-network.topology");
+        QVERIFY(said.contains("already"));
+        QTRY_VERIFY(find<QAction>(w, "deleteNet")->isEnabled());
+        QCOMPARE(netOf("desktop1"), "small-network/client.int1");
+
+        w.openNetwork(EXAMPLES "/multi-cloud-relay.topology");
+        QTRY_COMPARE_WITH_TIMEOUT(list->count(), 2, 10000);
+        QTRY_VERIFY(list->currentRow() == 0 && find<QAction>(w, "startNet")->isEnabled());
+        picture(w, "clouds");
+
+        for (int left = 1; left >= 0; left--) {
+            QTRY_VERIFY(find<QAction>(w, "deleteNet")->isEnabled());
+            answer(QMessageBox::Yes, &said);
+            find<QAction>(w, "deleteNet")->trigger();
+            QTRY_COMPARE_WITH_TIMEOUT(list->count(), left, 5000);
+        }
+        QCOMPARE(netOf("desktop1"), "nat");
+        QVERIFY(!QDir(home.filePath("networks/small-network")).exists());
+        QVERIFY(find<QPushButton>(w, "openFirst")->isVisible());
     }
 
     void cleanupTestCase() { mcf_net_stop(); }

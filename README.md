@@ -4,7 +4,7 @@ Multi-Cloud Fabric for connecting virtual machines.
 
 Licensed under the GNU GPL, version 3 or later.
 
-**Status:** early development. `mcfabric` is a graphical program for creating, installing and running virtual machines. `mcfabric-cli` does the same from scripts, and also connects them through a network described in a text file. See [docs/mvp.md](docs/mvp.md) for the plan.
+**Status:** early development. `mcfabric` is a graphical program for creating, installing and running virtual machines, and connecting them through a network described in a text file. `mcfabric-cli` does the same from scripts, and can also change links while they are in use. See [docs/mvp.md](docs/mvp.md) for the plan.
 
 ## Install Ubuntu in a virtual machine
 
@@ -14,7 +14,15 @@ Licensed under the GNU GPL, version 3 or later.
 4. Follow the installer in the window that opens. The host name, user and password are chosen there.
 5. When it asks to restart, let it, and press Enter if it says to remove the installation medium. After it has started again, shut it down and press **The installation is finished**.
 
-**File > Keep virtual machines in another folder** chooses where they are kept, such as a bigger disk. `MCFABRIC_HOME` or `mcfabric --home FOLDER` does the same, and `mcfabric-cli` uses only `MCFABRIC_HOME` or its own `--home`. Connecting them to networks still needs `mcfabric-cli`.
+**File > Keep virtual machines in another folder** chooses where they are kept, such as a bigger disk. `MCFABRIC_HOME` or `mcfabric --home FOLDER` does the same, and `mcfabric-cli` uses only `MCFABRIC_HOME` or its own `--home`.
+
+## Connect virtual machines to a network
+
+1. In `mcfabric`, choose the **Networks** tab, press **Open topology** and choose a topology file, such as [small-lan.topology](docs/examples/small-lan.topology).
+2. In the table, choose a virtual machine for each host. It must be off while you do.
+3. Press **Start**, then start the virtual machines on the other tab. The map shows each one's address once it has been seen on the network.
+
+MCFabric runs a copy of the file. After editing the file, stop the network and open the file again. Changing delay, loss and other link settings while the network runs still needs `mcfabric-cli`.
 
 ## Build and test
 
@@ -68,6 +76,8 @@ mcfabric-cli net stop small-network
 ```
 
 The network runs in the background until you stop it. Stopping it is like unplugging every cable: the VMs keep running, and reconnect when it starts again. After editing the file, stop and start the network to apply the changes.
+
+`net delete small-network` forgets a stopped network, and keeps the topology file.
 
 `net detach server1` unplugs a VM and gives it plain internet access.
 

@@ -1,6 +1,6 @@
 # MCFabric MVP
 
-**Status:** draft, 2026-12-22. Both scenarios run on Windows and Linux from the command line. The graphical program creates, installs and runs VMs; Ubuntu 26.04 Desktop and Server were installed from their ISOs on Windows. Not yet tested: VM windows on Linux, a Linux computer other than WSL, Ubuntu Desktop in a network, and memory use on a 16 GB laptop.
+**Status:** draft, 2026-12-22. Both scenarios run on Windows and Linux from the command line. The graphical program creates, installs and runs VMs, and connects them to networks. On Windows, Ubuntu 26.04 Desktop and Server were installed from their ISOs and connected through `small-lan.topology`, where the desktop opened a web page from the server and one from the internet. Not yet tested: VM windows on Linux, a Linux computer other than WSL, and memory use on a 16 GB laptop.
 
 This document defines the first usable version of MCFabric. The [development guide](development_guide.md) describes the long-term design; where the two differ about what comes first, this document wins. The file format is defined in [topology_format.md](topology_format.md).
 
@@ -94,7 +94,7 @@ The longest round trip in the metrics file is 407 ms. One run of that delay at 5
 
 | Later | Why it can wait |
 |---|---|
-| Networks in the graphical interface | Students will use only the graphical program, so this is needed before class. It can already create, install and run VMs. |
+| Link settings and capture in the graphical interface | Students are not expected to set latency or bandwidth. Scripts can do both now. |
 | Lab packaging, submission and automatic checks | Belongs with the classroom release. |
 | Multiple connected routers with automatic routing | Neither scenario needs it. |
 | Python API and experiment runner | Scripts can call the command-line tool until then. |

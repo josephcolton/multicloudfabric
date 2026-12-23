@@ -48,8 +48,7 @@ int mcf_lab_load(mcf_vm_manager *m, const char *id, mcf_topology *t)
     if (!mcf_valid_name(m, id) || !lab_path(m, path, id, "active.topology"))
         return 0;
     if (!mcf_exists(path))
-        return mcf_vm_fail(m, "there is no network '%s'; start it with "
-                              "'mcfabric-cli net start FILE'", id);
+        return mcf_vm_fail(m, "there is no network '%s'; open its topology file first", id);
     return mcf_topology_load(t, path) ? 1 : mcf_vm_fail(m, "%s: %s", path, t->error);
 }
 
@@ -133,7 +132,8 @@ static int copy_topology(mcf_vm_manager *m, const char *file, const char *id, co
         ok = lab_path(m, path, id, name) &&
              (mcf_copy_file(t->metrics[i], path) || mcf_vm_fail(m, "cannot copy %s", t->metrics[i]));
     }
-    if (!ok || !lab_path(m, path, id, "active.topology"))
+    char final[MCF_PATH];
+    if (!ok || !lab_path(m, final, id, "active.topology") || !lab_path(m, path, id, "new.topology"))
         return 0;
     FILE *in = fopen(file, "rb"), *out = fopen(path, "wb");
     while (in && out && fgets(line, sizeof line, in)) {
@@ -149,55 +149,70 @@ static int copy_topology(mcf_vm_manager *m, const char *file, const char *id, co
         fclose(in);
     if (out)
         ok = fclose(out) == 0 && ok;
+    if (ok && mcf_exists(final))
+        ok = mcf_remove_file(final);
+    ok = ok && mcf_rename(path, final);
     return ok || mcf_vm_fail(m, "cannot write %s", path);
 }
 
-int mcf_lab_start(mcf_vm_manager *m, const char *file, char id[MCF_NAME])
+/* Prevents two programs from changing a network at once, or changing it while
+ * it runs. */
+static mcf_lock *lock_lab(mcf_vm_manager *m, const char *id)
 {
-    char folder[MCF_PATH], path[MCF_PATH], here[MCF_PATH], program[MCF_PATH], log[MCF_PATH], text[1024];
+    char path[MCF_PATH], name[MCF_NAME + 8];
+    snprintf(name, sizeof name, "%s.lock", id);
+    if (!mcf_valid_name(m, id) || !lab_path(m, path, name, ""))
+        return NULL;
+    mcf_lock *lock = mcf_lock_take(path);
+    if (!lock) {
+        mcf_vm_fail(m, "something else is working on the network '%s'; try again shortly", id);
+    } else if (mcf_lab_running(m, id)) {
+        mcf_vm_fail(m, "the network '%s' is running; stop it first", id);
+        mcf_lock_release(lock);
+        lock = NULL;
+    }
+    return lock;
+}
+
+int mcf_lab_open(mcf_vm_manager *m, const char *file, char id[MCF_NAME])
+{
+    char folder[MCF_PATH], path[MCF_PATH];
     mcf_topology *t = malloc(sizeof *t);
     mcf_lock *lock = NULL;
-    int ok = 0;
-    if (!t || !mcf_lab_id(m, file, id))
-        goto done;
-    if (!mcf_topology_load(t, file)) {
-        mcf_vm_fail(m, "%s: %s", file, t->error);
-        goto done;
-    }
-    if (!lab_path(m, folder, id, "") || !lab_path(m, path, id, "control.sock"))
-        goto done;
-    if (strlen(path) > 100) {
-        mcf_vm_fail(m, "the path %s is too long; use a shorter home folder", path);
-        goto done;
-    }
-    if (!mcf_make_dirs(folder)) {
-        mcf_vm_fail(m, "cannot create %s", folder);
-        goto done;
-    }
-    if (!mcf_program_folder(here) || !mcf_path(program, "%s/%s", here, DAEMON) ||
-        !mcf_exists(program)) {
-        mcf_vm_fail(m, "%s is missing; it must be next to mcfabric-cli", DAEMON);
-        goto done;
-    }
-    mcf_path(path, "%s/networks/%s.lock", m->home, id);
-    lock = mcf_lock_take(path);
-    if (!lock) {
-        mcf_vm_fail(m, "another command is working on '%s'; try again shortly", id);
-        goto done;
-    }
-    if (mcf_lab_running(m, id)) {
-        mcf_vm_fail(m, "the network '%s' is already running; to apply changes, stop it first", id);
-        goto done;
-    }
-    /* Run a copy, so that editing the file cannot disturb a running network. */
+    int ok = t && mcf_lab_id(m, file, id) &&
+             (mcf_topology_load(t, file) || mcf_vm_fail(m, "%s: %s", file, t->error)) &&
+             lab_path(m, folder, id, "") && lab_path(m, path, id, "control.sock");
+    if (ok && strlen(path) > 100)
+        ok = mcf_vm_fail(m, "the path %s is too long; use a shorter home folder", path);
+    ok = ok && ((mcf_path(path, "%s/networks", m->home) && mcf_make_dirs(path)) ||
+                mcf_vm_fail(m, "cannot create %s", path)) &&
+         (lock = lock_lab(m, id)) != NULL &&
+         (mcf_make_dirs(folder) || mcf_vm_fail(m, "cannot create %s", folder)) &&
+         copy_topology(m, file, id, t);
+    mcf_lock_release(lock);
+    free(t);
+    return ok;
+}
+
+int mcf_lab_run(mcf_vm_manager *m, const char *id)
+{
+    char folder[MCF_PATH], here[MCF_PATH], program[MCF_PATH], log[MCF_PATH], text[1024];
+    mcf_topology *t = malloc(sizeof *t);
+    int ok = t && mcf_lab_load(m, id, t);
+    free(t);
+    if (!ok || !lab_path(m, folder, id, "") || !lab_path(m, log, id, "network.log"))
+        return 0;
+    if (!mcf_program_folder(here) || !mcf_path(program, "%s/%s", here, DAEMON) || !mcf_exists(program))
+        return mcf_vm_fail(m, "%s is missing; it must be next to this program", DAEMON);
+    mcf_lock *lock = lock_lab(m, id);
+    if (!lock)
+        return 0;
     mcf_list_dir(folder, remove_socket, folder);
-    if (!lab_path(m, log, id, "network.log") || !copy_topology(m, file, id, t))
-        goto done;
     const char *argv[] = {program, NULL};
     mcf_process *p = mcf_spawn(argv, folder, log);
     if (!p) {
-        mcf_vm_fail(m, "cannot start %s", program);
-        goto done;
+        mcf_lock_release(lock);
+        return mcf_vm_fail(m, "cannot start %s", program);
     }
     int64_t deadline = mcf_clock_ms() + START_MS;
     while (!(ok = mcf_lab_running(m, id)) && mcf_process_running(p) && mcf_clock_ms() < deadline)
@@ -209,10 +224,63 @@ int mcf_lab_start(mcf_vm_manager *m, const char *file, char id[MCF_NAME])
         mcf_vm_fail(m, "the network stopped at once: %s", text[0] ? text : "no reason was given");
     }
     mcf_process_release(p);
-done:
     mcf_lock_release(lock);
-    free(t);
     return ok;
+}
+
+int mcf_lab_start(mcf_vm_manager *m, const char *file, char id[MCF_NAME])
+{
+    return mcf_lab_open(m, file, id) && mcf_lab_run(m, id);
+}
+
+typedef struct { mcf_vm_manager *m; const char *id; int unplug, ok; } vm_visit;
+
+/* Checks that a network's VMs are off, or unplugs them. */
+static void visit_vm(const char *name, void *context)
+{
+    vm_visit *v = context;
+    mcf_vm vm;
+    size_t n = strlen(v->id);
+    if (!v->ok || !mcf_vm_load(v->m, name, &vm) || strncmp(vm.net, v->id, n) || vm.net[n] != '/')
+        return;
+    if (v->unplug)
+        v->ok = mcf_vm_set_net(v->m, name, "nat");
+    else if (mcf_vm_get_state(v->m, name) != MCF_VM_STOPPED)
+        v->ok = mcf_vm_fail(v->m, "'%s' is connected to it and running; shut it down first", name);
+}
+
+static void remove_lab_file(const char *name, void *context)
+{
+    size_t n = strlen(name);
+    char path[MCF_PATH];
+    int ours = !strcmp(name, "active.topology") || !strcmp(name, "new.topology") ||
+               !strcmp(name, "network.log") || (n > 5 && !strcmp(name + n - 5, ".sock")) ||
+               (n > 8 && !strcmp(name + n - 8, ".metrics"));
+    if (ours && mcf_path(path, "%s/%s", (char *)context, name))
+        mcf_remove_file(path);
+}
+
+int mcf_lab_delete(mcf_vm_manager *m, const char *id)
+{
+    char folder[MCF_PATH], path[MCF_PATH], vms[MCF_PATH];
+    if (!mcf_valid_name(m, id) || !lab_path(m, folder, id, "") || !lab_path(m, path, id, "active.topology"))
+        return 0;
+    if (!mcf_exists(path))
+        return mcf_vm_fail(m, "there is no network '%s'", id);
+    mcf_lock *lock = lock_lab(m, id);
+    vm_visit v = {m, id, 0, lock != NULL};
+    if (v.ok && mcf_path(vms, "%s/vms", m->home)) {
+        mcf_list_dir(vms, visit_vm, &v);
+        v.unplug = 1;
+        mcf_list_dir(vms, visit_vm, &v);
+    }
+    if (v.ok) {
+        mcf_list_dir(folder, remove_lab_file, folder);
+        mcf_remove_dir(folder); /* stays if it holds anything else */
+        v.ok = !mcf_exists(path) || mcf_vm_fail(m, "cannot delete %s", path);
+    }
+    mcf_lock_release(lock);
+    return v.ok;
 }
 
 int mcf_lab_stop(mcf_vm_manager *m, const char *id)

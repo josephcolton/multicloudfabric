@@ -75,6 +75,9 @@ if(MCF_GUI)
   find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Concurrent Test)
   add_library(mcfabric-ui STATIC
     source/gui/main_window.cpp
+    source/gui/network_map.cpp
+    source/gui/network_page.cpp
+    source/gui/networks.cpp
     source/gui/new_vm_dialog.cpp
     source/gui/vms.cpp)
   target_link_libraries(mcfabric-ui PUBLIC mcfabric Qt6::Widgets Qt6::Concurrent)
@@ -83,7 +86,8 @@ if(MCF_GUI)
   set_target_properties(mcfabric-gui PROPERTIES OUTPUT_NAME mcfabric)
   add_executable(test-gui tests/gui/test_gui.cpp)
   target_link_libraries(test-gui PRIVATE Qt6::Test)
-  add_dependencies(test-gui mcfabric-gui) # both copy the same libraries
+  target_compile_definitions(test-gui PRIVATE EXAMPLES="${CMAKE_SOURCE_DIR}/docs/examples")
+  add_dependencies(test-gui mcfabric-gui mcfabricd) # both programs copy the same libraries
   add_test(NAME gui COMMAND test-gui)
   set_tests_properties(gui PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
   foreach(program mcfabric-gui test-gui)

@@ -25,6 +25,7 @@
 #include <QStackedWidget>
 #include <QStatusBar>
 #include <QStyledItemDelegate>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QThread>
 #include <QThreadPool>
@@ -32,6 +33,7 @@
 #include <QVBoxLayout>
 #include <QtConcurrent>
 
+#include "gui/network_page.h"
 #include "gui/new_vm_dialog.h"
 
 enum Column { NameColumn, StateColumn, MemoryColumn, CpuColumn, NetworkColumn, ColumnCount };
@@ -161,18 +163,28 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     auto *all = new QWidget;
     auto *layout = new QVBoxLayout(all);
     layout->addWidget(problems);
-    layout->addWidget(pages, 1);
+    networkPage = new NetworkPage;
+    connect(networkPage, &NetworkPage::openWanted, openAction, &QAction::trigger);
+    connect(networkPage, &NetworkPage::selectionChanged, this, &MainWindow::updateActions);
+    connect(networkPage, &NetworkPage::vmChosen, this, &MainWindow::plugIn);
+    tabs = new QTabWidget;
+    tabs->setObjectName("tabs");
+    tabs->setDocumentMode(true);
+    tabs->addTab(pages, tr("Virtual machines"));
+    tabs->addTab(networkPage, tr("Networks"));
+    connect(tabs, &QTabWidget::currentChanged, this, &MainWindow::fillToolbar);
+    layout->addWidget(tabs, 1);
     setCentralWidget(all);
     where = new QLabel;
     statusBar()->addPermanentWidget(where);
     showFolder();
-    resize(860, 560);
+    resize(960, 680);
 
     connect(&timer, &QTimer::timeout, this, &MainWindow::refresh);
     timer.start(REFRESH_MS);
     connect(&repeat, &QTimer::timeout, this, [this] { askAgain(); });
     repeat.start(ASK_AGAIN_MS);
-    updateActions();
+    fillToolbar();
     refresh();
     checkComputer(true);
 }
@@ -212,17 +224,23 @@ void MainWindow::makeActions()
                       [this] { resetVm(); });
     deleteAction = add(tr("&Delete..."), "delete", tr("Delete it and its disk"), [this] { deleteVm(); });
 
-    auto *bar = addToolBar(tr("Virtual machines"));
+    openAction = add(tr("&Open topology..."), "open", tr("Add a network described by a topology file"),
+                     [this] { chooseTopology(); });
+    openAction->setShortcut(QKeySequence::Open);
+    startNetAction = add(tr("&Start"), "startNet", tr("Turn the network on"), [this] {
+        if (const NetInfo *net = networkPage->selected())
+            startNetwork(net->id);
+    });
+    stopNetAction = add(tr("S&top"), "stopNet", tr("Turn the network off; its virtual machines keep running"),
+                        [this] { stopNetwork(); });
+    deleteNetAction = add(tr("&Remove..."), "deleteNet", tr("Remove the network from this list"),
+                          [this] { deleteNetwork(); });
+    bar = addToolBar(tr("Actions"));
     bar->setMovable(false);
-    bar->addActions({newAction});
-    bar->addSeparator();
-    bar->addActions({startAction, shutDownAction, powerOffAction});
-    bar->addSeparator();
-    bar->addActions({settingsAction, deleteAction});
     setContextMenuPolicy(Qt::NoContextMenu); /* or the toolbar could be hidden by accident */
 
     auto *file = menuBar()->addMenu(tr("&File"));
-    file->addAction(newAction);
+    file->addActions({newAction, openAction});
     folderAction = file->addAction(tr("&Keep virtual machines in another folder..."), this, [this] { chooseFolder(); });
     file->addSeparator();
     file->addAction(tr("E&xit"), this, &QWidget::close);
@@ -232,6 +250,12 @@ void MainWindow::makeActions()
     machine->addActions({settingsAction, ejectAction, imageAction, resetAction});
     machine->addSeparator();
     machine->addAction(deleteAction);
+    auto *network = menuBar()->addMenu(tr("&Network"));
+    network->addAction(openAction);
+    network->addSeparator();
+    network->addActions({startNetAction, stopNetAction});
+    network->addSeparator();
+    network->addAction(deleteNetAction);
     auto *help = menuBar()->addMenu(tr("&Help"));
     help->addAction(tr("&Check this computer"), this, [this] { checkComputer(false); });
     help->addAction(tr("&About MCFabric"), this, [this] {
@@ -242,6 +266,20 @@ void MainWindow::makeActions()
     });
 }
 
+/* Shows the actions of the visible page, and allows only those. */
+void MainWindow::fillToolbar()
+{
+    bool vmPage = tabs->currentIndex() == 0;
+    bar->clear();
+    bar->addAction(vmPage ? newAction : openAction);
+    bar->addSeparator();
+    bar->addActions(vmPage ? QList<QAction *>{startAction, shutDownAction, powerOffAction}
+                           : QList<QAction *>{startNetAction, stopNetAction});
+    bar->addSeparator();
+    bar->addActions(vmPage ? QList<QAction *>{settingsAction, deleteAction} : QList<QAction *>{deleteNetAction});
+    updateActions();
+}
+
 /* --- Showing the VMs ------------------------------------------------------- */
 
 void MainWindow::refresh()
@@ -250,7 +288,8 @@ void MainWindow::refresh()
         return;
     reading = true;
     int asOf = changes;
-    auto *watcher = new QFutureWatcher<QList<VmInfo>>(this);
+    using Reading = QPair<QList<VmInfo>, QList<NetInfo>>;
+    auto *watcher = new QFutureWatcher<Reading>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, asOf] {
         reading = false;
         watcher->deleteLater();
@@ -258,7 +297,8 @@ void MainWindow::refresh()
             refresh();
             return;
         }
-        QList<VmInfo> now = watcher->result();
+        QList<VmInfo> now = watcher->result().first;
+        networks = watcher->result().second;
         for (const VmInfo &vm : std::as_const(vms)) /* one being created has no files yet */
             if (busy.contains(vm.name) &&
                 std::none_of(now.cbegin(), now.cend(), [&vm](const VmInfo &x) { return x.name == vm.name; }))
@@ -267,7 +307,14 @@ void MainWindow::refresh()
         display(now);
     });
     const QStringList names = busy.keys();
-    watcher->setFuture(QtConcurrent::run(readVms, manager, QSet<QString>(names.begin(), names.end())));
+    QStringList busyNetworks;
+    for (const NetInfo &net : std::as_const(networks))
+        if (busy.contains(networkKey(net.id)))
+            busyNetworks.append(net.id);
+    watcher->setFuture(QtConcurrent::run([m = manager, names, before = networks, busyNetworks] {
+        return Reading(readVms(m, QSet<QString>(names.begin(), names.end())),
+                       readNetworks(m, before, busyNetworks));
+    }));
 }
 
 QString MainWindow::stateText(const VmInfo &vm) const
@@ -301,11 +348,10 @@ void MainWindow::display(const QList<VmInfo> &now)
                 (vm.state == MCF_VM_STOPPED ||
                  QDateTime::currentMSecsSinceEpoch() - shuttingDown[vm.name] > FORGET_SHUTDOWN_MS))
                 shuttingDown.remove(vm.name);
-            QString net = QString::fromUtf8(vm.settings.net);
             const QString cells[ColumnCount] = {
                 vm.name, stateText(vm), vm.error.isEmpty() ? gigabytes(vm.settings.memory) : QString(),
                 vm.error.isEmpty() ? QString::number(vm.settings.cpus) : QString(),
-                net == "nat" ? tr("Internet only") : net == "none" ? tr("Not connected") : net};
+                vm.error.isEmpty() ? placeText(vm.settings) : QString()};
             for (int c = 0; c < ColumnCount; c++) {
                 if (!table->item(i, c))
                     table->setItem(i, c, new QTableWidgetItem);
@@ -321,8 +367,30 @@ void MainWindow::display(const QList<VmInfo> &now)
         if (!vms.isEmpty() && !selected())
             table->selectRow(0);
     }
-    pages->setCurrentIndex(vms.isEmpty() && busy.isEmpty() ? 1 : 2);
+    pages->setCurrentIndex(vms.isEmpty() ? 1 : 2);
+    networkPage->display(networks, vms, busy);
+    if (!chooseNext.isEmpty()) {
+        networkPage->select(chooseNext);
+        if (networkPage->selected() && networkPage->selected()->id == chooseNext)
+            chooseNext.clear();
+    }
     updateActions();
+}
+
+/* Where a VM's network cable goes, such as "Server Machine in small-lan". */
+QString MainWindow::placeText(const mcf_vm &vm) const
+{
+    QString place = QString::fromUtf8(vm.net), id = place.section('/', 0, 0), iface = place.section('/', 1);
+    if (place == "nat")
+        return tr("Internet only");
+    if (place == "none")
+        return tr("Not connected");
+    for (const NetInfo &net : networks)
+        if (net.id == id && net.topology)
+            for (int i : hostIfaces(*net.topology))
+                if (ifaceName(*net.topology, i) == iface)
+                    return tr("%1 in %2").arg(hostTitle(*net.topology, i), id);
+    return tr("%1 (missing)").arg(place);
 }
 
 const VmInfo *MainWindow::selected() const
@@ -340,7 +408,12 @@ void MainWindow::selectVm(const QString &name)
 
 void MainWindow::updateActions()
 {
-    const VmInfo *vm = selected();
+    const NetInfo *net = networkPage->selected();
+    bool netIdle = net && tabs->currentIndex() == 1 && !busy.contains(networkKey(net->id));
+    startNetAction->setEnabled(netIdle && !net->running && net->topology);
+    stopNetAction->setEnabled(netIdle && net->running);
+    deleteNetAction->setEnabled(netIdle && !net->running);
+    const VmInfo *vm = tabs->currentIndex() == 0 ? selected() : nullptr;
     bool idle = vm && !busy.contains(vm->name), good = idle && vm->error.isEmpty();
     bool off = good && vm->state == MCF_VM_STOPPED, on = good && vm->state != MCF_VM_STOPPED;
     startAction->setEnabled(off);
@@ -351,7 +424,7 @@ void MainWindow::updateActions()
     imageAction->setEnabled(off);
     resetAction->setEnabled(off && vm->settings.base[0]);
     deleteAction->setEnabled(idle && vm->state == MCF_VM_STOPPED);
-    updateAdvice(vm);
+    updateAdvice(selected());
 }
 
 /* Tells the user what this VM is and what to do next. */
@@ -464,6 +537,25 @@ void MainWindow::createVm(const mcf_vm &settings, unsigned diskGb, const QByteAr
 void MainWindow::startVm(QString name)
 {
     for (const VmInfo &vm : std::as_const(vms)) {
+        if (vm.name != name)
+            continue;
+        QString id = QString::fromUtf8(vm.settings.net).section('/', 0, 0);
+        for (const NetInfo &net : std::as_const(networks))
+            if (net.id == id && !net.running && net.topology && !busy.contains(networkKey(id))) {
+                auto answer = QMessageBox::question(this, tr("Start the network too?"),
+                    tr("%1 is connected to the network %2, which is off. Start the network too?\n\nWithout it, "
+                       "%1 has no network connection until you start it.").arg(name, id),
+                    QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, QMessageBox::Yes);
+                if (answer == QMessageBox::Cancel)
+                    return;
+                if (answer == QMessageBox::Yes)
+                    startNetwork(id);
+                break;
+            }
+        break;
+    }
+    const QList<VmInfo> now = vms; /* the list can be replaced while a question is open */
+    for (const VmInfo &vm : now) {
         qint64 free = mcf_free_memory();
         if (vm.name == name && free >= 0 && free < vm.settings.memory &&
             QMessageBox::warning(this, tr("Not much memory left"),
@@ -608,6 +700,111 @@ void MainWindow::deleteVm()
         });
 }
 
+/* --- Networks -------------------------------------------------------------- */
+
+void MainWindow::chooseTopology()
+{
+    QSettings settings;
+    QString file = QFileDialog::getOpenFileName(this, tr("Open a topology file"),
+        settings.value("topologyFolder", QDir::homePath()).toString(),
+        tr("Topology files (*.topology);;All files (*)"));
+    if (file.isEmpty())
+        return;
+    settings.setValue("topologyFolder", QFileInfo(file).absolutePath());
+    openNetwork(file);
+}
+
+void MainWindow::openNetwork(const QString &file)
+{
+    char id[MCF_NAME];
+    QByteArray path = file.toUtf8();
+    mcf_vm_manager copy = manager;
+    if (!mcf_lab_id(&copy, path.constData(), id)) {
+        QMessageBox::warning(this, tr("MCFabric"), QString::fromUtf8(copy.message));
+        return;
+    }
+    QString name = QString::fromUtf8(id);
+    tabs->setCurrentIndex(1);
+    for (const NetInfo &net : std::as_const(networks))
+        if (net.id == name) {
+            if (net.running) {
+                networkPage->select(name);
+                QMessageBox::information(this, tr("The network is on"),
+                    tr("The network %1 is on. To use a changed topology file, stop the network, then open "
+                       "the file again.").arg(name));
+                return;
+            }
+            if (QMessageBox::question(this, tr("Replace %1?").arg(name),
+                    tr("There is already a network called %1. Replace it with this file?\n\nVirtual machines "
+                       "stay connected to hosts that have the same name in the new file.").arg(name),
+                    QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes) != QMessageBox::Yes)
+                return;
+            break;
+        }
+    run(networkKey(name), tr("Opening..."), [path](mcf_vm_manager &m) {
+        char ignored[MCF_NAME];
+        return mcf_lab_open(&m, path.constData(), ignored) != 0;
+    }, [this, name] { chooseNext = name; });
+}
+
+void MainWindow::startNetwork(QString id)
+{
+    run(networkKey(id), tr("Starting..."), [id](mcf_vm_manager &m) {
+        return mcf_lab_run(&m, id.toUtf8().constData()) != 0;
+    });
+}
+
+void MainWindow::stopNetwork()
+{
+    const NetInfo *net = networkPage->selected();
+    if (!net)
+        return;
+    QString id = net->id;
+    run(networkKey(id), tr("Stopping..."), [id](mcf_vm_manager &m) {
+        return mcf_lab_stop(&m, id.toUtf8().constData()) != 0;
+    });
+}
+
+void MainWindow::deleteNetwork()
+{
+    const NetInfo *net = networkPage->selected();
+    if (!net)
+        return;
+    QString id = net->id;
+    if (QMessageBox::question(this, tr("Remove %1?").arg(id),
+            tr("Remove the network %1 from this list?\n\nIts virtual machines are kept, and get plain internet "
+               "access instead. The topology file you opened is kept too.").arg(id),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+        return;
+    run(networkKey(id), tr("Removing..."), [id](mcf_vm_manager &m) {
+        return mcf_lab_delete(&m, id.toUtf8().constData()) != 0;
+    });
+}
+
+/* Connects a VM to a host interface, or only empties that if 'vm' is empty.
+ * The VM that was there gets plain internet access. */
+void MainWindow::plugIn(QString network, QString iface, QString vm)
+{
+    QString place = network + "/" + iface, old;
+    for (const VmInfo &other : std::as_const(vms))
+        if (other.error.isEmpty() && place == QString::fromUtf8(other.settings.net))
+            old = other.name;
+    if (vm == old)
+        return;
+    run(vm.isEmpty() ? old : vm, tr("Connecting..."), [=](mcf_vm_manager &m) {
+        QByteArray was = old.toUtf8();
+        if (!old.isEmpty() && !mcf_vm_set_net(&m, was.constData(), "nat"))
+            return false;
+        if (vm.isEmpty() || mcf_lab_attach(&m, network.toUtf8().constData(), iface.toUtf8().constData(),
+                                           vm.toUtf8().constData()))
+            return true;
+        mcf_vm_manager other = m; /* keeps the reason in m */
+        if (!old.isEmpty())
+            mcf_vm_set_net(&other, was.constData(), place.toUtf8().constData());
+        return false;
+    });
+}
+
 void MainWindow::showFolder()
 {
     where->setText(tr("Virtual machines are kept in %1 (%2 GB free)")
@@ -624,6 +821,7 @@ QString MainWindow::useFolder(const QString &folder)
         return QString::fromUtf8(other.message);
     manager = other;
     QSettings().setValue("folder", folder);
+    networks.clear();
     shuttingDown.clear();
     changes++;
     display({});
@@ -671,6 +869,9 @@ void MainWindow::closeEvent(QCloseEvent *event)
     for (const VmInfo &vm : std::as_const(vms))
         if (vm.state != MCF_VM_STOPPED)
             running.append(vm.name);
+    for (const NetInfo &net : std::as_const(networks))
+        if (net.running)
+            running.append(networkKey(net.id));
     if (!busy.isEmpty()) {
         QMessageBox::information(this, tr("Please wait"),
             tr("MCFabric is still working on %1. Close it when that is done.").arg(busy.keys().join(", ")));
@@ -679,8 +880,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
     if (!running.isEmpty() &&
         QMessageBox::question(this, tr("Close MCFabric?"),
-            tr("These virtual machines will keep running in their own windows: %1.\n\nMCFabric will find "
-               "them when you open it again.").arg(running.join(", ")),
+            tr("These will keep running: %1.\n\nMCFabric will find them when you open it again.").arg(running.join(", ")),
             QMessageBox::Close | QMessageBox::Cancel, QMessageBox::Close) != QMessageBox::Close) {
         event->ignore();
         return;

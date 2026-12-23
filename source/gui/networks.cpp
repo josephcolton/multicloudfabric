@@ -1,0 +1,86 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "gui/networks.h"
+
+#include <QFileInfo>
+
+static void addName(const char *name, void *context)
+{
+    static_cast<QStringList *>(context)->append(QString::fromUtf8(name));
+}
+
+/* Reads one line of a network's status, as described in the CLI's print_host. */
+static void readHost(void *context, char *line)
+{
+    const QStringList field = QString::fromUtf8(line).split('|');
+    if (field.size() < 5 || field[0] != "host")
+        return;
+    HostStatus status;
+    status.connected = field[3] == "connected";
+    if (field[4] != "-")
+        status.address = field[4];
+    static_cast<NetInfo *>(context)->hosts[field[1]] = status;
+}
+
+QList<NetInfo> readNetworks(mcf_vm_manager manager, const QList<NetInfo> &before, const QStringList &busy)
+{
+    char path[MCF_PATH];
+    QStringList names;
+    QList<NetInfo> networks;
+    if (mcf_path(path, "%s/networks", manager.home))
+        mcf_list_dir(path, addName, &names);
+    names.sort();
+    for (const QString &name : std::as_const(names)) {
+        QByteArray id = name.toUtf8();
+        if (!mcf_path(path, "%s/networks/%s/active.topology", manager.home, id.constData()))
+            continue;
+        QFileInfo file(QString::fromUtf8(path));
+        if (!file.exists())
+            continue;
+        NetInfo net;
+        net.id = name;
+        net.modified = file.lastModified();
+        for (const NetInfo &old : before)
+            if (old.id == name && old.modified == net.modified) {
+                net.topology = old.topology;
+                net.error = old.error;
+            }
+        if (!net.topology && net.error.isEmpty()) {
+            auto t = QSharedPointer<mcf_topology>::create();
+            if (mcf_lab_load(&manager, id.constData(), t.data()))
+                net.topology = t;
+            else
+                net.error = QString::fromUtf8(manager.message);
+        }
+        if (!busy.contains(name) && mcf_lab_running(&manager, id.constData())) {
+            net.running = true;
+            net.answering = mcf_lab_request(&manager, id.constData(), "status", readHost, &net) != 0;
+        }
+        networks.append(net);
+    }
+    return networks;
+}
+
+QString ifaceName(const mcf_topology &t, int iface)
+{
+    const mcf_iface &x = t.ifaces[iface];
+    return QString("%1.%2").arg(QString::fromUtf8(t.devices[x.device].name), QString::fromUtf8(x.name));
+}
+
+QList<int> hostIfaces(const mcf_topology &t)
+{
+    QList<int> hosts;
+    for (int i = 0; i < t.iface_count; i++)
+        if (t.devices[t.ifaces[i].device].type == MCF_HOST && !t.ifaces[i].wildcard)
+            hosts.append(i);
+    return hosts;
+}
+
+QString hostTitle(const mcf_topology &t, int iface)
+{
+    const mcf_iface &x = t.ifaces[iface];
+    QString label = QString::fromUtf8(t.devices[x.device].label);
+    for (int i = 0; i < t.iface_count; i++)
+        if (i != iface && t.ifaces[i].device == x.device && !t.ifaces[i].wildcard)
+            return QString("%1 (%2)").arg(label, QString::fromUtf8(x.name));
+    return label;
+}

@@ -39,6 +39,7 @@ static const char usage[] =
     "  net start FILE              start the network described by a topology file\n"
     "  net status [NETWORK]        show which VMs are connected, and their addresses\n"
     "  net stop NETWORK\n"
+    "  net delete NETWORK [--yes]  forget a stopped network; the file is kept\n"
     "  net attach NETWORK HOST VM  plug a stopped VM in at one of the hosts\n"
     "  net detach VM               unplug it, and give it internet access directly\n"
     "  link show NETWORK           show every link: its settings, and frames delivered,\n"
@@ -494,6 +495,9 @@ static int net_command(int argc, char **argv)
         if (!strcmp(argv[0], "detach"))
             return finish(mcf_vm_set_net(&manager, argv[1], "nat"), "Detached %s.\n", argv[1]);
     }
+    if ((argc == 2 || (argc == 3 && !strcmp(argv[2], "--yes"))) && !strcmp(argv[0], "delete"))
+        return argc == 2 && !confirm("Forget the network %s and unplug its VMs?", argv[1]) ? 1 :
+               finish(mcf_lab_delete(&manager, argv[1]), "Deleted the network '%s'.\n", argv[1]);
     if (argc == 4 && !strcmp(argv[0], "attach"))
         return finish(mcf_lab_attach(&manager, argv[1], argv[2], argv[3]), "Attached %s.\n", argv[3]);
     return usage_error("unknown or incomplete 'net' command: ", argc ? argv[0] : "");
