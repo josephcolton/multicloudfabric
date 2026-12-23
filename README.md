@@ -8,7 +8,7 @@ Licensed under the GNU GPL, version 3 or later.
 
 ## Build and test
 
-On Windows, this needs MSYS2 (UCRT64 GCC), CMake, Ninja, Python 3 and libslirp (`mingw-w64-ucrt-x86_64-libslirp`). If libslirp is not installed in MSYS2, set `MCF_SLIRP_ROOT` to the folder that holds it. On Linux, this needs GCC, CMake 3.21 or later, Ninja, Python 3 and libslirp 4.7 or later with its development files. On Alpine, for example, install `gcc musl-dev cmake ninja python3 libslirp-dev`. Then use the `linux` preset instead of `mingw`.
+On Windows, this needs MSYS2 (UCRT64 GCC), CMake, Ninja, Python 3 and libslirp (`mingw-w64-ucrt-x86_64-libslirp`). If libslirp is not installed in MSYS2, set `MCF_SLIRP_ROOT` to the folder that holds it. On Linux, this needs GCC, CMake 3.21 or later, Ninja, Python 3 and libslirp 4.7 or later with its development files. On Ubuntu 26.04, install `gcc libc6-dev cmake ninja-build python3 libslirp-dev`, and `qemu-system-x86 qemu-utils` to run VMs. On Alpine, install `gcc musl-dev cmake ninja python3 libslirp-dev`. Then use the `linux` preset instead of `mingw`.
 
 ```text
 cmake --preset mingw

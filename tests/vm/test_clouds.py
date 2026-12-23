@@ -144,6 +144,30 @@ def read_pcap(path):
     return frames
 
 
+def path_alone(name, pick=0.5):
+    """The median round trip in ms between source and dest, without the time dest
+    took to answer. It uses only MCFabric's own timestamps, so slow VMs do not matter."""
+    trips = []
+    for vm, ours in (("source", True), ("dest", False)):
+        sent, took = {}, {}
+        for at, f in read_pcap(HOME / f"{name}-{vm}.pcap"):
+            if f[12:14] != b"\x08\0" or f[23] != 1 or {f[26:30], f[30:34]} != {bytes((10, 1, 0, 10)), bytes((10, 3, 0, 10))}:
+                continue
+            if f[34] == 8:
+                sent[f[38:42]] = at
+            elif f[34] == 0 and f[38:42] in sent:
+                took[f[38:42]] = (at - sent[f[38:42]]) * 1000
+        trips.append(took)
+    alone = sorted(trips[0][k] - trips[1][k] for k in trips[0] if k in trips[1])
+    assert len(alone) >= 15, f"only {len(alone)} pings were recorded"
+    return alone[int(len(alone) * pick)]
+
+
+def record(name, action):
+    for vm in ("source", "dest"):
+        cli("capture", action, NET, vm, *([str(HOME / f"{name}-{vm}.pcap")] if action == "start" else []))
+
+
 def main():
     cli("net", "start", str(ROOT / "docs" / "examples" / f"{NET}.topology"))
     pairs = ((AWS, AZURE), (AWS, GCP), (AZURE, GCP))
@@ -168,27 +192,29 @@ def main():
     print(f"         with no impairment: direct {direct:.2f} ms, overlay {overlay:.2f} ms, "
           f"{float(base['base-speed'][0]) * 8e-6:.0f} Mbps")
 
-    pcap = HOME / "source.pcap"
-    cli("capture", "start", NET, "source", str(pcap))
     for a, b in pairs:
         cli("path", "set", NET, a, b, "reset")
+    record("metrics", "start")
     step("applied the metrics file")
     r = results("source", "PHASE2", 100)
-    cli("capture", "stop", NET, "source")
-    between("direct, ms over the baseline", float(r["direct"][1]) - direct, 149.5, 153)
-    between("relay, ms over the baseline", float(r["relay"][1]) - direct, 50.5, 53)
+    record("metrics", "stop")
+    # Sending a 98-byte ping each way at 5 Mbps takes 0.31 ms.
+    between("direct path alone, ms by MCFabric's clock", path_alone("metrics"), 150.25, 150.45)
+    # Times from inside the VMs vary by up to about 1 ms, and so does the baseline.
+    between("direct, ms over the baseline", float(r["direct"][1]) - direct, 149, 153)
+    between("relay, ms over the baseline", float(r["relay"][1]) - direct, 49.5, 53)
     between("other region's gateway, ms", float(r["gateway"][1]), 150, 153)
-    between("overlay through the relay, ms over the baseline", float(r["overlay"][1]) - overlay, 52.5, 56)
+    between("overlay through the relay, ms over the baseline", float(r["overlay"][1]) - overlay, 51.5, 56)
     between("WireGuard, ms", float(r["wireguard"][1]), 150, 155)
     near = results("relay", "PHASE2", 20)
     between("relay to destination, ms over the baseline",
-            float(near["near"][1]) - float(near["base-near"][1]), 1.9, 4)
+            float(near["near"][1]) - float(near["base-near"][1]), 1, 4)
     for name in ("speed", "overlay-speed", "wireguard-speed"):
         between(f"{name}, Mbps of a 5 Mbps limit", float(r[name][0]) * 8e-6, 3.5, 5)
     assert r["full-size"] == ["3", "received"], r["full-size"]
     print("         overlay route:", *r["path"])
 
-    frames = read_pcap(pcap)
+    frames = read_pcap(HOME / "metrics-source.pcap")
     sent = {f[38:42]: at for at, f in frames if f[23:24] == b"\1" and f[34] == 8 and f[30:34] == bytes((10, 3, 0, 10))}
     trips = [at - sent[f[38:42]] for at, f in frames if f[23:24] == b"\1" and f[34] == 0 and
              f[26:30] == bytes((10, 3, 0, 10)) and f[38:42] in sent]
@@ -197,22 +223,29 @@ def main():
     assert {1, 6, 17, 47} <= {f[23] for _, f in frames if f[12:14] == b"\x08\0"}
 
     cli("path", "set", NET, AWS, GCP, "rtt=200ms", "loss=10%", "bandwidth=unlimited")
+    record("changed", "start")
     step("changed one path while it was in use")
     r = results("source", "PHASE3", 60)
-    between("changed path, ms over the baseline", float(r["changed"][1]) - direct, 199.5, 203)
+    record("changed", "stop")
+    between("changed path alone, ms by MCFabric's clock", path_alone("changed"), 199.95, 200.1)
+    between("changed path, ms over the baseline", float(r["changed"][1]) - direct, 199, 203)
     between("changed path, % lost of 100 pings (19% on average)", float(r["changed"][2].strip("%")), 7, 33)
-    between("the other path, ms over the baseline", float(r["relay-unchanged"][1]) - direct, 50.5, 53)
+    between("the other path, ms over the baseline", float(r["relay-unchanged"][1]) - direct, 49.5, 53)
 
     cli("path", "set", NET, AWS, GCP, "reset", "rtt=407ms")
     cli("path", "set", NET, AZURE, GCP, "reset", "rtt=407ms", "queue=400ms")
+    record("longest", "start")
     step("two paths at 407 ms, with queues of 100 and 400 ms")
     for vm, queue in (("source", 100), ("relay", 400)):
         r = results(vm, "END", 90)
-        between(f"{queue} ms queue, idle, ms over the baseline", float(r["idle"][1]) - direct, 406.5, 410)
+        between(f"{queue} ms queue, idle, ms over the baseline", float(r["idle"][1]) - direct, 405.5, 410)
         between(f"{queue} ms queue, longest wait in a download, ms", float(r["busy"][1]) - 407, queue * 0.6, queue + 12)
         print(f"         {queue} ms queue: average {float(r['busy'][0]):.0f} ms in a download "
               f"at {float(r['filled'][0]) * 8e-6:.2f} Mbps")
     print(cli("link", "show", NET))
+    record("longest", "stop")
+    # Only the pings before the download did not queue: the shortest ones.
+    between("407 ms path alone, ms by MCFabric's clock", path_alone("longest", 0.02), 407.25, 407.45)
 
 
 def stop_all():
