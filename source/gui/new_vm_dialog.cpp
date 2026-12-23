@@ -1,0 +1,203 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "gui/new_vm_dialog.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QDoubleSpinBox>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QSettings>
+#include <QSignalBlocker>
+#include <QSpinBox>
+#include <QStandardPaths>
+#include <QThread>
+#include <QVBoxLayout>
+
+NewVmDialog::NewVmDialog(const mcf_vm_manager &m, const QStringList &names, QWidget *parent)
+    : QDialog(parent), manager(m), taken(names)
+{
+    setWindowTitle(tr("New virtual machine"));
+    auto *form = new QFormLayout;
+    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+
+    name = new QLineEdit;
+    name->setObjectName("name");
+    name->setPlaceholderText(tr("for example: server1"));
+    name->setMaxLength(MCF_NAME - 1);
+    form->addRow(tr("&Name:"), name);
+
+    fromInstaller = new QRadioButton(tr("&Install from an ISO file"));
+    fromInstaller->setObjectName("fromInstaller");
+    fromInstaller->setChecked(true);
+    form->addRow(tr("Start with:"), fromInstaller);
+    installer = new QLineEdit;
+    installer->setObjectName("installer");
+    installer->setPlaceholderText(tr("the file you downloaded, such as ubuntu-desktop.iso"));
+    installer->setAccessibleName(tr("Installer ISO file"));
+    browseButton = new QPushButton(tr("&Browse..."));
+    auto *row = new QHBoxLayout;
+    row->addWidget(installer);
+    row->addWidget(browseButton);
+    form->addRow(QString(), row);
+
+    fromImage = new QRadioButton(tr("&Copy a ready-made image"));
+    fromImage->setObjectName("fromImage");
+    image = new QComboBox;
+    image->setObjectName("image");
+    image->setAccessibleName(tr("Image"));
+    image->addItems(readImages(manager));
+    form->addRow(QString(), fromImage);
+    form->addRow(QString(), image);
+    passwordEdit = new QLineEdit;
+    passwordEdit->setObjectName("password");
+    passwordEdit->setEchoMode(QLineEdit::Password);
+    passwordEdit->setPlaceholderText(tr("only for cloud images; the user is \"ubuntu\""));
+    passwordLabel = new QLabel(tr("&Password:"));
+    passwordLabel->setBuddy(passwordEdit);
+    form->addRow(passwordLabel, passwordEdit);
+    if (!image->count()) { /* nothing to choose, so do not show the choice */
+        form->setRowVisible(fromImage, false);
+        form->setRowVisible(image, false);
+        form->setRowVisible(passwordEdit, false);
+    }
+
+    memory = new QDoubleSpinBox;
+    memory->setObjectName("memory");
+    memory->setRange(0.5, 256);
+    memory->setSingleStep(0.5);
+    memory->setDecimals(1);
+    memory->setValue(4);
+    memory->setSuffix(tr(" GB"));
+    form->addRow(tr("&Memory:"), memory);
+    cpus = new QSpinBox;
+    cpus->setObjectName("cpus");
+    cpus->setRange(1, qBound(1, QThread::idealThreadCount(), 64));
+    cpus->setValue(2);
+    form->addRow(tr("P&rocessors:"), cpus);
+    disk = new QSpinBox;
+    disk->setObjectName("disk");
+    disk->setRange(5, 2000);
+    disk->setValue(25);
+    disk->setSuffix(tr(" GB"));
+    disk->setToolTip(tr("The most it can grow to. An empty disk takes almost no space."));
+    form->addRow(tr("&Disk:"), disk);
+    start = new QCheckBox(tr("&Start it now"));
+    start->setObjectName("start");
+    start->setChecked(true);
+    form->addRow(QString(), start);
+
+    message = new QLabel;
+    message->setObjectName("message");
+    message->setWordWrap(true);
+    message->setMinimumHeight(fontMetrics().lineSpacing() * 3);
+    message->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    create = buttons->addButton(tr("Cr&eate"), QDialogButtonBox::AcceptRole);
+    create->setObjectName("create");
+    create->setDefault(true);
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+
+    auto *layout = new QVBoxLayout(this);
+    layout->addLayout(form);
+    layout->addWidget(message);
+    layout->addWidget(buttons);
+
+    connect(browseButton, &QPushButton::clicked, this, &NewVmDialog::browse);
+    connect(name, &QLineEdit::textChanged, this, &NewVmDialog::update);
+    connect(installer, &QLineEdit::textChanged, this, &NewVmDialog::update);
+    connect(fromInstaller, &QRadioButton::toggled, this, &NewVmDialog::update);
+    connect(memory, &QDoubleSpinBox::valueChanged, this, [this] { memoryChosen = true; });
+    update();
+    resize(560, sizeHint().height());
+}
+
+void NewVmDialog::browse()
+{
+    QSettings saved;
+    QString folder = saved.value("installerFolder",
+        QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)).toString();
+    QString file = QFileDialog::getOpenFileName(this, tr("Choose an installer"), folder,
+                                                tr("Installers (*.iso);;All files (*)"));
+    if (file.isEmpty())
+        return;
+    saved.setValue("installerFolder", QFileInfo(file).absolutePath());
+    setInstaller(file);
+}
+
+void NewVmDialog::setInstaller(const QString &file)
+{
+    fromInstaller->setChecked(true);
+    installer->setText(QDir::toNativeSeparators(file));
+}
+
+void NewVmDialog::update()
+{
+    bool iso = fromInstaller->isChecked();
+    installer->setEnabled(iso);
+    browseButton->setEnabled(iso);
+    image->setEnabled(!iso);
+    passwordEdit->setEnabled(!iso);
+    passwordLabel->setEnabled(!iso);
+    if (iso && !memoryChosen) { /* a server needs less than a desktop */
+        QSignalBlocker block(memory);
+        memory->setValue(QFileInfo(installer->text()).fileName().contains("server", Qt::CaseInsensitive) ? 2 : 4);
+    }
+    QString text = problem();
+    create->setEnabled(text.isEmpty());
+    message->setText(text);
+}
+
+QString NewVmDialog::problem() const
+{
+    QString id = name->text();
+    mcf_vm_manager m = manager;
+    if (id.isEmpty())
+        return tr("Give the virtual machine a name. This is only its name in MCFabric; you choose "
+                  "the host name when you install it.");
+    if (!mcf_valid_name(&m, id.toUtf8().constData()))
+        return tr("The name can only have lowercase letters, digits, and hyphens in the middle.");
+    if (taken.contains(id))
+        return tr("There is already a virtual machine named %1.").arg(id);
+    if (!fromInstaller->isChecked())
+        return QString();
+    QFileInfo file(installer->text().trimmed());
+    if (installer->text().trimmed().isEmpty())
+        return tr("Choose the ISO file to install from. You can download one from ubuntu.com.");
+    if (!file.isFile())
+        return tr("There is no such file: %1").arg(installer->text());
+    if (file.absoluteFilePath().toUtf8().size() >= MCF_PATH)
+        return tr("The path to that file is too long. Move it to a folder nearer the top.");
+    return QString();
+}
+
+mcf_vm NewVmDialog::settings() const
+{
+    mcf_vm vm{};
+    qstrncpy(vm.name, name->text().toUtf8().constData(), sizeof vm.name);
+    if (fromInstaller->isChecked())
+        qstrncpy(vm.iso, QFileInfo(installer->text().trimmed()).absoluteFilePath().toUtf8().constData(),
+                 sizeof vm.iso);
+    else
+        qstrncpy(vm.base, image->currentText().toUtf8().constData(), sizeof vm.base);
+    vm.memory = unsigned(memory->value() * 1024);
+    vm.cpus = unsigned(cpus->value());
+    return vm;
+}
+
+unsigned NewVmDialog::diskGb() const { return unsigned(disk->value()); }
+bool NewVmDialog::startNow() const { return start->isChecked(); }
+
+QByteArray NewVmDialog::password() const
+{
+    return fromInstaller->isChecked() ? QByteArray() : passwordEdit->text().toUtf8();
+}

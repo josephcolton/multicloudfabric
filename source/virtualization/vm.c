@@ -95,7 +95,7 @@ static int need_qemu(mcf_vm_manager *m)
 {
     if (m->qemu[0] && m->qemu_img[0])
         return 1;
-    return mcf_vm_fail(m, "QEMU was not found; run 'mcfabric-cli check' for help");
+    return mcf_vm_fail(m, "QEMU, which runs the virtual machines, was not found");
 }
 
 /* Names become folder names and host names, so they are kept simple. */
@@ -308,7 +308,7 @@ static int find_image(mcf_vm_manager *m, const char *name, char out[256])
             mcf_path(path, "%s/images/%s", m->home, out) && mcf_exists(path))
             return 1;
     }
-    return mcf_vm_fail(m, "there is no image named '%s'; see 'mcfabric-cli image list'", name);
+    return mcf_vm_fail(m, "there is no image named '%s'", name);
 }
 
 /* Copies a disk into images/ as one self-contained read-only file. */
@@ -495,8 +495,8 @@ int mcf_vm_create(mcf_vm_manager *m, mcf_vm *vm, unsigned disk_gb, const char *p
         if (!mcf_path(path, "%s/images/%s", m->home, file) || !inspect_disk(m, path, &info))
             return 0;
         if (strcmp(info.format, "qcow2") != 0 || info.has_backing)
-            return mcf_vm_fail(m, "'%s' cannot be used directly; add it with "
-                           "'mcfabric-cli image add' first", file);
+            return mcf_vm_fail(m, "'%s' cannot be used directly; add it as an "
+                           "image instead of copying it into the folder", file);
         if (info.size > size)
             size = info.size;
     } else {
@@ -657,8 +657,8 @@ int mcf_vm_start(mcf_vm_manager *m, const char *name, int headless)
         goto done;
     }
     if (vm.iso[0] && !mcf_exists(vm.iso)) {
-        mcf_vm_fail(m, "the installer %s is missing; use 'mcfabric-cli vm eject %s' if it is "
-                "no longer needed", vm.iso, name);
+        mcf_vm_fail(m, "the installer %s is missing. Put it back, or eject it from '%s' if "
+                "it is no longer needed", vm.iso, name);
         goto done;
     }
     snprintf(memory, sizeof memory, "%u", vm.memory);
@@ -749,18 +749,24 @@ static int wait_stopped(mcf_vm_manager *m, const char *name, unsigned seconds)
 int mcf_vm_shutdown(mcf_vm_manager *m, const char *name, unsigned wait_seconds)
 {
     char reply[4096];
-    mcf_qmp *q = need_running(m, name);
-    if (!q)
-        return 0;
-    int ok = mcf_qmp_command(q, "system_powerdown", NULL, reply, sizeof reply);
-    mcf_qmp_close(q);
-    if (!ok)
-        return mcf_vm_fail(m, "QEMU refused: %s", reply);
-    if (!wait_stopped(m, name, wait_seconds))
-        return mcf_vm_fail(m, "'%s' has not shut down after %u seconds. It may still be starting, "
-                       "or waiting for an answer on its screen. 'mcfabric-cli vm stop %s' "
-                       "cuts its power", name, wait_seconds, name);
-    return 1;
+    for (unsigned waited = 0;; waited += 10) {
+        mcf_qmp *q = need_running(m, name);
+        if (!q) /* it may have stopped just now */
+            return waited && mcf_vm_get_state(m, name) == MCF_VM_STOPPED;
+        int ok = mcf_qmp_command(q, "system_powerdown", NULL, reply, sizeof reply);
+        mcf_qmp_close(q);
+        if (!ok && !waited)
+            return mcf_vm_fail(m, "QEMU refused: %s", reply);
+        if (!wait_seconds)
+            return 1;
+        unsigned left = wait_seconds - waited;
+        if (wait_stopped(m, name, left < 10 ? left : 10))
+            return 1;
+        if (left <= 10)
+            return mcf_vm_fail(m, "'%s' has not shut down after %u seconds. It may still be starting, "
+                               "or waiting for an answer on its screen. If it stays "
+                               "stuck, stop it, which cuts its power", name, wait_seconds);
+    }
 }
 
 int mcf_vm_stop(mcf_vm_manager *m, const char *name)
@@ -867,6 +873,21 @@ int mcf_vm_set_net(mcf_vm_manager *m, const char *name, const char *net)
         return mcf_vm_fail(m, "'%s' is already there; detach it first", other);
     mcf_lock *lock = lock_vm(m, name);
     copy_text(vm.net, sizeof vm.net, net);
+    int ok = lock && need_stopped(m, name) && save_config(m, &vm);
+    mcf_lock_release(lock);
+    return ok;
+}
+
+int mcf_vm_set_hardware(mcf_vm_manager *m, const char *name, unsigned memory, unsigned cpus)
+{
+    mcf_vm vm;
+    if (memory < 128 || memory > 1048576 || cpus < 1 || cpus > 64)
+        return mcf_vm_fail(m, "that amount of memory or processors is not possible");
+    if (!mcf_vm_load(m, name, &vm))
+        return 0;
+    mcf_lock *lock = lock_vm(m, name);
+    vm.memory = memory;
+    vm.cpus = cpus;
     int ok = lock && need_stopped(m, name) && save_config(m, &vm);
     mcf_lock_release(lock);
     return ok;

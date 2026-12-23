@@ -315,7 +315,7 @@ static int vm_command(int argc, char **argv)
         if (!strcmp(command, "shutdown")) {
             printf("Waiting for %s to shut down...\n", name);
             fflush(stdout);
-            return finish(mcf_vm_shutdown(&manager, name, 90), "%s has shut down.\n", name);
+            return finish(mcf_vm_shutdown(&manager, name, 200), "%s has shut down.\n", name);
         }
         if (!strcmp(command, "stop"))
             return finish(mcf_vm_stop(&manager, name), "Stopped %s.\n", name);

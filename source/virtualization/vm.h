@@ -57,7 +57,9 @@ int mcf_vm_create(mcf_vm_manager *m, mcf_vm *vm, unsigned disk_gb, const char *p
 int mcf_vm_load(mcf_vm_manager *m, const char *name, mcf_vm *vm);
 mcf_vm_state mcf_vm_get_state(mcf_vm_manager *m, const char *name);
 int mcf_vm_start(mcf_vm_manager *m, const char *name, int headless);
-/* Asks the guest to shut down, as if its power button were pressed. */
+/* Asks the guest to shut down, as if its power button were pressed. A guest
+ * that is still starting ignores that, so it asks again every 10 seconds while
+ * it waits. With 0 seconds, it asks once and does not wait. */
 int mcf_vm_shutdown(mcf_vm_manager *m, const char *name, unsigned wait_seconds);
 int mcf_vm_stop(mcf_vm_manager *m, const char *name); /* like pulling the plug */
 int mcf_vm_reset(mcf_vm_manager *m, const char *name); /* back to its image */
@@ -66,6 +68,8 @@ int mcf_vm_set_net(mcf_vm_manager *m, const char *name, const char *net);
 /* Finds the VM, other than 'except', that is connected at a place. */
 int mcf_vm_find_by_net(mcf_vm_manager *m, const char *net, const char *except,
                        char out[MCF_NAME]);
+/* Changes a stopped VM. */
+int mcf_vm_set_hardware(mcf_vm_manager *m, const char *name, unsigned memory, unsigned cpus);
 int mcf_vm_eject(mcf_vm_manager *m, const char *name);
 int mcf_vm_delete(mcf_vm_manager *m, const char *name);
 int mcf_vm_screenshot(mcf_vm_manager *m, const char *name, const char *file);

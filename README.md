@@ -4,7 +4,17 @@ Multi-Cloud Fabric for connecting virtual machines.
 
 Licensed under the GNU GPL, version 3 or later.
 
-**Status:** early development. `mcfabric-cli` creates virtual machines and connects them through a network described in a text file. So far this has been tested only on Windows. See [docs/mvp.md](docs/mvp.md) for the plan.
+**Status:** early development. `mcfabric` is a graphical program for creating, installing and running virtual machines. `mcfabric-cli` does the same from scripts, and also connects them through a network described in a text file. See [docs/mvp.md](docs/mvp.md) for the plan.
+
+## Install Ubuntu in a virtual machine
+
+1. Download an installer (ISO file) from ubuntu.com.
+2. Start `mcfabric`. On Windows, a build puts it in `build\mingw`. If the computer is not ready to run virtual machines, it says what to do.
+3. Press **New**, choose a name and the ISO file, and press **Create**. Ubuntu Desktop needs about 4 GB of memory and Ubuntu Server about 2 GB.
+4. Follow the installer in the window that opens. The host name, user and password are chosen there.
+5. When it asks to restart, let it, and press Enter if it says to remove the installation medium. After it has started again, shut it down and press **The installation is finished**.
+
+**File > Keep virtual machines in another folder** chooses where they are kept, such as a bigger disk. `MCFABRIC_HOME` or `mcfabric --home FOLDER` does the same, and `mcfabric-cli` uses only `MCFABRIC_HOME` or its own `--home`. Connecting them to networks still needs `mcfabric-cli`.
 
 ## Build and test
 
@@ -16,7 +26,9 @@ cmake --build --preset mingw
 ctest --preset mingw
 ```
 
-## Manage virtual machines
+The graphical program needs a C++ compiler and Qt 6.4 or later (`mingw-w64-ucrt-x86_64-qt6-base` in MSYS2; `g++ qt6-base-dev` on Ubuntu, and `qemu-system-gui` for the VMs' windows). The `mingw` preset looks for Qt where this project's development computer has it, so change `CMAKE_PREFIX_PATH` in `CMakePresets.json`, or add `-DMCF_GUI=OFF` to leave out the graphical program.
+
+## Manage virtual machines from scripts
 
 Set `MCFABRIC_HOME` to the folder for images and VMs, ideally on a fast disk with plenty of space. Without it, they go in your user data folder. On Windows, `mcfabric-cli` is in `build\mingw`.
 

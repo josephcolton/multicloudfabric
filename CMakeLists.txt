@@ -65,6 +65,40 @@ if(WIN32)
 endif()
 
 enable_testing()
+
+option(MCF_GUI "Build the graphical program, which needs Qt 6" ON)
+if(MCF_GUI)
+  enable_language(CXX)
+  set(CMAKE_CXX_STANDARD 17)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+  set(CMAKE_AUTOMOC ON)
+  find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Concurrent Test)
+  add_library(mcfabric-ui STATIC
+    source/gui/main_window.cpp
+    source/gui/new_vm_dialog.cpp
+    source/gui/vms.cpp)
+  target_link_libraries(mcfabric-ui PUBLIC mcfabric Qt6::Widgets Qt6::Concurrent)
+  target_compile_options(mcfabric-ui PRIVATE -Wall -Wextra -Werror)
+  add_executable(mcfabric-gui WIN32 source/gui/main.cpp)
+  set_target_properties(mcfabric-gui PROPERTIES OUTPUT_NAME mcfabric)
+  add_executable(test-gui tests/gui/test_gui.cpp)
+  target_link_libraries(test-gui PRIVATE Qt6::Test)
+  add_dependencies(test-gui mcfabric-gui) # both copy the same libraries
+  add_test(NAME gui COMMAND test-gui)
+  set_tests_properties(gui PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
+  foreach(program mcfabric-gui test-gui)
+    target_link_libraries(${program} PRIVATE mcfabric-ui)
+    target_compile_options(${program} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Werror>)
+    if(WIN32)
+      target_sources(${program} PRIVATE source/cli/windows.rc)
+      add_custom_command(TARGET ${program} POST_BUILD COMMAND ${CMAKE_COMMAND}
+        -DPROGRAM=$<TARGET_FILE:${program}> -DFOLDER=${CMAKE_BINARY_DIR}
+        -DQT=$<TARGET_FILE_DIR:Qt6::Core> -DCOMPILER=${compiler_folder}
+        -DPLUGINS=${QT6_INSTALL_PREFIX}/${QT6_INSTALL_PLUGINS}
+        -P ${CMAKE_SOURCE_DIR}/source/gui/copy_qt.cmake VERBATIM)
+    endif()
+  endforeach()
+endif()
 add_executable(test-frame-stream tests/unit/test_frame_stream.c)
 target_link_libraries(test-frame-stream PRIVATE mcfabric)
 add_test(NAME frame_stream COMMAND test-frame-stream)
