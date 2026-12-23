@@ -108,6 +108,8 @@ Each link is `interface|interface|settings...`. An interface can be used in only
 - The default allows at least 32 full-size frames, which is longer than 100 ms below about 4 Mbps. A `queue` setting is used exactly as given.
 - Packets waiting and travelling in one direction can use at most 64 MB in total. This only matters for combinations such as 1 Gbps with more than half a second of delay and queue.
 
+Routers and region gateways appear in `traceroute`, in its UDP, ICMP and TCP modes. For an internet address, the lab's router is the first hop, but the internet's own routers do not appear, because MCFabric reaches the internet as an ordinary program. Use `traceroute -I` or `-T` there: the default UDP mode does not reach the destination.
+
 A running network can be changed with `mcfabric-cli link set` and `path set`, using the same settings. That does not change the file.
 
 Version 1 has these limits, and reports an error when a file breaks one:

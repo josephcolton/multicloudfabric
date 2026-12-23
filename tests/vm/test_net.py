@@ -71,10 +71,22 @@ say END
 while true; do ping -c1 -W1 192.168.0.10 >/dev/null; sleep 1; done
 """.replace("SIZE", str(SIZE)).replace("NAME", NAME)
 OTHER = PRELUDE + r"""
+# Every probe must be answered: first by the router, then by the client.
+trace() { local out=$(traceroute -n "$@" 192.168.1.100 | tail -n +2); echo "$out"; [ $(echo "$out" | wc -l) = 2 ] && ! grep -q '[*!]' <<< "$out" && grep -q '^ 1  192.168.0.1 ' <<< "$out" && grep -q '^ 2  192.168.1.100 ' <<< "$out"; }
+trace_internet() { traceroute -n -I -m 12 91.189.92.22 | tail -n +2 | tee /dev/stderr | grep -q "^ 1  192.168.0.1 "; }
+trace_router() { local out=$(traceroute -n $1 | tail -n +2); echo "$out"; [ $(echo "$out" | wc -l) = 1 ] && ! grep -q '[*!]' <<< "$out" && grep -q "^ 1  $1 " <<< "$out"; }
 check address address
 check ping bash -c 'ping -c3 192.168.0.10 | grep -o "3 received"'
 check ttl bash -c 'ping -c1 192.168.0.10 | grep -o ttl=64'
 check apt timeout 80 bash -c 'apt-get update 2>&1 | tee /dev/ttyS0 | grep -E "^(Err|W:|E:)" && exit 1; exit 0'
+check install timeout 60 bash -c "apt-get install -qq -y traceroute >/dev/null 2>&1"
+retry ping -c1 -W1 192.168.1.100
+check traceroute trace
+check traceroute-icmp trace -I
+check traceroute-tcp trace -T -p 81
+check traceroute-near trace_router 192.168.0.1
+check traceroute-far trace_router 192.168.1.1
+check traceroute-internet trace_internet
 say END
 """
 STUDENT_DHCP = PRELUDE + r"""

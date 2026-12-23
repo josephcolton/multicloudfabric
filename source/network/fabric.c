@@ -304,8 +304,9 @@ static void send_error(mcf_fabric *f, int device, int at, uint8_t type, uint8_t 
     memcpy(icmp + 8, p + MCF_ETH, quote);
     mcf_put16(icmp + 2, mcf_checksum(mcf_sum(0, icmp, 8 + quote)));
     int far = is_backbone(f, device) && at >= 0 && at != out;
-    mcf_ip_header(e, broadcast, broadcast, MCF_ICMP, f->t->ifaces[far ? at : out].address, source,
-                  8 + quote);
+    /* The router answers from the address that was asked for, if it was its own. */
+    uint32_t from = own_address(f, device, dest) ? dest : f->t->ifaces[far ? at : out].address;
+    mcf_ip_header(e, broadcast, broadcast, MCF_ICMP, from, source, 8 + quote);
     n = MCF_ETH + MCF_IP_HEADER + 8 + quote;
     if (far)
         cross_backbone(f, at, out, e, n);

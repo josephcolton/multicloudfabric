@@ -320,6 +320,22 @@ static void test_backbone(void)
     send(SOURCE, p, ip(p, SOURCE, mac[SOURCE], MCF_ICMP, address[SOURCE], address[SOURCE] - 9, 0, 64));
     CHECK(received[SOURCE] == 1); /* its own gateway answers at once */
 
+    /* traceroute: the first hop is the region's own gateway, at once. */
+    clear();
+    n = ip(p, SOURCE, mac[SOURCE], MCF_UDP, address[SOURCE], address[DEST], 33434, 40);
+    p[22] = 1;
+    mcf_put16(p + 24, 0);
+    mcf_put16(p + 24, mcf_checksum(mcf_sum(0, p + 14, 20)));
+    send(SOURCE, p, n);
+    CHECK(received[SOURCE] == 1 && last[SOURCE].data[34] == 11 &&
+          mcf_get32(last[SOURCE].data + 26) == address[SOURCE] - 9);
+    /* Another region's gateway answers from its own address, after the delay. */
+    now += 1000;
+    send(SOURCE, p, ip(p, SOURCE, mac[SOURCE], MCF_UDP, address[SOURCE], address[RELAY] - 9, 33434, 40));
+    took = arrival(SOURCE);
+    CHECK(took > 50560 && took < 51000 && last[SOURCE].data[34] == 3 && last[SOURCE].data[35] == 3 &&
+          mcf_get32(last[SOURCE].data + 26) == address[RELAY] - 9);
+
     /* Changing one path while running leaves the others alone. */
     now += 1000;
     CHECK(mcf_settings_apply(&mcf_fabric_path(f, region[SOURCE], region[DEST])->settings, "rtt=200ms"));
@@ -434,6 +450,10 @@ int main(int argc, char **argv)
     CHECK(last[CLIENT].data[34] == 11 && mcf_get32(last[CLIENT].data + 26) == 0xC0A80101);
     send(CLIENT, p, ip(p, CLIENT, gateway[1], MCF_TCP, 0xC0A80164, 0xC0A80101, 80, 20));
     CHECK(last[CLIENT].data[34] == 3 && last[CLIENT].data[35] == 3);
+    /* traceroute to the router's far address is answered from that address. */
+    send(CLIENT, p, ip(p, CLIENT, gateway[1], MCF_UDP, 0xC0A80164, 0xC0A80001, 33434, 40));
+    CHECK(last[CLIENT].data[34] == 3 && last[CLIENT].data[35] == 3 &&
+          mcf_get32(last[CLIENT].data + 26) == 0xC0A80001 && intact(last[CLIENT].data, last[CLIENT].length));
 
     /* Internet: public addresses go out, private ones and strangers do not. */
     clear();
