@@ -1,6 +1,6 @@
 # MCFabric MVP
 
-**Status:** draft, 2026-12-22. Both scenarios run on Windows from the command line. Not yet tested: Linux, Ubuntu Desktop in a network, and memory use on a 16 GB laptop.
+**Status:** draft, 2026-12-22. Both scenarios run on Windows from the command line. On Linux, it builds, the unit tests pass, and the network program works without VMs. Not yet tested: VMs on Linux, Ubuntu Desktop in a network, and memory use on a 16 GB laptop.
 
 This document defines the first usable version of MCFabric. The [development guide](development_guide.md) describes the long-term design; where the two differ about what comes first, this document wins. The file format is defined in [topology_format.md](topology_format.md).
 
@@ -112,7 +112,7 @@ Each step ends with something that can be demonstrated.
 3. **Small LAN.** Topology loader, switches, router interfaces, DHCP, DNS and NAT. *Scenario 1 passes.* Students could try it at this point, from the command line.
 4. **Multi-cloud.** Link settings, backbones, metrics files and capture. *Scenario 2 passes.*
 
-NAT uses libslirp. An [experiment](../experiments/nat/README.md) showed it serving two subnets at once on Windows; Linux is still to be tested.
+NAT uses libslirp. An [experiment](../experiments/nat/README.md) showed it serving two subnets at once on Windows; On Linux, a DNS lookup and opening a TCP connection to the internet worked, with libslirp 4.7.
 
 ## Command-line sketch
 
@@ -150,6 +150,7 @@ Settings are written as in a topology file. An interface belongs to only one lin
 
 - **Ubuntu starts slowly on a network without a DNS server**, because it waits for one. This affects a region or router without `nat`, and a lab whose DHCP server does not offer DNS. A real isolated network does the same. Setting `optional: true` on the interface in netplan avoids it.
 - The network program uses up to one processor core while a link with delay or a rate limit is busy, and almost none otherwise.
+- **On Linux, only the network has been tested, not VMs.** The test used Alpine Linux in WSL, with a script in place of the VMs. DHCP, routing, DNS, internet access, link changes and capture worked. A 150 ms path took 150.31 ms by the program's own timestamps, which is the delay plus 0.31 ms to send the ping at 5 Mbps.
 
 ## Open questions
 

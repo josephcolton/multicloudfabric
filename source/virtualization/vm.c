@@ -304,8 +304,8 @@ static int find_image(mcf_vm_manager *m, const char *name, char out[256])
     if (!valid_image_name(m, name))
         return 0;
     for (int i = 0; i < 2; i++) {
-        snprintf(out, 256, "%s%s", name, endings[i]);
-        if (mcf_path(path, "%s/images/%s", m->home, out) && mcf_exists(path))
+        if (snprintf(out, 256, "%s%s", name, endings[i]) < 256 &&
+            mcf_path(path, "%s/images/%s", m->home, out) && mcf_exists(path))
             return 1;
     }
     return mcf_vm_fail(m, "there is no image named '%s'; see 'mcfabric-cli image list'", name);

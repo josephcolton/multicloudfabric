@@ -17,6 +17,12 @@
 #if SLIRP_CONFIG_VERSION_MAX < 6
 typedef int slirp_os_socket;
 #endif
+/* Older versions do not define slirp_ssize_t. */
+#ifdef _WIN32
+typedef slirp_ssize_t sent_size;
+#else
+typedef ssize_t sent_size;
+#endif
 
 struct mcf_nat {
     Slirp *slirp;
@@ -52,7 +58,7 @@ static void put_arp(uint8_t *f, const uint8_t *to, int operation, uint32_t sende
 
 /* A frame from libslirp. It asks by ARP who owns each guest address, and we
  * answer for all of them; the router knows where they really are. */
-static slirp_ssize_t from_slirp(const void *data, size_t length, void *opaque)
+static sent_size from_slirp(const void *data, size_t length, void *opaque)
 {
     mcf_nat *n = opaque;
     const uint8_t *f = data;
@@ -67,7 +73,7 @@ static slirp_ssize_t from_slirp(const void *data, size_t length, void *opaque)
     } else if (length >= MCF_ETH + MCF_IP_HEADER) {
         n->deliver(n->context, n->device, f, length);
     }
-    return (slirp_ssize_t)length;
+    return (sent_size)length;
 }
 
 static int64_t clock_ns(void *opaque) { (void)opaque; return mcf_clock_ms() * 1000000; }
