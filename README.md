@@ -6,10 +6,21 @@ Licensed under the GNU GPL, version 3 or later.
 
 **Status:** early development. `mcfabric` is a graphical program for creating, installing and running virtual machines, and connecting them through a network described in a text file. `mcfabric-cli` does the same from scripts, and can also change links while they are in use. See [docs/mvp.md](docs/mvp.md) for the plan.
 
+## Install MCFabric on Windows
+
+It needs Windows 11, or Windows 10 version 1809 or later, on an Intel or AMD computer. Administrator rights are needed only for steps 3 and 4.
+
+1. Run `MCFabric-VERSION-setup.exe`. There is no download yet; [make it](#make-the-windows-installer) from a build.
+2. The installer is not signed, so Windows may say that it protected your PC. Press **More info**, then **Run anyway**. If Windows says that **Smart App Control** blocked it, there is no such button: it runs only after Smart App Control is turned off in Windows Security, which lowers the computer's protection.
+3. If QEMU is missing, the last page opens its download page. Install it in the folder it suggests.
+4. Start MCFabric from the Start menu. If Windows Hypervisor Platform or the processor's virtualization is off, it says how to turn it on.
+
+Example networks are put in the `MCFabric` folder in your documents. Installing a newer version keeps them as they are, along with your virtual machines. Removing MCFabric, in Windows **Settings > Apps**, also keeps both. Virtual machines are in `%LOCALAPPDATA%\MCFabric` unless you chose another folder, and can be deleted in MCFabric before removing it.
+
 ## Install Ubuntu in a virtual machine
 
 1. Download an installer (ISO file) from ubuntu.com.
-2. Start `mcfabric`. On Windows, a build puts it in `build\mingw`. If the computer is not ready to run virtual machines, it says what to do.
+2. Start MCFabric. A build puts it in `build\mingw\mcfabric.exe`. If the computer is not ready to run virtual machines, it says what to do.
 3. Press **New**, choose a name and the ISO file, and press **Create**. Ubuntu Desktop needs about 4 GB of memory and Ubuntu Server about 2 GB.
 4. Follow the installer in the window that opens. The host name, user and password are chosen there.
 5. When it asks to restart, let it, and press Enter if it says to remove the installation medium. After it has started again, shut it down and press **The installation is finished**.
@@ -35,6 +46,17 @@ ctest --preset mingw
 ```
 
 The graphical program needs a C++ compiler and Qt 6.4 or later (`mingw-w64-ucrt-x86_64-qt6-base` in MSYS2; `g++ qt6-base-dev` on Ubuntu, and `qemu-system-gui` for the VMs' windows). The `mingw` preset looks for Qt where this project's development computer has it, so change `CMAKE_PREFIX_PATH` in `CMakePresets.json`, or add `-DMCF_GUI=OFF` to leave out the graphical program.
+
+### Make the Windows installer
+
+This needs NSIS (`mingw-w64-ucrt-x86_64-nsis` in MSYS2). If `makensis` is not in the `PATH`, set `MAKENSIS` to it, as the `mingw` preset does for this project's development computer.
+
+```text
+cmake --build --preset mingw --target installer       # makes build/mingw/MCFabric-VERSION-setup.exe
+python tests/package/test_installer.py                # installs, upgrades and removes test copies
+```
+
+The version comes from `project()` in `CMakeLists.txt`. The installer includes the source code and the licenses of the libraries. After updating a library, update its version in `packaging/windows/libraries.txt`.
 
 ## Manage virtual machines from scripts
 

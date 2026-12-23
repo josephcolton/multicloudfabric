@@ -20,9 +20,11 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QStandardPaths>
 #include <QStatusBar>
 #include <QStyledItemDelegate>
 #include <QTabWidget>
@@ -155,7 +157,8 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     problems = new QLabel;
     problems->setObjectName("problems");
     problems->setWordWrap(true);
-    problems->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    problems->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    problems->setOpenExternalLinks(true);
     problems->setMargin(12);
     problems->setStyleSheet("background: #fff3cd; color: #4d3800; border: 1px solid #d9b84a;");
     problems->hide();
@@ -260,9 +263,10 @@ void MainWindow::makeActions()
     help->addAction(tr("&Check this computer"), this, [this] { checkComputer(false); });
     help->addAction(tr("&About MCFabric"), this, [this] {
         QMessageBox::about(this, tr("About MCFabric"),
-            tr("<h3>MCFabric</h3><p>Virtual machines and networks for learning and research.</p>"
+            tr("<h3>MCFabric %1</h3><p>Virtual machines and networks for learning and research.</p>"
                "<p>Free software under the GNU General Public License, version 3 or later. "
-               "It comes with no warranty.</p>"));
+               "It comes with no warranty.</p><p>It uses Qt, under the GNU LGPL, version 3, and other "
+               "free libraries.</p>").arg(MCF_VERSION));
     });
 }
 
@@ -705,8 +709,12 @@ void MainWindow::deleteVm()
 void MainWindow::chooseTopology()
 {
     QSettings settings;
+    /* The installer puts example networks here. */
+    QString folder = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/MCFabric";
+    if (!QDir(folder).exists())
+        folder = QDir::homePath();
     QString file = QFileDialog::getOpenFileName(this, tr("Open a topology file"),
-        settings.value("topologyFolder", QDir::homePath()).toString(),
+        settings.value("topologyFolder", folder).toString(),
         tr("Topology files (*.topology);;All files (*)"));
     if (file.isEmpty())
         return;
@@ -851,7 +859,8 @@ void MainWindow::checkComputer(bool quietly)
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, quietly] {
         QString text = watcher->result();
         watcher->deleteLater();
-        problems->setText(text);
+        static const QRegularExpression link("(https://[^\\s,]+)");
+        problems->setText(text.toHtmlEscaped().replace(link, "<a href=\"\\1\">\\1</a>").replace('\n', "<br>"));
         problems->setVisible(!text.isEmpty());
         if (quietly || !text.isEmpty())
             return;

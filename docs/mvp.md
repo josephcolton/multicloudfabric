@@ -1,6 +1,6 @@
 # MCFabric MVP
 
-**Status:** draft, 2026-12-22. Both scenarios run on Windows and Linux from the command line. The graphical program creates, installs and runs VMs, and connects them to networks. On Windows, Ubuntu 26.04 Desktop and Server were installed from their ISOs and connected through `small-lan.topology`, where the desktop opened a web page from the server and one from the internet. Not yet tested: VM windows on Linux, a Linux computer other than WSL, and memory use on a 16 GB laptop.
+**Status:** draft, 2026-12-22. Both scenarios run on Windows and Linux from the command line. The graphical program creates, installs and runs VMs, and connects them to networks. A Windows installer is tested by `tests/package/test_installer.py`, but not yet on a second computer. On Windows, Ubuntu 26.04 Desktop and Server were installed from their ISOs and connected through `small-lan.topology`, where the desktop opened a web page from the server and one from the internet. Not yet tested: VM windows on Linux, a Linux computer other than WSL, and memory use on a 16 GB laptop.
 
 This document defines the first usable version of MCFabric. The [development guide](development_guide.md) describes the long-term design; where the two differ about what comes first, this document wins. The file format is defined in [topology_format.md](topology_format.md).
 
@@ -95,6 +95,7 @@ The longest round trip in the metrics file is 407 ms. One run of that delay at 5
 | Later | Why it can wait |
 |---|---|
 | Link settings and capture in the graphical interface | Students are not expected to set latency or bandwidth. Scripts can do both now. |
+| A signed installer | Windows warns about unsigned programs, and Smart App Control blocks them. Signing needs a certificate, or acceptance by a service for open source projects. |
 | Lab packaging, submission and automatic checks | Belongs with the classroom release. |
 | Multiple connected routers with automatic routing | Neither scenario needs it. |
 | Python API and experiment runner | Scripts can call the command-line tool until then. |
@@ -143,6 +144,7 @@ Settings are written as in a topology file. An interface belongs to only one lin
 - **Students build and configure their own VMs, including the host name.** MCFabric changes nothing inside a VM. A VM's name, its host name and its label in the topology can all differ. The one exception is a cloud image created with `--password`, which has no installer to ask these questions.
 - **Copies of a VM may share a machine ID.** DHCP identifies VMs by MAC address, so they still get different addresses.
 - **Students use the graphical program; the command line is for scripts and AI agents.** Both call the same library, and both see the same VMs.
+- **The Windows installer is for one user**, so installing MCFabric needs no administrator rights. It leaves out QEMU, and opens its download page if it is missing. It leaves out the cloud example too, because students do not use it.
 - **Attachments are stored with the VM**, in its `vm.conf`. A topology file never names a VM.
 
 - **A rate-limited link queues at most 100 ms of traffic by default** (or 32 full-size frames, if that is more), then drops frames, as a router would. The `queue` setting changes this for a link or path. The guide first proposed 4 MiB, but at the 5 Mbps in the metrics file that would add up to 7 seconds of delay and hide the delays being studied.

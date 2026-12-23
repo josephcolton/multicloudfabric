@@ -82,6 +82,7 @@ if(MCF_GUI)
     source/gui/vms.cpp)
   target_link_libraries(mcfabric-ui PUBLIC mcfabric Qt6::Widgets Qt6::Concurrent)
   target_compile_options(mcfabric-ui PRIVATE -Wall -Wextra -Werror)
+  target_compile_definitions(mcfabric-ui PRIVATE MCF_VERSION="${PROJECT_VERSION}")
   add_executable(mcfabric-gui WIN32 source/gui/main.cpp)
   set_target_properties(mcfabric-gui PROPERTIES OUTPUT_NAME mcfabric)
   add_executable(test-gui tests/gui/test_gui.cpp)
@@ -94,7 +95,12 @@ if(MCF_GUI)
     target_link_libraries(${program} PRIVATE mcfabric-ui)
     target_compile_options(${program} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Werror>)
     if(WIN32)
-      target_sources(${program} PRIVATE source/cli/windows.rc)
+      if(program STREQUAL "mcfabric-gui")
+        configure_file(packaging/windows/mcfabric.rc.in mcfabric.rc @ONLY)
+        target_sources(${program} PRIVATE ${CMAKE_BINARY_DIR}/mcfabric.rc)
+      else()
+        target_sources(${program} PRIVATE source/cli/windows.rc)
+      endif()
       add_custom_command(TARGET ${program} POST_BUILD COMMAND ${CMAKE_COMMAND}
         -DPROGRAM=$<TARGET_FILE:${program}> -DFOLDER=${CMAKE_BINARY_DIR}
         -DQT=$<TARGET_FILE_DIR:Qt6::Core> -DCOMPILER=${compiler_folder}
@@ -102,6 +108,16 @@ if(MCF_GUI)
         -P ${CMAKE_SOURCE_DIR}/source/gui/copy_qt.cmake VERBATIM)
     endif()
   endforeach()
+  find_program(MAKENSIS makensis)
+  if(WIN32 AND MAKENSIS)
+    add_custom_target(installer COMMAND ${CMAKE_COMMAND}
+      -DVERSION=${PROJECT_VERSION} -DSOURCE=${CMAKE_SOURCE_DIR} -DBUILD=${CMAKE_BINARY_DIR}
+      -DQT=$<TARGET_FILE_DIR:Qt6::Core> -DQT_ROOT=${QT6_INSTALL_PREFIX}
+      -DPLUGINS=${QT6_INSTALL_PREFIX}/${QT6_INSTALL_PLUGINS} -DSLIRP=${MCF_SLIRP_ROOT}
+      -DCOMPILER=${compiler_folder} -DSTRIP=${CMAKE_STRIP} -DMAKENSIS=${MAKENSIS}
+      -P ${CMAKE_SOURCE_DIR}/packaging/windows/package.cmake VERBATIM)
+    add_dependencies(installer mcfabric-gui mcfabricd mcfabric-cli)
+  endif()
 endif()
 add_executable(test-frame-stream tests/unit/test_frame_stream.c)
 target_link_libraries(test-frame-stream PRIVATE mcfabric)

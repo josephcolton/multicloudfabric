@@ -1,0 +1,24 @@
+#include <winver.h>
+1 24 "@CMAKE_SOURCE_DIR@/source/cli/utf8.manifest"
+IDI_ICON1 ICON "@CMAKE_SOURCE_DIR@/packaging/windows/mcfabric.ico"
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "MCFabric"
+      VALUE "FileVersion", "@PROJECT_VERSION@"
+      VALUE "ProductName", "MCFabric"
+      VALUE "ProductVersion", "@PROJECT_VERSION@"
+      VALUE "LegalCopyright", "GNU GPL, version 3 or later"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

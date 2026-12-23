@@ -1,11 +1,16 @@
 # Windows looks for libraries next to the program, so this copies them there.
-file(COPY ${PLUGINS}/platforms/qwindows.dll ${PLUGINS}/platforms/qoffscreen.dll
-     DESTINATION ${FOLDER}/platforms)
+if(NOT PLATFORMS)
+  set(PLATFORMS qwindows qoffscreen) # tests use qoffscreen
+endif()
+set(modules ${FOLDER}/styles/qmodernwindowsstyle.dll)
+foreach(name ${PLATFORMS})
+  file(COPY ${PLUGINS}/platforms/${name}.dll DESTINATION ${FOLDER}/platforms)
+  list(APPEND modules ${FOLDER}/platforms/${name}.dll)
+endforeach()
 file(COPY ${PLUGINS}/styles/qmodernwindowsstyle.dll DESTINATION ${FOLDER}/styles)
 file(GET_RUNTIME_DEPENDENCIES
   EXECUTABLES ${PROGRAM}
-  MODULES ${FOLDER}/platforms/qwindows.dll ${FOLDER}/platforms/qoffscreen.dll
-          ${FOLDER}/styles/qmodernwindowsstyle.dll
+  MODULES ${modules}
   DIRECTORIES ${QT} ${COMPILER}
   RESOLVED_DEPENDENCIES_VAR found
   UNRESOLVED_DEPENDENCIES_VAR missing
