@@ -16,7 +16,7 @@ public:
     QSize sizeHint() const override { return size; }
 
 signals:
-    /* A device to open: pressed once, or twice while the network is off. */
+    /* A device to open: pressed once, or twice while the network is off, unless it is a host. */
     void deviceClicked(const QString &name);
     /* The right button, at a device, or else with an empty name. */
     void menuWanted(const QString &name, const QPoint &at);

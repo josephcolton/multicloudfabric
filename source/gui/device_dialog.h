@@ -9,7 +9,9 @@
 #include <QTimer>
 
 #include "gui/networks.h"
+#include "gui/vms.h"
 
+class HostPanel;
 class QButtonGroup;
 class QComboBox;
 class QLabel;
@@ -25,7 +27,7 @@ QList<Tool> toolsOf(const mcf_device &d); /* none for a host, whose VM has its o
 QString toolText(Tool tool);
 QIcon toolIcon(Tool tool);
 
-/* A device in a running network: pings and traceroutes from it, and its tables. */
+/* A device in a network: pings and traceroutes from it and its tables, or the VM of a host. */
 class DeviceDialog : public QDialog {
     Q_OBJECT
 public:
@@ -34,7 +36,17 @@ public:
     /* Shows this device, with the tool that was in use if it has that. */
     void choose(const QString &device);
     void choose(Tool tool);
-    QString networkId() const { return network; }
+    QString networkId() const { return net.id; }
+    /* Brings it up to date. Returns 0 if it cannot be, because the network has changed. */
+    bool display(const NetInfo &net, const QList<VmInfo> &vms, const QMap<QString, QString> &busy,
+                 const std::function<VmView(const VmInfo &)> &describe);
+
+signals:
+    void startWanted(); /* the network */
+    /* For the VM at a host interface, as in NetworkPage. */
+    void vmChosen(const QString &iface, const QString &vm);
+    void vmWanted(const QString &iface);
+    void vmActionWanted(VmAction action, const QString &vm);
 
 private:
     struct TestPage {
@@ -45,7 +57,7 @@ private:
     };
     TestPage makeTest(bool trace);
     QWidget *makeTable();
-    QWidget *makeHost();
+    void showHost();
     void showDevice();
     void showTool();
     void test(const TestPage &with, bool trace);
@@ -54,12 +66,15 @@ private:
     void readTable();
     void fillTable(const QStringList &lines);
     void clearTable();
-    QString name() const; /* of the device */
+    QString name() const; /* of the device, or of the interface of a host */
     const mcf_device *current() const;
     int addressOwner(const QString &address) const; /* an interface, or -1 */
 
     mcf_vm_manager manager;
-    QString network;
+    NetInfo net;
+    QList<VmInfo> vms;
+    QMap<QString, QString> busy;
+    std::function<VmView(const VmInfo &)> describe;
     QSharedPointer<const mcf_topology> topology;
     Tool tool = Tool::Ping;
     QComboBox *device;
@@ -68,10 +83,11 @@ private:
     QButtonGroup *buttons;
     QStackedWidget *pages;
     TestPage ping, trace;
-    QWidget *tablePage, *hostPage;
+    QWidget *tablePage, *offNote; /* the note says that the network is off */
+    HostPanel *hostPage;
     QTableWidget *table;
-    QLabel *about, *state, *hostText;
-    QPushButton *clear;
+    QLabel *about, *state;
+    QPushButton *clear, *turnOn;
     QTimer timer; /* reads a table that changes */
     int asked = 0; /* counts what was chosen, to ignore answers that come too late */
     bool reading = false;

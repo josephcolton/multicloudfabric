@@ -6,6 +6,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QContextMenuEvent>
+#include <QDoubleSpinBox>
 #include <QDir>
 #include <QLabel>
 #include <QLineEdit>
@@ -1018,9 +1019,104 @@ private slots:
         picture(*tester, "device-mac");
         QTest::mouseClick(clear, Qt::LeftButton);
         QTRY_COMPARE(table->rowCount(), 0);
+        /* A host has a virtual machine, which can be created and changed while the network is on. */
         click("host1");
-        QVERIFY(find<QLabel>(*tester, "hostText")->isVisible() && !find<QToolButton>(*tester, "ping")->isVisible());
-        picture(*tester, "device-host");
+        auto *hostVm = find<QComboBox>(*tester, "hostVm");
+        auto *hostCreate = find<QPushButton>(*tester, "hostCreate");
+        auto *hostStart = find<QToolButton>(*tester, "host-start");
+        auto *hostSettings = find<QToolButton>(*tester, "host-settings");
+        auto *hostState = find<QLabel>(*tester, "hostState");
+        auto pick = [](QComboBox *b, const QString &text) {
+            for (int i = 0; i < b->count(); i++)
+                if (b->itemText(i).startsWith(text)) {
+                    b->setCurrentIndex(i);
+                    emit b->activated(i);
+                    return;
+                }
+            qFatal("%s is not offered", qPrintable(text));
+        };
+        QVERIFY(hostCreate->isVisible() && !hostStart->isVisible() && !find<QToolButton>(*tester, "ping")->isVisible());
+        QCOMPARE(hostVm->currentText(), "(none)");
+        picture(*tester, "host-empty");
+        auto fillForm = [this](const char *name, bool cancel) {
+            QTimer::singleShot(300, [this, name, cancel] {
+                auto *d = qobject_cast<NewVmDialog *>(QApplication::activeModalWidget());
+                if (!d)
+                    qFatal("the form did not open");
+                if (!find<QComboBox>(*d, "network")->currentText().contains("three-routers, as Host 1"))
+                    qFatal("the form is not for this host");
+                find<QLineEdit>(*d, "name")->setText(name);
+                d->setInstaller(iso);
+                find<QCheckBox>(*d, "start")->setChecked(false);
+                if (cancel)
+                    d->reject();
+                else
+                    QTest::mouseClick(find<QPushButton>(*d, "create"), Qt::LeftButton);
+            });
+        };
+        fillForm("inhost", false);
+        QTest::mouseClick(hostCreate, Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(netOf("inhost"), "three-routers/host1.int1", 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(hostStart->isVisible() && hostStart->isEnabled(), 5000);
+        QVERIFY(!hostCreate->isVisible() && hostSettings->isEnabled() && !find<QToolButton>(*tester, "host-shutdown")->isEnabled());
+        QCOMPARE(hostVm->currentText(), "inhost");
+        QCOMPARE(hostState->text(), "inhost: Off");
+        QVERIFY(find<QLabel>(*tester, "hostCable")->text().contains("Not connected"));
+        QCOMPARE(find<QAction>(w, "stopNet")->isEnabled(), true); /* the network stayed on */
+        picture(*tester, "host-off");
+        /* Its settings, and the installer. */
+        QTimer::singleShot(300, [] {
+            auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!d || !d->windowTitle().contains("inhost"))
+                qFatal("the settings did not open");
+            d->findChild<QDoubleSpinBox *>()->setValue(1);
+            d->accept();
+        });
+        QTest::mouseClick(hostSettings, Qt::LeftButton);
+        QTRY_VERIFY(find<QLabel>(*tester, "hostCable")->text().startsWith("1 GB of memory"));
+        QTRY_VERIFY(find<QPushButton>(*tester, "hostInstalled")->isVisible());
+        QTest::mouseClick(find<QPushButton>(*tester, "hostInstalled"), Qt::LeftButton);
+        QTRY_VERIFY(!find<QPushButton>(*tester, "hostInstalled")->isVisible() && hostStart->isEnabled());
+        if (qEnvironmentVariableIsSet("MCF_TEST_START")) { /* opens a window of QEMU, so only when asked */
+            QTest::mouseClick(hostStart, Qt::LeftButton);
+            QTRY_COMPARE_WITH_TIMEOUT(hostState->text(), "inhost: Running", 20000);
+            QVERIFY(!hostStart->isEnabled() && !hostSettings->isEnabled() && !hostVm->isEnabled());
+            QTRY_VERIFY(find<QLabel>(*tester, "hostCable")->text().contains("Connected"));
+            picture(*tester, "host-on");
+            answer(QMessageBox::Yes, &said);
+            QTest::mouseClick(find<QToolButton>(*tester, "host-poweroff"), Qt::LeftButton);
+            QTRY_VERIFY_WITH_TIMEOUT(hostStart->isEnabled(), 20000);
+        }
+        /* Another one instead, from the window or from the table; or a new one instead. */
+        pick(hostVm, "web1");
+        QTRY_COMPARE(netOf("web1"), "three-routers/host1.int1");
+        QCOMPARE(netOf("inhost"), "nat");
+        QTRY_VERIFY(hostVm->currentText() == "web1" && hostVm->isEnabled());
+        fillForm("cancelled", true);
+        pick(hostVm, "Create a virtual machine");
+        QTRY_VERIFY(!QApplication::activeModalWidget() && hostVm->currentText() == "web1");
+        QTest::qWait(400);
+        QCOMPARE(netOf("web1"), "three-routers/host1.int1");
+        QTRY_VERIFY(box("host1.int1")->isEnabled());
+        fillForm("second", false);
+        pick(box("host1.int1"), "Create a virtual machine");
+        QTRY_COMPARE_WITH_TIMEOUT(netOf("second"), "three-routers/host1.int1", 10000);
+        QCOMPARE(netOf("web1"), "nat");
+        QTRY_VERIFY(hostState->text() == "second: Off" && hostStart->isEnabled());
+        QMenu *hostMenu = menuAt("host1");
+        QVERIFY(hostMenu && hostMenu->actions()[0]->text() == "Open Host 1..." && hostMenu->actions()[2]->text() == "Start second");
+        QVERIFY(hostMenu->actions()[2]->isEnabled() && !hostMenu->actions()[3]->isEnabled());
+        hostMenu->close();
+        for (const char *name : {"second", "inhost"}) {
+            pick(hostVm, name);
+            QTRY_VERIFY(hostState->text().startsWith(name) && hostStart->isEnabled());
+            answer(QMessageBox::Yes, &said);
+            for (QAction *a : find<QToolButton>(*tester, "host-more")->menu()->actions())
+                if (a->text().contains("Delete"))
+                    a->trigger();
+            QTRY_COMPARE_WITH_TIMEOUT(netOf(name), "?", 5000);
+            QTRY_VERIFY(hostCreate->isVisible() && hostVm->isEnabled());
+        }
         click("r1");
         QVERIFY(find<QToolButton>(*tester, "ping")->isVisible());
         /* The right button has a menu, also at a switch. */
@@ -1035,6 +1131,20 @@ private slots:
         QVERIFY(menu && menu->actions()[0]->text() == "MAC address table..." && menu->actions()[1]->isSeparator());
         menu->close();
         /* While the network is off, one click only explains, and two turn it on. */
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "startNet")->isEnabled(), 15000);
+        /* The window stays open, and says so. A host's virtual machine needs no network to be chosen. */
+        auto *turnOn = find<QPushButton>(*tester, "turnOn");
+        QTRY_VERIFY(turnOn->isVisible() && turnOn->isEnabled());
+        tester->close();
+        QTRY_VERIFY(!w.findChild<DeviceDialog *>());
+        click("host1");
+        tester = w.findChild<DeviceDialog *>();
+        QVERIFY(tester && find<QPushButton>(*tester, "hostCreate")->isVisible());
+        QVERIFY(find<QAction>(w, "startNet")->isEnabled());
+        QTest::mouseClick(find<QPushButton>(*tester, "turnOn"), Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "stopNet")->isEnabled(), 15000);
+        QVERIFY(w.findChild<DeviceDialog *>() == tester && !find<QPushButton>(*tester, "turnOn")->isVisible());
         find<QAction>(w, "stopNet")->trigger();
         QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "startNet")->isEnabled(), 15000);
         tester->close();

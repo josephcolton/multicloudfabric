@@ -94,11 +94,6 @@ public:
     }
 };
 
-static QString gigabytes(unsigned megabytes)
-{
-    return QObject::tr("%1 GB").arg(megabytes / 1024.0, 0, 'g', 3);
-}
-
 MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *parent) : QMainWindow(parent), manager(m)
 {
     setWindowTitle(tr("MCFabric"));
@@ -157,7 +152,7 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     advice->setWordWrap(true);
     installed = new QPushButton(tr("The installation is finished"));
     installed->setObjectName("installed");
-    connect(installed, &QPushButton::clicked, this, &MainWindow::ejectInstaller);
+    connect(installed, &QPushButton::clicked, ejectAction, &QAction::trigger);
     details->addWidget(title);
     details->addWidget(facts);
     details->addWidget(advice);
@@ -195,6 +190,7 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     connect(networkPage, &NetworkPage::newWanted, newNetAction, &QAction::trigger);
     connect(networkPage, &NetworkPage::selectionChanged, this, &MainWindow::updateActions);
     connect(networkPage, &NetworkPage::vmChosen, this, &MainWindow::plugIn);
+    connect(networkPage, &NetworkPage::vmWanted, this, [this](const QString &id, const QString &iface) { newVm(id + "/" + iface); });
     tabs = new QTabWidget;
     tabs->setObjectName("tabs");
     tabs->setDocumentMode(true);
@@ -235,24 +231,23 @@ void MainWindow::makeActions()
     };
     newAction = add(tr("&New..."), "new", tr("Create a virtual machine"), [this] { newVm(); });
     newAction->setShortcut(QKeySequence::New);
-    startAction = add(tr("&Start"), "start", tr("Turn it on"), [this] {
-        if (const VmInfo *vm = selected(); vm && startAction->isEnabled())
-            startVm(vm->name);
-    });
-    shutDownAction = add(tr("S&hut down"), "shutDown", tr("Ask it to shut down normally"), [this] { shutDown(); });
-    powerOffAction = add(tr("&Power off"), "powerOff",
-                         tr("Cut its power, for when it does not respond"), [this] { powerOff(); });
-    settingsAction = add(tr("S&ettings..."), "settings", tr("Change its memory and processors"),
-                         [this] { editSettings(); });
-    ejectAction = add(tr("&Remove the installer"), "eject", tr("Take out the ISO file it was installed from"),
-                      [this] { ejectInstaller(); });
-    imageAction = add(tr("Save as an &image..."), "image",
-                      tr("Make an image, from which new virtual machines can be made quickly"),
-                      [this] { saveImage(); });
-    resetAction = add(tr("Go &back to the image..."), "reset", tr("Undo everything done in it"),
-                      [this] { resetVm(); });
-    deleteAction = add(tr("&Delete..."), "delete", tr("Delete it and its disk"), [this] { deleteVm(); });
-
+    auto addVm = [this, add](const QString &text, const char *id, const QString &tip, VmAction action) {
+        return add(text, id, tip, [this, action] {
+            if (const VmInfo *vm = selected())
+                doVm(action, vm->name);
+        });
+    };
+    startAction = addVm(tr("&Start"), "start", tr("Turn it on"), VmAction::Start);
+    shutDownAction = addVm(tr("S&hut down"), "shutDown", tr("Ask it to shut down normally"), VmAction::ShutDown);
+    powerOffAction = addVm(tr("&Power off"), "powerOff", tr("Cut its power, for when it does not respond"),
+                           VmAction::PowerOff);
+    settingsAction = addVm(tr("S&ettings..."), "settings", tr("Change its memory and processors"), VmAction::Settings);
+    ejectAction = addVm(tr("&Remove the installer"), "eject", tr("Take out the ISO file it was installed from"),
+                        VmAction::Eject);
+    imageAction = addVm(tr("Save as an &image..."), "image",
+                        tr("Make an image, from which new virtual machines can be made quickly"), VmAction::Image);
+    resetAction = addVm(tr("Go &back to the image..."), "reset", tr("Undo everything done in it"), VmAction::Reset);
+    deleteAction = addVm(tr("&Delete..."), "delete", tr("Delete it and its disk"), VmAction::Delete);
     newNetAction = add(tr("New net&work..."), "newNet", tr("Create a network"), [this] { newNetwork(); });
     openAction = add(tr("&Open topology..."), "open", tr("Add a network described by a topology file"),
                      [this] { chooseTopology(); });
@@ -381,8 +376,6 @@ QString MainWindow::stateText(const VmInfo &vm) const
 
 void MainWindow::display(const QList<VmInfo> &now)
 {
-    static const QIcon on = light(QColor("#2e9e4f"), true), off = light(QColor("#8a8a8a"), false),
-                       odd = light(QColor("#d98b00"), true);
     const VmInfo *was = selected();
     QString chosen = was ? was->name : QString();
     vms = now;
@@ -406,9 +399,7 @@ void MainWindow::display(const QList<VmInfo> &now)
                 if (table->item(i, c)->text() != cells[c])
                     table->item(i, c)->setText(cells[c]);
             }
-            table->item(i, StateColumn)->setIcon(
-                !vm.error.isEmpty() || busy.contains(vm.name) || shuttingDown.contains(vm.name) ? odd :
-                vm.state == MCF_VM_STOPPED ? off : vm.state == MCF_VM_RUNNING ? on : odd);
+            table->item(i, StateColumn)->setIcon(describe(vm).lamp);
             if (vm.name == chosen && table->currentRow() != i)
                 table->selectRow(i);
         }
@@ -417,6 +408,7 @@ void MainWindow::display(const QList<VmInfo> &now)
     }
     pages->setCurrentIndex(vms.isEmpty() ? 1 : 2);
     networkPage->display(networks, vms, busy);
+    showInTester();
     if (!chooseNext.isEmpty()) {
         networkPage->select(chooseNext);
         if (networkPage->selected() && networkPage->selected()->id == chooseNext) {
@@ -433,6 +425,19 @@ void MainWindow::display(const QList<VmInfo> &now)
     updateActions();
 }
 
+/* Brings the window of a device up to date, or closes it if its network was changed or removed. */
+void MainWindow::showInTester()
+{
+    if (!tester)
+        return;
+    for (const NetInfo &net : std::as_const(networks))
+        if (net.id == tester->networkId() &&
+            tester->display(net, vms, busy, [this](const VmInfo &vm) { return describe(vm); }))
+            return;
+    tester->close(); /* which deletes it a little later, since one of its buttons may have led here */
+    tester = nullptr;
+}
+
 /* Where a VM's network cable goes, such as "Server Machine in small-lan". */
 QString MainWindow::placeText(const mcf_vm &vm) const
 {
@@ -447,6 +452,14 @@ QString MainWindow::placeText(const mcf_vm &vm) const
                 if (ifaceName(*net.topology, i) == iface)
                     return tr("%1 in %2").arg(hostTitle(*net.topology, i), id);
     return tr("%1 (missing)").arg(place);
+}
+
+const VmInfo *MainWindow::findVm(const QString &name) const
+{
+    for (const VmInfo &vm : vms)
+        if (vm.name == name)
+            return &vm;
+    return nullptr;
 }
 
 const VmInfo *MainWindow::selected() const
@@ -473,61 +486,67 @@ void MainWindow::updateActions()
     copyNetAction->setEnabled(netIdle && net->topology && !net->topology->metrics_count);
     deleteNetAction->setEnabled(netIdle && !net->running);
     const VmInfo *vm = tabs->currentIndex() == 0 ? selected() : nullptr;
-    bool idle = vm && !busy.contains(vm->name), good = idle && vm->error.isEmpty();
-    bool off = good && vm->state == MCF_VM_STOPPED, on = good && vm->state != MCF_VM_STOPPED;
-    startAction->setEnabled(off);
-    shutDownAction->setEnabled(on && vm->state == MCF_VM_RUNNING);
-    powerOffAction->setEnabled(on);
-    settingsAction->setEnabled(off);
-    ejectAction->setEnabled(off && vm->settings.iso[0]);
-    imageAction->setEnabled(off);
-    resetAction->setEnabled(off && vm->settings.base[0]);
-    deleteAction->setEnabled(idle && vm->state == MCF_VM_STOPPED);
+    const QPair<QAction *, VmAction> actions[] = {
+        {startAction, VmAction::Start}, {shutDownAction, VmAction::ShutDown}, {powerOffAction, VmAction::PowerOff},
+        {settingsAction, VmAction::Settings}, {ejectAction, VmAction::Eject}, {imageAction, VmAction::Image},
+        {resetAction, VmAction::Reset}, {deleteAction, VmAction::Delete}};
+    for (const auto &[action, what] : actions)
+        action->setEnabled(vm && vmAllows(*vm, busy.contains(vm->name), what));
     updateAdvice(selected());
 }
 
 /* Tells the user what this VM is and what to do next. */
 void MainWindow::updateAdvice(const VmInfo *vm)
 {
+    VmView view = vm ? describe(*vm) : VmView();
     title->setText(vm ? vm->name : QString());
-    facts->clear();
-    advice->clear();
-    installed->hide();
-    if (!vm)
-        return;
-    if (!vm->error.isEmpty()) {
-        advice->setText(vm->error);
-        return;
+    facts->setText(view.facts);
+    advice->setText(view.advice);
+    installed->setVisible(view.installing);
+}
+
+VmView MainWindow::describe(const VmInfo &vm) const
+{
+    static const QIcon on = light(QColor("#2e9e4f"), true), off = light(QColor("#8a8a8a"), false),
+                       odd = light(QColor("#d98b00"), true);
+    VmView v;
+    v.state = stateText(vm);
+    v.lamp = !vm.error.isEmpty() || busy.contains(vm.name) || shuttingDown.contains(vm.name) ? odd :
+             vm.state == MCF_VM_STOPPED ? off : vm.state == MCF_VM_RUNNING ? on : odd;
+    if (!vm.error.isEmpty()) {
+        v.advice = vm.error;
+        return v;
     }
-    const mcf_vm &s = vm->settings;
+    const mcf_vm &s = vm.settings;
     QString iso = QFileInfo(QString::fromUtf8(s.iso)).fileName();
-    facts->setText(!iso.isEmpty() ? tr("Installer: %1").arg(iso) :
-                   s.base[0] ? tr("Made from the image %1").arg(QString::fromUtf8(s.base)) : QString());
-    if (busy.contains(vm->name))
-        return;
-    if (shuttingDown.contains(vm->name)) {
-        bool slow = QDateTime::currentMSecsSinceEpoch() - shuttingDown[vm->name] > SLOW_SHUTDOWN_MS;
-        advice->setText(slow ? tr("It is taking a long time to shut down. It may be waiting for an answer "
-                                  "in its window. If it is stuck, use Power off.")
-                             : tr("It was asked to shut down."));
-    } else if (vm->state == MCF_VM_STOPPED && s.iso[0]) {
-        advice->setText(tr("If you have not installed it yet, press Start and follow the installer in "
-                           "the window that opens.\n\nOnce you have installed it, press the button "
-                           "below. It then no longer needs the ISO file."));
-        installed->show();
-    } else if (vm->state == MCF_VM_STOPPED) {
-        advice->setText(tr("Press Start to turn it on."));
-    } else if (vm->state == MCF_VM_RUNNING && s.iso[0]) {
-        advice->setText(tr("Follow the installer in the virtual machine's own window. You choose its host "
-                           "name, user name and password there.\n\nAt the end, let it restart. If it asks "
-                           "you to remove the installation medium, just press Enter.\n\nPress Ctrl+Alt+G to "
-                           "free your mouse and keyboard if they are caught in that window."));
-    } else if (vm->state == MCF_VM_RUNNING) {
-        advice->setText(tr("It is running in its own window. To turn it off, shut it down from inside, or "
-                           "press Shut down here."));
-    } else if (vm->state == MCF_VM_NOT_RESPONDING) {
-        advice->setText(tr("It does not answer. If this does not change in a minute, use Power off."));
+    v.facts = !iso.isEmpty() ? tr("Installer: %1").arg(iso) :
+              s.base[0] ? tr("Made from the image %1").arg(QString::fromUtf8(s.base)) : QString();
+    if (busy.contains(vm.name))
+        return v;
+    if (shuttingDown.contains(vm.name)) {
+        bool slow = QDateTime::currentMSecsSinceEpoch() - shuttingDown[vm.name] > SLOW_SHUTDOWN_MS;
+        v.advice = slow ? tr("It is taking a long time to shut down. It may be waiting for an answer "
+                             "in its window. If it is stuck, use Power off.")
+                        : tr("It was asked to shut down.");
+    } else if (vm.state == MCF_VM_STOPPED && s.iso[0]) {
+        v.advice = tr("If you have not installed it yet, press Start and follow the installer in "
+                      "the window that opens.\n\nOnce you have installed it, press the button "
+                      "below. It then no longer needs the ISO file.");
+        v.installing = true;
+    } else if (vm.state == MCF_VM_STOPPED) {
+        v.advice = tr("Press Start to turn it on.");
+    } else if (vm.state == MCF_VM_RUNNING && s.iso[0]) {
+        v.advice = tr("Follow the installer in the virtual machine's own window. You choose its host "
+                      "name, user name and password there.\n\nAt the end, let it restart. If it asks "
+                      "you to remove the installation medium, just press Enter.\n\nPress Ctrl+Alt+G to "
+                      "free your mouse and keyboard if they are caught in that window.");
+    } else if (vm.state == MCF_VM_RUNNING) {
+        v.advice = tr("It is running in its own window. To turn it off, shut it down from inside, or "
+                      "press Shut down here.");
+    } else if (vm.state == MCF_VM_NOT_RESPONDING) {
+        v.advice = tr("It does not answer. If this does not change in a minute, use Power off.");
     }
+    return v;
 }
 
 /* --- Doing things ---------------------------------------------------------- */
@@ -562,7 +581,7 @@ void MainWindow::run(QString name, const QString &doing, Work work, std::functio
     }));
 }
 
-void MainWindow::newVm()
+void MainWindow::newVm(const QString &wanted)
 {
     QStringList names = busy.keys();
     for (const VmInfo &vm : std::as_const(vms))
@@ -575,12 +594,13 @@ void MainWindow::newVm()
         bool internet = std::any_of(t.ifaces, t.ifaces + t.iface_count, [](const mcf_iface &x) { return x.nat; });
         for (int iface : hostIfaces(t)) {
             QString place = net.id + "/" + ifaceName(t, iface);
-            if (std::none_of(vms.cbegin(), vms.cend(), [&](const VmInfo &vm) {
+            if (place == wanted || std::none_of(vms.cbegin(), vms.cend(), [&](const VmInfo &vm) {
                     return vm.error.isEmpty() && place == QString::fromUtf8(vm.settings.net); }))
                 places.append({tr("%1, as %2").arg(net.id, hostTitle(t, iface)), place, internet});
         }
     }
     NewVmDialog dialog(manager, names, places, this);
+    dialog.setNetwork(wanted);
     if (dialog.exec() == QDialog::Accepted)
         createVm(dialog.settings(), dialog.diskGb(), dialog.password(), dialog.startNow());
 }
@@ -595,12 +615,25 @@ void MainWindow::createVm(const mcf_vm &settings, unsigned diskGb, const QByteAr
     if (!vm.settings.net[0])
         qstrncpy(vm.settings.net, "nat", sizeof vm.settings.net);
     QList<VmInfo> more = vms;
+    QString place = QString::fromUtf8(settings.net), old; /* the one whose host it takes */
+    for (VmInfo &other : more)
+        if (other.error.isEmpty() && place.contains('/') && place == QString::fromUtf8(other.settings.net)) {
+            old = other.name;
+            qstrncpy(other.settings.net, "nat", sizeof other.settings.net);
+        }
     more.append(vm);
     display(more);
     selectVm(name);
-    run(name, tr("Creating..."), [settings, diskGb, password](mcf_vm_manager &m) {
+    run(name, tr("Creating..."), [settings, diskGb, password, was = old.toUtf8()](mcf_vm_manager &m) {
         mcf_vm copy = settings;
-        return mcf_vm_create(&m, &copy, diskGb, password.isEmpty() ? nullptr : password.constData()) != 0;
+        if (!was.isEmpty() && !mcf_vm_set_net(&m, was.constData(), "nat"))
+            return false;
+        if (mcf_vm_create(&m, &copy, diskGb, password.isEmpty() ? nullptr : password.constData()))
+            return true;
+        mcf_vm_manager other = m; /* keeps the reason in m */
+        if (!was.isEmpty())
+            mcf_vm_set_net(&other, was.constData(), settings.net);
+        return false;
     }, [this, name, start] {
         if (start)
             startVm(name);
@@ -643,12 +676,25 @@ void MainWindow::startVm(QString name)
     });
 }
 
-void MainWindow::shutDown()
+void MainWindow::doVm(VmAction action, const QString &name)
 {
-    const VmInfo *vm = selected();
-    if (!vm)
+    const VmInfo *vm = findVm(name);
+    if (!vm || !vmAllows(*vm, busy.contains(name), action))
         return;
-    QString name = vm->name;
+    switch (action) {
+    case VmAction::Start: startVm(name); break;
+    case VmAction::ShutDown: shutDown(name); break;
+    case VmAction::PowerOff: powerOff(name); break;
+    case VmAction::Settings: editSettings(name); break;
+    case VmAction::Eject: ejectInstaller(name); break;
+    case VmAction::Image: saveImage(name); break;
+    case VmAction::Reset: resetVm(name); break;
+    case VmAction::Delete: deleteVm(name); break;
+    }
+}
+
+void MainWindow::shutDown(QString name)
+{
     shuttingDown[name] = QDateTime::currentMSecsSinceEpoch();
     run(name, tr("Shutting down..."), [name](mcf_vm_manager &m) {
         return mcf_vm_shutdown(&m, name.toUtf8().constData(), 0) != 0;
@@ -669,12 +715,8 @@ void MainWindow::askAgain()
     }
 }
 
-void MainWindow::powerOff()
+void MainWindow::powerOff(QString name)
 {
-    const VmInfo *vm = selected();
-    if (!vm)
-        return;
-    QString name = vm->name;
     if (QMessageBox::warning(this, tr("Power off %1?").arg(name),
             tr("This is like pulling the plug: anything not saved in %1 is lost, and its disk could be "
                "damaged. Use Shut down instead if it still responds.").arg(name),
@@ -685,12 +727,11 @@ void MainWindow::powerOff()
     });
 }
 
-void MainWindow::editSettings()
+void MainWindow::editSettings(QString name)
 {
-    const VmInfo *vm = selected();
+    const VmInfo *vm = findVm(name);
     if (!vm)
         return;
-    QString name = vm->name;
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Settings of %1").arg(name));
     auto *form = new QFormLayout(&dialog);
@@ -717,23 +758,15 @@ void MainWindow::editSettings()
     });
 }
 
-void MainWindow::ejectInstaller()
+void MainWindow::ejectInstaller(QString name)
 {
-    const VmInfo *vm = selected();
-    if (!vm || !ejectAction->isEnabled())
-        return;
-    QString name = vm->name;
     run(name, tr("Changing..."), [name](mcf_vm_manager &m) {
         return mcf_vm_eject(&m, name.toUtf8().constData()) != 0;
     });
 }
 
-void MainWindow::saveImage()
+void MainWindow::saveImage(QString name)
 {
-    const VmInfo *vm = selected();
-    if (!vm)
-        return;
-    QString name = vm->name;
     bool ok = false;
     QString image = QInputDialog::getText(this, tr("Save %1 as an image").arg(name),
         tr("New virtual machines can be made from the image, with everything now in %1,\n"
@@ -745,12 +778,8 @@ void MainWindow::saveImage()
         });
 }
 
-void MainWindow::resetVm()
+void MainWindow::resetVm(QString name)
 {
-    const VmInfo *vm = selected();
-    if (!vm)
-        return;
-    QString name = vm->name;
     if (QMessageBox::warning(this, tr("Go back to the image?"),
             tr("Everything done in %1 since it was created will be erased. This cannot be undone.").arg(name),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes)
@@ -759,12 +788,8 @@ void MainWindow::resetVm()
         });
 }
 
-void MainWindow::deleteVm()
+void MainWindow::deleteVm(QString name)
 {
-    const VmInfo *vm = selected();
-    if (!vm)
-        return;
-    QString name = vm->name;
     if (QMessageBox::warning(this, tr("Delete %1?").arg(name),
             tr("%1 and everything on its disk will be deleted. This cannot be undone.").arg(name),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes)
@@ -986,7 +1011,6 @@ void MainWindow::openNetwork(const QString &file)
 
 void MainWindow::startNetwork(QString id, bool test, const QString &device)
 {
-    delete tester; /* its devices may have changed */
     remember(recentNetworks, id);
     run(networkKey(id), tr("Starting..."), [id](mcf_vm_manager &m) {
         return mcf_lab_run(&m, id.toUtf8().constData()) != 0;
@@ -1011,14 +1035,26 @@ void MainWindow::stopNetwork()
 
 void MainWindow::testNetwork(const QString &device, std::optional<Tool> tool)
 {
-    if (const NetInfo *net = networkPage->selected(); net && !net->running) {
+    const NetInfo *net = networkPage->selected();
+    if (!net || !net->topology)
+        return;
+    const mcf_topology &t = *net->topology;
+    bool host = std::any_of(t.devices, t.devices + t.device_count, [&device](const mcf_device &d) {
+        return d.type == MCF_HOST && device == QString::fromUtf8(d.name); });
+    if (!net->running && !host) { /* a host's VM can be chosen without the network */
         startNetwork(net->id, true, device);
-    } else if (net) {
+    } else {
         if (tester && tester->networkId() != net->id)
             delete tester;
         if (!tester) {
             tester = new DeviceDialog(manager, *net, this);
             tester->setAttribute(Qt::WA_DeleteOnClose);
+            const QString id = net->id;
+            connect(tester, &DeviceDialog::startWanted, this, [this, id] { startNetwork(id); });
+            connect(tester, &DeviceDialog::vmChosen, this, [this, id](const QString &iface, const QString &vm) { plugIn(id, iface, vm); });
+            connect(tester, &DeviceDialog::vmWanted, this, [this, id](const QString &iface) { newVm(id + "/" + iface); });
+            connect(tester, &DeviceDialog::vmActionWanted, this, &MainWindow::doVm);
+            showInTester();
         }
         if (!device.isEmpty())
             tester->choose(device);
@@ -1047,10 +1083,24 @@ void MainWindow::showMapMenu(const QString &device, const QPoint &at)
         for (Tool tool : tools)
             menu->addAction(toolIcon(tool), toolText(tool) + "...", this, [this, device, tool] { testNetwork(device, tool); });
         if (tools.isEmpty())
-            menu->addAction(deviceIcon(x.type), (net->running ? tr("Open %1...") : tr("Turn on and open %1...")).arg(label).replace('&', "&&"),
+            menu->addAction(deviceIcon(x.type), (net->running || x.type == MCF_HOST ? tr("Open %1...") : tr("Turn on and open %1...")).arg(label).replace('&', "&&"),
                             this, [this, device] { testNetwork(device); });
         for (QAction *action : menu->actions())
             action->setEnabled(testNetAction->isEnabled());
+        for (int i : hostIfaces(*net->topology))
+            for (const VmInfo &vm : std::as_const(vms)) {
+                if (net->topology->ifaces[i].device != d || !vm.error.isEmpty() ||
+                    net->id + "/" + ifaceName(*net->topology, i) != QString::fromUtf8(vm.settings.net))
+                    continue;
+                const std::tuple<const char *, QString, VmAction> choices[] = {
+                    {"start", tr("Start %1"), VmAction::Start}, {"shutdown", tr("Shut down %1"), VmAction::ShutDown},
+                    {"poweroff", tr("Power off %1..."), VmAction::PowerOff}, {"settings", tr("Settings of %1..."), VmAction::Settings}};
+                menu->addSeparator();
+                for (const auto &[icon, text, what] : choices)
+                    menu->addAction(QIcon(QString(":/icons/%1.png").arg(icon)), text.arg(vm.name), this,
+                                    [this, action = what, name = vm.name] { doVm(action, name); })
+                        ->setEnabled(vmAllows(vm, busy.contains(vm.name), what));
+            }
         menu->addSeparator();
     }
     menu->addActions({startNetAction, stopNetAction, editNetAction});

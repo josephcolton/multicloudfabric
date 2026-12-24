@@ -54,6 +54,7 @@ private:
     void fillToolbar();
     void refresh();
     void display(const QList<VmInfo> &now);
+    void showInTester();
     void updateActions();
     void updateAdvice(const VmInfo *vm);
     /* Runs work on a VM or network in the background, with a note of what it is doing. The
@@ -62,16 +63,19 @@ private:
     const VmInfo *selected() const;
     QString stateText(const VmInfo &vm) const;
 
-    void newVm();
+    void newVm(const QString &place = QString()); /* and which host it is for */
     void startVm(QString name);
-    void shutDown();
+    void shutDown(QString name);
     void askAgain();
-    void powerOff();
-    void editSettings();
-    void ejectInstaller();
-    void saveImage();
-    void resetVm();
-    void deleteVm();
+    void powerOff(QString name);
+    void editSettings(QString name);
+    void ejectInstaller(QString name);
+    void saveImage(QString name);
+    void resetVm(QString name);
+    void deleteVm(QString name);
+    void doVm(VmAction action, const QString &name); /* one of these, if it is possible now */
+    const VmInfo *findVm(const QString &name) const;
+    VmView describe(const VmInfo &vm) const;
     void newNetwork();
     void chooseTopology();
     QString topologyFolder() const; /* where the file windows start */

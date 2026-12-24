@@ -30,8 +30,10 @@ Example networks are put in the `MCFabric` folder in your documents. Installing 
 ## Connect virtual machines to a network
 
 1. In `mcfabric`, choose the **Networks** tab. Press **New network** to make a small network or to [draw one](#draw-a-network), or **Open topology** to use a topology file, such as [small-lan.topology](docs/examples/small-lan.topology).
-2. In the table, choose a virtual machine for each host. It must be off while you do.
-3. Press **Start**, then start the virtual machines on the other tab. The map shows each one's address once it has been seen on the network.
+2. Click a host on the map. In its window, choose a virtual machine for it, or press **Create a virtual machine**. The network can be on or off.
+3. Press **Start** to turn the network on, then **Start** in the host's window to turn on its virtual machine. The map shows its address once it has been seen on the network.
+
+The window of a host does all that the **Virtual machines** tab does: start, shut down, power off and settings, and under **More** the installer, images and deleting. A virtual machine must be off to change its settings or to put another one at its host.
 
 Every network you make or open stays on the **Networks** tab, also after closing MCFabric, so there is no need to open it again. **Open recent**, in the **File** menu, brings back one you used lately. The networks are kept in `%LOCALAPPDATA%\MCFabric\networks` on Windows and `~/.local/share/mcfabric/networks` on Linux, or in the folder chosen above. Topology files are first looked for and saved in `MCFabric` in your documents folder, and after that in the folder you used last.
 
