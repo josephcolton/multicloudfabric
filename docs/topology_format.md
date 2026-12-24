@@ -1,6 +1,6 @@
 # Topology file format
 
-**Status:** draft, version 1. Examples: [`small-lan.topology`](examples/small-lan.topology), [`small-network.topology`](examples/small-network.topology), [`multi-cloud-relay.topology`](examples/multi-cloud-relay.topology)
+**Status:** draft, version 1. Examples: [`small-lan.topology`](examples/small-lan.topology), [`small-network.topology`](examples/small-network.topology), [`three-routers.topology`](examples/three-routers.topology), [`multi-cloud-relay.topology`](examples/multi-cloud-relay.topology)
 
 A topology file describes devices and how they are connected. It is plain text, meant to be read and edited by hand. It does not say which VM is attached to which host, so one topology can be reused with different VMs.
 
@@ -23,6 +23,7 @@ A topology file describes devices and how they are connected. It is plain text, 
 |---|---|
 | `version=1` | Format version. Required. |
 | `name=` | Display name. |
+| `routing=hops` or `routing=latency` | How connected routers choose the way, for the whole network. Default: `hops`. See [Routing](#routing). |
 
 ### `[routers]`, `[switches]`, `[hosts]`
 
@@ -45,6 +46,19 @@ A router running DHCP gives out its own address as the gateway. If it also has a
 On a switch, `intX` means "as many ports as needed". Each use in `[links]` creates the next unused number, in file order. In `small-lan.topology`, `client`, `server` and `other` get `s1.int2`, `s1.int3` and `s1.int4`. These names appear in captures and statistics.
 
 Hosts have no address settings, because addressing is configured inside the VM's operating system.
+
+### `[echo-hosts]`
+
+An echo host is a simulated machine for testing the network, which needs no virtual machine. It answers ping and traceroute, and can send them with `mcfabric-cli net ping` and `net trace`, or **Test** in the graphical program. It does nothing else.
+
+An echo host is written like a host, with one interface that has its address: `-iface|int1|address=10.0.1.10/24`
+
+| Setting | Meaning |
+|---|---|
+| `address=10.0.1.10/24` | Its address. Required. It must be in the subnet of the router on its network, and outside any DHCP range. |
+| `gateway=10.0.1.1` | Where it sends packets for other networks. Default: the router on its network. |
+
+It answers traceroute in its ICMP, UDP and TCP modes. To UDP and TCP it answers "port unreachable", as a computer does when nothing is listening.
 
 ### `[backbones]`
 
@@ -112,11 +126,23 @@ Routers and region gateways appear in `traceroute`, in its UDP, ICMP and TCP mod
 
 A running network can be changed with `mcfabric-cli link set` and `path set`, using the same settings. That does not change the file.
 
+### Routing
+
+Routers can be linked to each other, directly or through a switch. Each end needs an address in the same subnet, usually a small one such as `10.0.12.1/30` and `10.0.12.2/30`. Every router then knows the way to every network, without any configuration.
+
+- With `routing=hops`, packets take the way with the fewest routers.
+- With `routing=latency`, they take the way with the least total `delay`. Jitter, bandwidth and loss do not count. Between ways with equal delay, the one with the fewest routers is used.
+- If ways are equal in every respect, one is chosen, and always the same one.
+- The routes are worked out when the network starts. Changing a link's delay while it runs, or taking the link down, does not change them. To try a network without a link, stop it, remove the link from the file, and start it again.
+- If several routers have `nat`, each uses its own, and other routers use the nearest one, by the same rule.
+- A router that can reach the internet through another one also gives out its own address as the DNS server. The queries it forwards do not cross the lab's links, so their delays do not apply to DNS.
+
 Version 1 has these limits, and reports an error when a file breaks one:
 
-- A LAN has at most one router, so routers cannot be connected to each other.
+- A backbone cannot be connected to a router.
+- A LAN has at most one DHCP server among its routers.
 - Links must not form a loop.
-- Subnets must not overlap.
+- Subnets of different networks must not overlap.
 - A router has at most one `nat` interface.
 
 ## MAC addresses
@@ -125,7 +151,7 @@ MCFabric uses *locally administered* unicast addresses, which are set aside for 
 
 | Used by | Address | How it is chosen |
 |---|---|---|
-| Routers and region gateways | `02:4D:43:xx:xx:xx` | First three bytes of the SHA-256 hash of `device.interface`, e.g. `r1.int2`, or of the region name |
+| Routers, echo hosts and region gateways | `02:4D:43:xx:xx:xx` | First three bytes of the SHA-256 hash of `device.interface`, e.g. `r1.int2`, or of the region name |
 | VMs | `52:54:00:xx:xx:xx` (QEMU's usual prefix) | Random when the VM is created, then saved with the VM |
 
 - A router keeps the same MAC address on every run, on every computer, unless it is renamed. This keeps captures comparable.

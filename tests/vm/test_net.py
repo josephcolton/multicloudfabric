@@ -2,13 +2,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Connects real Ubuntu VMs to MCFabric networks and tests from inside them.
 
-    python tests/vm/test_net.py [routed | own-dhcp]
+    python tests/vm/test_net.py [routed | own-dhcp | routers]
 
 routed    docs/examples/small-network.topology: a server and another machine in
           a DMZ, a client on its own LAN, and one router between them
 own-dhcp  a LAN whose DHCP server is one of the VMs, as a student would set up
+routers   docs/examples/three-routers.topology, with a VM at Router 1 and the
+          internet at Router 3
 
-With no name, both run together, which needs about 5 GB of free memory. The
+With no name, all of them run, some together, which needs about 5 GB of free memory. The
 internet must be reachable.
 """
 import hashlib
@@ -101,6 +103,26 @@ STUDENT_CLIENT = PRELUDE + r"""
 retry bash -c "ip -4 -o addr show scope global | grep 10.9.0"
 check address address
 check ping bash -c 'ping -c3 10.9.0.1 | grep -o "3 received"'
+say END
+"""
+
+ROUTERS = PRELUDE + r"""
+# trace TARGET HOP... [-- OPTION...]: every hop must answer, in this order.
+trace() { local to=$1 want="" n=0; shift; while [ $# -gt 0 ] && [ "$1" != -- ]; do n=$((n+1)); want="$want$n $1 "; shift; done; shift; local out=$(traceroute -n "$@" $to | tail -n +2); echo "$out"; ! grep -q '[*!]' <<< "$out" && [ "$(awk '{printf "%s %s ", $1, $2}' <<< "$out")" = "$want" ]; }
+first() { traceroute -n -I -m 3 91.189.92.22 | tail -n +2 | tee /dev/stderr | awk '{print $2}' | head -2 | tr '\n' ' ' | grep -q "^10.0.1.1 10.0.13.2 "; }
+big() { ping -c2 -M do -s 1472 10.0.3.10 | grep -o "2 received"; }
+check address address
+check dns-server bash -c "resolvectl dns | grep -o 10.0.1.1"
+check echo-near bash -c 'ping -c3 10.0.1.10 | grep -o "3 received"'
+check echo-far bash -c 'ping -c3 10.0.2.10 | grep -E -o "ttl=62|3 received"'
+check big big
+check apt timeout 80 bash -c 'apt-get update 2>&1 | grep -E "^(Err|W:|E:)" && exit 1; exit 0'
+check install timeout 60 bash -c "apt-get install -qq -y traceroute >/dev/null 2>&1"
+check trace-near trace 10.0.1.10 10.0.1.10
+check trace-udp trace 10.0.2.10 10.0.1.1 10.0.12.2 10.0.2.10
+check trace-icmp trace 10.0.2.10 10.0.1.1 10.0.12.2 10.0.2.10 -- -I
+check trace-tcp trace 10.0.3.10 10.0.1.1 10.0.13.2 10.0.3.10 -- -T -p 81
+check trace-internet first
 say END
 """
 
@@ -259,22 +281,47 @@ client.int1|s1.intX
     step("the client got its address from the student's DHCP server")
 
 
-PARTS = {"routed": routed, "own-dhcp": own_dhcp}
+def routers():
+    global NET
+    NET = "routers"
+    text = (ROOT / "docs" / "examples" / "three-routers.topology").read_text()
+    for old, new in (("-iface|int3|address=10.0.23.2/30", "-iface|int3|address=10.0.23.2/30\n-iface|int4|nat"),
+                     ("[links]", "[hosts]\nclient|Client\n-iface|int1\n\n[links]\nclient.int1|s1.intX")):
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    file = HOME / "routers.topology"
+    file.write_text(text)
+    cli("net", "start", str(file))
+    make("walker", ROUTERS)
+    cli("net", "attach", NET, "client", "walker")
+    cli("net", "attach", NET, "echo1", "walker", ok=False, says="not a host")
+    cli("vm", "start", "walker", "--headless")
+    # A VM's own firewall allows ping, so echo hosts can test it too.
+    found = results("walker")
+    assert "10.0.1.128/24" in found["address"], found["address"]
+    assert "Reply from 10.0.1.128" in cli("net", "ping", NET, "echo2", "client")
+    assert re.search(r"3  10\.0\.1\.128", cli("net", "trace", NET, "echo3", "client"))
+    step("the VM and the echo hosts reached each other through the routers")
+
+
+PARTS = {"routed": routed, "own-dhcp": own_dhcp, "routers": routers}
 if len(sys.argv) == 1:
-    runs = [subprocess.Popen([sys.executable, __file__, part]) for part in PARTS]
+    runs = [subprocess.Popen([sys.executable, __file__, part]) for part in ("routed", "own-dhcp")]
+    runs[1].wait()  # makes room in memory for the next one
+    runs.append(subprocess.Popen([sys.executable, __file__, "routers"]))
     failed = [r.args[-1] for r in runs if r.wait() != 0]
     print("FAILED: " + ", ".join(failed) if failed else "PASSED")
     sys.exit(bool(failed))
 
 PART = sys.argv[1]
 HOME = BASE / "runs" / f"net-{PART}"
-VMS = ("ada", "web1", "bob", "dhcp-server", "dhcp-client")
+VMS = ("ada", "web1", "bob", "dhcp-server", "dhcp-client", "walker")
 
 
 def stop_all():
     for vm in VMS:
         subprocess.run([str(CLI), "--home", str(HOME), "vm", "stop", vm], capture_output=True)
-    for net in ("small-network", "own-dhcp"):
+    for net in ("small-network", "own-dhcp", "routers"):
         subprocess.run([str(CLI), "--home", str(HOME), "net", "stop", net], capture_output=True)
 
 

@@ -169,12 +169,15 @@ void NetworkPage::showSelected()
     title->setText(net->topology ? QString::fromUtf8(net->topology->name) : net->id);
     advice->setText(!net->error.isEmpty() ? net->error :
                     !net->answering ? tr("It does not answer. If this does not change, stop it and start it again.") :
+                    net->topology && hostIfaces(*net->topology).isEmpty() ?
+                        (net->running ? tr("The network is on. Press Test to ping from an echo host.") :
+                                        tr("Press Start to turn the network on.")) :
                     at.isEmpty() ? tr("Choose a virtual machine for each host below. It must be off while you do.") :
                     !net->running ? tr("Press Start to turn the network on.") :
                     off ? tr("The network is on. Start its virtual machines to connect them.") :
                           tr("The network is on."));
     map->setNetwork(*net, at);
-    table->setVisible(!net->topology.isNull());
+    table->setVisible(net->topology && !hostIfaces(*net->topology).isEmpty());
     if (net->topology)
         showHosts(*net, at);
 }

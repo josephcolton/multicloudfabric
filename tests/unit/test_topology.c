@@ -91,6 +91,38 @@ int main(int argc, char **argv)
     bad(B "-metrics|none.metrics|delay=ms|bandwidth=kbps\n", "write metrics like");
     bad(G "[backbones]\nc|C\n-region|a|dhcp=server\n", "needs 'address='");
 
+    /* Connected routers and echo hosts. */
+    snprintf(path, sizeof path, "%s/three-routers.topology", argv[1]);
+    CHECK(mcf_topology_load(t, path));
+    CHECK(!t->by_latency && t->device_count == 9);
+    int echo = mcf_topology_find(t, "echo2");
+    CHECK(echo >= 0 && t->devices[t->ifaces[echo].device].type == MCF_ECHO &&
+          t->ifaces[echo].address == 0x0A00020A && t->ifaces[echo].gateway == 0x0A000201);
+#define E(iface) R S "[echo-hosts]\ne|E\n-iface|int1" iface "\n[links]\nr1.int1|s1.intX\ne.int1|s1.intX\n"
+    CHECK(mcf_topology_parse(t, E("|address=10.0.0.9/24|gateway=10.0.0.8")) && t->ifaces[2].gateway == 0x0A000008);
+    CHECK(mcf_topology_parse(t, G "routing=latency\n") && t->by_latency);
+    CHECK(mcf_topology_parse(t, G "routing=hops\n") && !t->by_latency);
+    bad(G "routing=fast\n", "line 3: 'fast' is not a way");
+    bad(E(""), "needs an address");
+    bad(E("|dhcp=server"), "not a setting for an echo host");
+    bad(E("|address=10.0.0.9/24|gateway=10.0.1.1"), "gateway must be");
+    bad(E("|address=10.0.0.9/24|gateway=x"), "not a valid address");
+    bad(E("|address=10.0.0.9/24\n-iface|int2|address=10.0.0.8/24"), "only one interface");
+    bad(E("|address=10.0.1.9/24"), "must be in the same subnet");
+    bad(E("|address=10.0.0.9/25"), "must be in the same subnet");
+    bad(E("|address=10.0.0.1/24"), "the same address");
+    bad(E("|address=10.0.0.150/24"), "in the DHCP range");
+    bad(R "-reserve|a.int1|10.0.0.9\n" S H "[echo-hosts]\ne|E\n-iface|int1|address=10.0.0.9/24\n[links]\n"
+        "r1.int1|s1.intX\ne.int1|s1.intX\na.int1|s1.intX\n", "reserved for a host, but 'e'");
+#define TWO(a, b) G "[routers]\nr1|R\n-iface|i|address=" a "\nr2|R\n-iface|i|address=" b "\n"
+#define JOIN "[links]\nr1.i|r2.i\n"
+    CHECK(mcf_topology_parse(t, TWO("10.0.0.1/30", "10.0.0.2/30") JOIN));
+    CHECK(mcf_topology_parse(t, TWO("10.0.0.1/30", "10.0.0.2/30"))); /* as after removing the link */
+    bad(TWO("10.0.0.1/30", "10.0.0.5/30") JOIN, "line 7: 'r1' and 'r2' are on the same network");
+    bad(TWO("10.0.0.1/30", "10.0.0.1/30") JOIN, "the same address");
+    bad(TWO("10.0.0.1/24|dhcp=server", "10.0.0.2/24|dhcp=server") JOIN, "both run DHCP");
+    bad(TWO("10.0.0.1/24", "10.0.0.2/24") S H "[links]\nr1.i|a.int1\nr2.i|b.int1\n", "overlaps");
+
     bad("", "version=1");
     bad("[global]\nversion=2\n", "line 2: version '2'");
     bad(G "color=red\n", "line 3: 'color=red'");

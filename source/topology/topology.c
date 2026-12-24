@@ -284,6 +284,30 @@ static int parse_router_iface(parser *p, mcf_iface *f, const char *full_name, in
     return 1;
 }
 
+/* An echo host is simulated, so its address is in the file. */
+static int parse_echo_iface(parser *p, mcf_iface *f, const char *full_name, char **field, int count)
+{
+    uint8_t hash[32];
+    for (int k = 2; k < count; k++) {
+        if (!strncmp(field[k], "address=", 8)) {
+            if (!parse_address(p, f, field[k] + 8))
+                return 0;
+        } else if (strncmp(field[k], "gateway=", 8) != 0) {
+            return fail(p, "'%s' is not a setting for an echo host", field[k]);
+        } else if (!parse_ip(field[k] + 8, &f->gateway) || !f->gateway) {
+            return fail(p, "'%s' is not a valid address", field[k] + 8);
+        }
+    }
+    if (!f->address)
+        return fail(p, "an echo host needs an address, like address=192.168.0.10/24");
+    if (f->gateway && ((f->gateway ^ f->address) & f->mask || f->gateway == f->address))
+        return fail(p, "the gateway must be another address in the echo host's subnet");
+    mcf_sha256(full_name, strlen(full_name), hash);
+    memcpy(f->mac, "\x02\x4D\x43", 3);
+    memcpy(f->mac + 3, hash, 3);
+    return 1;
+}
+
 static int parse_iface(parser *p, int device, char **field, int count)
 {
     mcf_topology *t = p->t;
@@ -293,6 +317,9 @@ static int parse_iface(parser *p, int device, char **field, int count)
                     MCF_IFACE_NAME - 1);
     if (find_iface(t, device, field[1]) >= 0)
         return fail(p, "'%s' already has an interface named '%s'", t->devices[device].name, field[1]);
+    for (int k = 0; t->devices[device].type == MCF_ECHO && k < t->iface_count; k++)
+        if (t->ifaces[k].device == device)
+            return fail(p, "an echo host has only one interface");
     int i = add_iface(p, device, field[1]);
     if (i < 0)
         return 0;
@@ -300,9 +327,11 @@ static int parse_iface(parser *p, int device, char **field, int count)
     n = strlen(f->name);
     if (t->devices[device].type == MCF_SWITCH && n > 1 && f->name[n - 1] == 'X')
         f->wildcard = 1;
-    if (mcf_is_router(t, device)) {
+    if (mcf_is_router(t, device) || t->devices[device].type == MCF_ECHO) {
         char name[MCF_DEVICE_NAME + MCF_IFACE_NAME + 1];
         snprintf(name, sizeof name, "%s.%s", t->devices[device].name, f->name);
+        if (t->devices[device].type == MCF_ECHO)
+            return parse_echo_iface(p, f, name, field, count);
         return parse_router_iface(p, f, name, 0, field, count);
     }
     if (count > 2)
@@ -690,7 +719,9 @@ static int add_device(parser *p, mcf_device_type type, const char *name, const c
  * reservations and paths. */
 static int parse_line(parser *p, int pass, char *section, int *device, char *line)
 {
-    static const char *const kinds[] = {"routers", "switches", "hosts", "backbones"};
+    static const char *const kinds[] = {"routers", "switches", "hosts", "backbones", "echo-hosts"};
+    static const mcf_device_type types[] = {MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_ECHO};
+    enum { KINDS = sizeof kinds / sizeof *kinds };
     mcf_topology *t = p->t;
     char *field[MAX_FIELDS + 1];
     int count = split(line, field), type = -1;
@@ -703,7 +734,7 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
             return fail(p, "'%s' is not a valid section", field[0]);
         memcpy(section, field[0] + 1, n - 2);
         section[n - 2] = '\0';
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < KINDS; i++)
             if (!strcmp(section, kinds[i]))
                 return 1;
         if (strcmp(section, "global") != 0 && strcmp(section, "links") != 0)
@@ -726,14 +757,20 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
             p->version = 1;
             return 1;
         }
+        if (count == 1 && !strncmp(field[0], "routing=", 8)) {
+            t->by_latency = !strcmp(field[0] + 8, "latency");
+            return t->by_latency || !strcmp(field[0] + 8, "hops") ||
+                   fail(p, "'%s' is not a way to choose routes; write routing=hops or routing=latency",
+                        field[0] + 8);
+        }
         return fail(p, "'%s' is not a global setting", field[0]);
     }
     if (!strcmp(section, "links"))
         return pass != 1 || parse_link(p, field, count);
 
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < KINDS; i++)
         if (!strcmp(section, kinds[i]))
-            type = i;
+            type = (int)types[i];
     if (field[0][0] != '-') {
         if (pass != 0) {
             *device = find_device(t, field[0]);
@@ -765,6 +802,48 @@ static int lan_root(mcf_topology *t, int i)
     while (t->ifaces[i].lan != i)
         i = t->ifaces[i].lan;
     return i;
+}
+
+/* Checks an address against another device's address on the same network. */
+static int check_neighbor(parser *p, int i, int k)
+{
+    mcf_topology *t = p->t;
+    const mcf_iface *f = &t->ifaces[i], *g = &t->ifaces[k];
+    const char *a = t->devices[g->device].name, *b = t->devices[f->device].name;
+    if (f->mask != g->mask || (f->address ^ g->address) & f->mask)
+        return fail_at(p, p->iface_line[i], "'%s' and '%s' are on the same network, so their addresses must "
+                                            "be in the same subnet", a, b);
+    if (f->address == g->address)
+        return fail_at(p, p->iface_line[i], "'%s' and '%s' have the same address", a, b);
+    if (f->dhcp && g->dhcp)
+        return fail_at(p, p->iface_line[i], "'%s' and '%s' both run DHCP on the same network", a, b);
+    if ((g->dhcp && f->address >= g->first && f->address <= g->last) ||
+        (f->dhcp && g->address >= f->first && g->address <= f->last))
+        return fail_at(p, p->iface_line[i], "'%s' and '%s' are on the same network, and the address of one is "
+                                            "in the DHCP range of the other", a, b);
+    return 1;
+}
+
+/* Echo hosts use the router on their network, unless they name a gateway. */
+static int check_echo(parser *p, int i)
+{
+    mcf_topology *t = p->t;
+    mcf_iface *f = &t->ifaces[i];
+    for (int k = 0; k < t->iface_count; k++) {
+        const mcf_iface *g = &t->ifaces[k];
+        if (k == i || !g->address)
+            continue;
+        if (!memcmp(f->mac, g->mac, 6))
+            return fail_at(p, p->iface_line[i], "'%s' and '%s' have the same MAC address; rename one",
+                           t->devices[g->device].name, t->devices[f->device].name);
+        if (g->lan != f->lan)
+            continue;
+        if (!check_neighbor(p, i, k))
+            return 0;
+        if (!f->gateway && mcf_is_router(t, g->device))
+            f->gateway = g->address;
+    }
+    return 1;
 }
 
 /* Works out which interfaces share a network, and checks the whole design. */
@@ -804,10 +883,15 @@ static int check(parser *p)
             const char *a = t->devices[g->device].name, *b = t->devices[f->device].name;
             if (!mcf_is_router(t, g->device) || !g->address)
                 continue;
-            if (!((f->address ^ g->address) & f->mask & g->mask))
+            if (f->lan == g->lan && f->device != g->device && t->devices[f->device].type == MCF_ROUTER &&
+                t->devices[g->device].type == MCF_ROUTER) {
+                if (!check_neighbor(p, i, k))
+                    return 0;
+            } else if (!((f->address ^ g->address) & f->mask & g->mask) &&
+                     (f->device == g->device || (f->link >= 0 && g->link >= 0)))
                 return fail_at(p, p->iface_line[i], "this subnet overlaps another one on "
                                                     "'%s'; every network needs its own", a, "");
-            if (f->lan == g->lan)
+            else if (f->lan == g->lan)
                 return fail_at(p, p->iface_line[i], "routers '%s' and '%s' share a network, "
                                                     "which is not supported yet", a, b);
             if (!memcmp(f->mac, g->mac, 6))
@@ -815,6 +899,9 @@ static int check(parser *p)
                                                     "set another with 'mac='", a, b);
         }
     }
+    for (int i = 0; i < t->iface_count; i++)
+        if (t->devices[t->ifaces[i].device].type == MCF_ECHO && !check_echo(p, i))
+            return 0;
     for (int i = 0; i < t->device_count; i++) {
         int nats = 0;
         for (int k = 0; k < t->iface_count; k++)
@@ -831,6 +918,10 @@ static int check(parser *p)
         if (t->ifaces[r->host_iface].lan != t->ifaces[r->router_iface].lan)
             return fail(p, "%s is reserved for '%s', but that host is on another network", ip,
                         t->devices[t->ifaces[r->host_iface].device].name);
+        for (int k = 0; k < t->iface_count; k++)
+            if (t->ifaces[k].address == r->address && t->ifaces[k].lan == t->ifaces[r->host_iface].lan)
+                return fail(p, "%s is reserved for a host, but '%s' uses it", ip,
+                            t->devices[t->ifaces[k].device].name);
     }
     return check_metrics(p);
 }

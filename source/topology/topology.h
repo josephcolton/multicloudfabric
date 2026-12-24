@@ -14,7 +14,7 @@ enum {
 
 /* A backbone is a router with one interface per region. Each region is a switch
  * whose "gateway" port is linked to that interface. */
-typedef enum { MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_REGION } mcf_device_type;
+typedef enum { MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_REGION, MCF_ECHO } mcf_device_type;
 
 typedef struct {
     mcf_device_type type;
@@ -26,10 +26,11 @@ typedef struct {
     int lan;          /* the same for all interfaces that share a network */
     char name[MCF_IFACE_NAME];
     int wildcard;     /* intX itself, which is never connected */
-    /* The rest is for routers and backbones. Addresses are in host byte order. */
+    /* The rest is for routers, backbones and echo hosts. Addresses are in host byte order. */
     int nat, dhcp;
     uint32_t address, mask, first, last;
     uint8_t mac[6];
+    uint32_t gateway; /* of an echo host, or 0 */
     int region; /* on a backbone: which row and column of 'paths' it uses */
 } mcf_iface;
 
@@ -47,6 +48,7 @@ typedef struct { int router, host_iface, router_iface; uint32_t address; } mcf_r
 
 typedef struct {
     char name[81];
+    int by_latency; /* routers choose the least delay, not the fewest hops */
     int device_count, iface_count, link_count, reservation_count, region_count, metrics_count;
     mcf_device devices[MCF_MAX_DEVICES];
     mcf_iface ifaces[MCF_MAX_IFACES];

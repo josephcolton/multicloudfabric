@@ -22,7 +22,8 @@
 #include "platform/system.h"
 #include "topology/topology.h"
 
-enum { MAX_FDS = 4096, MAX_CAPTURES = 16, MAX_WORDS = 12, TICK_MS = 200, CONTROL_MS = 2000 };
+enum { MAX_FDS = 4096, MAX_CAPTURES = 16, MAX_WORDS = 12, TICK_MS = 200, CONTROL_MS = 2000,
+       PROBE_MS = 2000 };
 
 typedef struct {
     int iface;
@@ -42,6 +43,7 @@ static mcf_socket control = MCF_NO_SOCKET, visitor = MCF_NO_SOCKET;
 static char request[2048];
 static size_t request_length;
 static int64_t visitor_since;
+static int probing; /* the visitor is waiting for the answer to a probe */
 static volatile sig_atomic_t stopping;
 
 typedef struct { FILE *file; int iface; uint64_t frames; } capture;
@@ -241,6 +243,67 @@ static void say_status(void)
                  s.has_mac ? mac : "-", s.frames_in, s.frames_out, p->dropped);
         say(line);
     }
+    for (int i = 0; i < topology->iface_count; i++) {
+        const mcf_iface *x = &topology->ifaces[i];
+        if (topology->devices[x->device].type != MCF_ECHO)
+            continue;
+        mcf_format_ip(ip, x->address);
+        snprintf(line, sizeof line, "echo|%s.%s|%s|%s\n", topology->devices[x->device].name, x->name,
+                 topology->devices[x->device].label, ip);
+        say(line);
+    }
+}
+
+static void end_visit(void);
+
+/* --- Pings from an echo host ------------------------------------------------- */
+
+/* Finds the address of a device or interface, or reads one. Returns 0 if there
+ * is none. */
+static uint32_t find_address(const char *name)
+{
+    unsigned a, b, c, d;
+    char rest;
+    int i = mcf_topology_find(topology, name);
+    if (i < 0)
+        i = mcf_topology_region(topology, name);
+    for (int k = 0; i < 0 && k < topology->iface_count; k++) /* a router has several; take the first */
+        if (topology->ifaces[k].address && !strcmp(topology->devices[topology->ifaces[k].device].name, name))
+            i = k;
+    if (i >= 0)
+        return topology->ifaces[i].address ? topology->ifaces[i].address : mcf_fabric_host_status(fabric, i).ip;
+    if (sscanf(name, "%3u.%3u.%3u.%3u%c", &a, &b, &c, &d, &rest) != 4 || a > 223 || b > 255 || c > 255 || d > 255)
+        return 0;
+    return a << 24 | b << 16 | c << 8 | d;
+}
+
+static const char *start_probe(const char *from, const char *to, const char *ttl)
+{
+    int i = mcf_topology_find(topology, from), hops = atoi(ttl);
+    uint32_t dest = find_address(to);
+    if (i < 0 || topology->devices[topology->ifaces[i].device].type != MCF_ECHO)
+        return "only an echo host can send pings, and there is none of that name";
+    if (!dest)
+        return "that is not an address, or a device whose address is known";
+    if (hops < 1 || hops > 64)
+        return "the time to live must be from 1 to 64";
+    mcf_fabric_probe(fabric, i, dest, hops, mcf_clock_ns());
+    probing = 1;
+    return NULL;
+}
+
+/* Answers the visitor once the probe is answered, or has waited long enough. */
+static void finish_probe(void)
+{
+    static const char *const kinds[] = {"timeout", "timeout", "reply", "expired", "unreachable"};
+    mcf_probe r = mcf_fabric_probe_result(fabric);
+    char line[100], ip[16];
+    if (r.state == MCF_PROBE_WAITING && mcf_clock_ms() - visitor_since < PROBE_MS)
+        return;
+    mcf_format_ip(ip, r.from);
+    snprintf(line, sizeof line, "probe|%s|%s|%" PRId64 "|%d\n", kinds[r.state], ip, r.time_ns / 1000, r.code);
+    say(line);
+    end_visit();
 }
 
 /* Describes one direction of a link or path. */
@@ -339,6 +402,8 @@ static const char *obey(char **word, int count)
         const mcf_link_settings *original[2] = {&topology->paths[x][y].settings,
                                                 &topology->paths[y][x].settings};
         return change(pipes, original, word + 3, count - 3);
+    } else if (count == 4 && !strcmp(word[0], "probe")) {
+        return start_probe(word[1], word[2], word[3]);
     } else if (count >= 2 && !strcmp(word[0], "capture")) {
         int i = mcf_topology_find(topology, word[1]);
         if (i < 0 || topology->ifaces[i].link < 0)
@@ -364,6 +429,7 @@ static void end_visit(void)
 {
     mcf_net_close(visitor);
     visitor = MCF_NO_SOCKET;
+    probing = 0;
 }
 
 static void serve_visitor(void)
@@ -392,7 +458,8 @@ static void serve_visitor(void)
             say(answer);
         }
     }
-    end_visit();
+    if (!probing)
+        end_visit();
 }
 
 /* How long to wait for frames, given that a delayed one may be due sooner.
@@ -467,7 +534,7 @@ static void run(void)
         }
         int control_fd = count;
         fds[count].fd = visitor != MCF_NO_SOCKET ? visitor : control;
-        fds[count].events = POLLIN;
+        fds[count].events = probing ? 0 : POLLIN;
         fds[count++].revents = 0;
         for (int d = 0; d < topology->device_count; d++)
             if (nats[d])
@@ -494,7 +561,12 @@ static void run(void)
         mcf_fabric_run(fabric, mcf_clock_ns());
         for (int i = 0; i < port_count; i++)
             transmit(&ports[i]);
-        if (n > 0 && fds[control_fd].revents) {
+        if (probing) {
+            if (n > 0 && fds[control_fd].revents)
+                end_visit(); /* it left */
+            else
+                finish_probe();
+        } else if (n > 0 && fds[control_fd].revents) {
             if (visitor == MCF_NO_SOCKET) {
                 visitor = mcf_net_accept(control);
                 visitor_since = now;

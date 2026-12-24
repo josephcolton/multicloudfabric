@@ -126,6 +126,7 @@ Section
   SetOverwrite off
   File "${SOURCE}\docs\examples\small-lan.topology"
   File "${SOURCE}\docs\examples\small-network.topology"
+  File "${SOURCE}\docs\examples\three-routers.topology"
   SetOverwrite on
 
   SetOutPath "$INSTDIR" ; the shortcut starts the program in this folder

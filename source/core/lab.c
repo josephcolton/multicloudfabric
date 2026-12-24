@@ -14,7 +14,8 @@
 #define DAEMON "mcfabricd"
 #endif
 
-enum { START_MS = 10000, STOP_MS = 5000, ANSWER_MS = 3000 };
+enum { START_MS = 10000, STOP_MS = 5000, ANSWER_MS = 5000, PINGS = 4, PING_MS = 200, HOPS = 30,
+       SILENT_HOPS = 3 };
 
 static int lab_path(mcf_vm_manager *m, char out[MCF_PATH], const char *id, const char *file)
 {
@@ -111,6 +112,62 @@ int mcf_lab_request(mcf_vm_manager *m, const char *id, const char *request, mcf_
 done:
     mcf_net_close(s);
     return ok;
+}
+
+typedef struct { char kind[16], from[16]; double ms; int code; } answer;
+
+static void read_answer(void *context, char *line)
+{
+    answer *a = context;
+    if (sscanf(line, "probe|%15[a-z]|%15[0-9.]|%lf|%d", a->kind, a->from, &a->ms, &a->code) == 4)
+        a->ms /= 1000;
+}
+
+static const char *reason(int code)
+{
+    return code == 0 ? "there is no way to that network" : code == 1 ? "nobody has that address" :
+           code == 3 ? "nothing listens there" : code == 4 ? "the packet is too big" :
+           code == 13 ? "that private address is not in this network" : "it cannot be reached";
+}
+
+int mcf_lab_test(mcf_vm_manager *m, const char *id, const char *from, const char *to, int trace,
+                 mcf_lab_result line, void *context)
+{
+    char request[300], text[200];
+    int answered = 0, silent = 0;
+    if (strpbrk(from, "|\n") || strpbrk(to, "|\n") || strlen(from) + strlen(to) > 200)
+        return mcf_vm_fail(m, "'%s' is not an address or a device", to);
+    for (int i = 1; i <= (trace ? HOPS : PINGS); i++) {
+        answer a = {"timeout", "", 0, 0};
+        snprintf(request, sizeof request, "probe|%s|%s|%d", from, to, trace ? i : 64);
+        /* While finding the way, ask twice: a link may lose packets, and the first
+         * answer can take longer because routers look for each other's MAC. */
+        for (int k = 0; k < (trace ? 2 : 1); k++) {
+            answer next = {"timeout", "", 0, 0};
+            if (!mcf_lab_request(m, id, request, read_answer, &next))
+                return 0;
+            if (strcmp(next.kind, "timeout") != 0)
+                a = next;
+        }
+        int reply = !strcmp(a.kind, "reply"), expired = !strcmp(a.kind, "expired");
+        int unreachable = !strcmp(a.kind, "unreachable");
+        if (!reply && !expired && !unreachable)
+            snprintf(text, sizeof text, trace ? "%2d  no answer" : "No answer", i);
+        else if (trace)
+            snprintf(text, sizeof text, "%2d  %-15s  %.1f ms%s%s", i, a.from, a.ms, unreachable ? "  " : "",
+                     unreachable ? reason(a.code) : "");
+        else if (reply)
+            snprintf(text, sizeof text, "Reply from %s in %.1f ms", a.from, a.ms);
+        else
+            snprintf(text, sizeof text, "%s says: %s", a.from, expired ? "too many routers on the way" : reason(a.code));
+        answered |= reply;
+        silent = reply || expired || unreachable ? 0 : silent + 1;
+        if (!line(context, text) || (trace && (reply || unreachable || silent == SILENT_HOPS)))
+            break;
+        if (!trace && i < PINGS)
+            mcf_sleep(PING_MS);
+    }
+    return answered || mcf_vm_fail(m, "%s did not answer", to);
 }
 
 static void remove_socket(const char *name, void *context)

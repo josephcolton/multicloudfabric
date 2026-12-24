@@ -98,7 +98,7 @@ The longest round trip in the metrics file is 407 ms. One run of that delay at 5
 | Changing a network, or making one with several subnets, in the graphical interface | A form creates networks with one router and one switch. Larger ones, and changes, need a text editor. |
 | A signed installer | Windows warns about unsigned programs, and Smart App Control blocks them. Signing needs a certificate, or acceptance by a service for open source projects. |
 | Lab packaging, submission and automatic checks | Belongs with the classroom release. |
-| Multiple connected routers with automatic routing | Neither scenario needs it. |
+| Placing and linking devices with the mouse | Echo hosts, connected routers and automatic routing work now, from a topology file. |
 | Python API and experiment runner | Scripts can call the command-line tool until then. |
 | Choosing which network adapter NAT uses | The computer's default connection is enough. |
 | Formal comparison with Linux Traffic Control | Needed before publishing results, not before using the tool. |

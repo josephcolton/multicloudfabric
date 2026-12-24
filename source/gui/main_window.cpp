@@ -35,6 +35,7 @@
 #include <QVBoxLayout>
 #include <QtConcurrent>
 
+#include "gui/echo_dialog.h"
 #include "gui/network_page.h"
 #include "gui/new_network_dialog.h"
 #include "gui/new_vm_dialog.h"
@@ -241,6 +242,8 @@ void MainWindow::makeActions()
     });
     stopNetAction = add(tr("S&top"), "stopNet", tr("Turn the network off; its virtual machines keep running"),
                         [this] { stopNetwork(); });
+    testNetAction = add(tr("T&est..."), "testNet", tr("Ping, or trace the way, from an echo host"),
+                        [this] { testNetwork(); });
     deleteNetAction = add(tr("&Remove..."), "deleteNet", tr("Remove the network from this list"),
                           [this] { deleteNetwork(); });
     bar = addToolBar(tr("Actions"));
@@ -261,7 +264,7 @@ void MainWindow::makeActions()
     auto *network = menuBar()->addMenu(tr("&Network"));
     network->addActions({newNetAction, openAction});
     network->addSeparator();
-    network->addActions({startNetAction, stopNetAction});
+    network->addActions({startNetAction, stopNetAction, testNetAction});
     network->addSeparator();
     network->addAction(deleteNetAction);
     auto *help = menuBar()->addMenu(tr("&Help"));
@@ -283,7 +286,7 @@ void MainWindow::fillToolbar()
     bar->addActions(vmPage ? QList<QAction *>{newAction} : QList<QAction *>{newNetAction, openAction});
     bar->addSeparator();
     bar->addActions(vmPage ? QList<QAction *>{startAction, shutDownAction, powerOffAction}
-                           : QList<QAction *>{startNetAction, stopNetAction});
+                           : QList<QAction *>{startNetAction, stopNetAction, testNetAction});
     bar->addSeparator();
     bar->addActions(vmPage ? QList<QAction *>{settingsAction, deleteAction} : QList<QAction *>{deleteNetAction});
     updateActions();
@@ -421,6 +424,7 @@ void MainWindow::updateActions()
     bool netIdle = net && tabs->currentIndex() == 1 && !busy.contains(networkKey(net->id));
     startNetAction->setEnabled(netIdle && !net->running && net->topology);
     stopNetAction->setEnabled(netIdle && net->running);
+    testNetAction->setEnabled(netIdle && net->running && net->topology && hasEchoHosts(*net->topology));
     deleteNetAction->setEnabled(netIdle && !net->running);
     const VmInfo *vm = tabs->currentIndex() == 0 ? selected() : nullptr;
     bool idle = vm && !busy.contains(vm->name), good = idle && vm->error.isEmpty();
@@ -806,6 +810,14 @@ void MainWindow::stopNetwork()
     run(networkKey(id), tr("Stopping..."), [id](mcf_vm_manager &m) {
         return mcf_lab_stop(&m, id.toUtf8().constData()) != 0;
     });
+}
+
+void MainWindow::testNetwork()
+{
+    if (const NetInfo *net = networkPage->selected()) {
+        NetInfo copy = *net; /* the list is replaced while the window is open */
+        EchoDialog(manager, copy, this).exec();
+    }
 }
 
 void MainWindow::deleteNetwork()

@@ -75,7 +75,7 @@ def main(scratch):
     second = make(scratch, "second.exe", "9.8.7", STAGE, BUILD / "package")
 
     check(install(first, folder) == 0 and (folder / "old.txt").exists(), "an earlier version installs")
-    check({p.name for p in documents.iterdir()} == {"small-lan.topology", "small-network.topology"},
+    check({p.name for p in documents.iterdir()} == {"small-lan.topology", "small-network.topology", "three-routers.topology"},
           "the example networks are in the documents")
     (documents / "small-lan.topology").write_text("edited")
     (folder / "mine.txt").write_text("mine")

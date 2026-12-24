@@ -10,6 +10,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSettings>
@@ -19,6 +20,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include "gui/echo_dialog.h"
 #include "gui/main_window.h"
 #include "gui/new_network_dialog.h"
 #include "gui/new_vm_dialog.h"
@@ -414,7 +416,42 @@ private slots:
         QTRY_VERIFY(list->currentRow() == 0 && find<QAction>(w, "startNet")->isEnabled());
         picture(w, "clouds");
 
-        for (int left = 1; left >= 0; left--) {
+        /* A network of echo hosts needs no virtual machines, and can test itself. */
+        w.openNetwork(EXAMPLES "/three-routers.topology");
+        QTRY_COMPARE_WITH_TIMEOUT(list->count(), 3, 10000);
+        QTRY_VERIFY(list->currentRow() == 2 && find<QAction>(w, "startNet")->isEnabled());
+        QVERIFY(!hosts->isVisible() && !find<QAction>(w, "testNet")->isEnabled());
+        find<QAction>(w, "startNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "testNet")->isEnabled(), 15000);
+        QVERIFY(find<QLabel>(w, "networkAdvice")->text().contains("Test"));
+        picture(w, "three-routers");
+        QTimer::singleShot(300, [this] {
+            auto *d = qobject_cast<EchoDialog *>(QApplication::activeModalWidget());
+            if (!d)
+                qFatal("the window did not open");
+            auto *result = find<QPlainTextEdit>(*d, "result");
+            auto *ping = find<QPushButton>(*d, "ping");
+            auto *to = find<QComboBox>(*d, "to");
+            QCOMPARE(find<QComboBox>(*d, "from")->count(), 3);
+            QCOMPARE(to->currentText(), "Echo Host 2 (10.0.2.10)");
+            QTest::mouseClick(ping, Qt::LeftButton);
+            QTRY_VERIFY_WITH_TIMEOUT(ping->isEnabled(), 10000);
+            QCOMPARE(result->toPlainText().count("Reply from 10.0.2.10"), 4);
+            QTest::mouseClick(find<QPushButton>(*d, "trace"), Qt::LeftButton);
+            QTRY_VERIFY_WITH_TIMEOUT(ping->isEnabled(), 10000);
+            QVERIFY(result->toPlainText().contains(QRegularExpression("1  10.0.1.1 .*\n 2  10.0.12.2 .*\n 3  10.0.2.10 ")));
+            picture(*d, "echo");
+            to->setEditText("10.0.9.9");
+            QTest::mouseClick(find<QPushButton>(*d, "trace"), Qt::LeftButton);
+            QTRY_VERIFY_WITH_TIMEOUT(ping->isEnabled(), 10000);
+            QVERIFY(result->toPlainText().contains("no way to that network"));
+            d->reject();
+        });
+        find<QAction>(w, "testNet")->trigger();
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "deleteNet")->isEnabled(), 15000);
+
+        for (int left = 2; left >= 0; left--) {
             QTRY_VERIFY(find<QAction>(w, "deleteNet")->isEnabled());
             answer(QMessageBox::Yes, &said);
             find<QAction>(w, "deleteNet")->trigger();
