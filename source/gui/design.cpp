@@ -48,7 +48,6 @@ Design Design::read(const QString &text, const mcf_topology &t)
         } else if (section == "global") {
             if (line.startsWith("name="))
                 d.title = line.mid(5);
-            d.byLatency = d.byLatency || line == "routing=latency";
         } else if (section == "links") {
             links.append(field);
         } else if (section == "layout") {
@@ -106,7 +105,7 @@ Design Design::read(const QString &text, const mcf_topology &t)
 
 QByteArray Design::text() const
 {
-    QString out = "[global]\nversion=1\nname=" + title + "\nrouting=" + (byLatency ? "latency" : "hops") + "\n";
+    QString out = "[global]\nversion=1\nname=" + title + "\nrouting=" + mcf_routing_names[routing] + "\n";
     QString layout = "\n[layout]                   # Where devices are drawn\n";
     for (const Kind &kind : kinds) {
         QString section;

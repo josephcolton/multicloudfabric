@@ -87,6 +87,9 @@ if(MCF_GUI)
     source/gui/new_vm_dialog.cpp
     source/gui/vms.cpp)
   target_link_libraries(mcfabric-ui PUBLIC mcfabric Qt6::Widgets Qt6::Concurrent)
+  qt_add_resources(mcfabric-ui icons PREFIX /icons BASE source/gui/icons FILES
+    source/gui/icons/router.png source/gui/icons/switch.png source/gui/icons/host.png
+    source/gui/icons/echo.png source/gui/icons/link.png)
   # A newer Qt may deprecate what an older one still needs, so that is only a warning.
   set(gui_warnings -Wall -Wextra -Werror -Wno-error=deprecated-declarations)
   target_compile_options(mcfabric-ui PRIVATE ${gui_warnings})

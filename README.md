@@ -43,7 +43,7 @@ Press **New network** and choose **An empty drawing**, or choose a network and p
 
 1. Drag routers, switches, hosts and echo hosts to the drawing. A host is a place for a virtual machine.
 2. Press **Link**, then drag from one device to another. Press **Link** again when you are done.
-3. Click a device or link to change its settings, such as a router's internet access, or a link's delay. Click an empty place for the network's own settings, such as how routers choose the best way.
+3. Click a device or link to change its settings, such as a router's internet access, or a link's delay. Click an empty place for the network's own settings, such as **Routing**: whether routers prefer the lowest hop count, the lowest latency or the highest throughput.
 4. Press **Save and start**. If the drawing has echo hosts, this button is **Save, start and test**, and opens the window for [pinging from one](#test-a-network-without-virtual-machines).
 
 To remove a link, right-click it, or click it and press **Delete**. The panel on the right also lists the links of a device, each in a box that opens.
@@ -59,7 +59,7 @@ An **echo host** is a simulated machine that answers ping and traceroute. [three
 1. Open it on the **Networks** tab and press **Test**, which also starts the network if it is off.
 2. Click a router or echo host on the map to test from there, or choose both ends in the window. While the network is off, double-click one to turn it on first. The right mouse button shows the same choices in a menu. Then press **Ping** or **Trace the way**.
 
-Routers find the way to every network themselves. `routing=` in the topology file chooses between the fewest routers (`hops`, the default) and the least delay (`latency`). The routes are worked out when the network starts. See [Routing](docs/topology_format.md#routing).
+Routers find the way to every network themselves. `routing=` in the topology file chooses the way with the fewest routers (`hops`, the default), the least delay (`latency`) or the most bandwidth on its slowest link (`throughput`). In the editor this is **Routing**. The routes are worked out when the network starts. See [Routing](docs/topology_format.md#routing).
 
 From scripts:
 

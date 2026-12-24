@@ -8,8 +8,9 @@
 
 /*
  * Works out which way each router sends packets, once, when a network starts.
- * The best path has the fewest routers on it, or the least delay if the
- * topology says routing=latency. Changing a running link changes no routes.
+ * The topology's routing= says which way is best: the one with the fewest
+ * routers, the least delay, or the widest narrowest link. The fewest routers
+ * decide between equals. Changing a running link changes no routes.
  */
 typedef struct mcf_routing mcf_routing;
 typedef struct {

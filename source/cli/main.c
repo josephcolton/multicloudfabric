@@ -449,7 +449,8 @@ static int check_topology(const char *file)
         if (d->type == MCF_REGION && !region)
             continue; /* shown from the host's side */
         if (!titled++)
-            printf("%s\nRoutes: %s\n\n", t->name, t->by_latency ? "least delay" : "fewest hops");
+            printf("%s\nRoutes: %s\n\n", t->name, t->routing == MCF_BY_LATENCY ? "least delay" :
+                   t->routing == MCF_BY_THROUGHPUT ? "most bandwidth" : "fewest hops");
         if (x->wildcard)
             continue;
         printf("%-7s %s%s%s", kinds[d->type], d->name, region ? "" : ".", region ? "" : x->name);

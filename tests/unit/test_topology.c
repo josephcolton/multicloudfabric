@@ -94,14 +94,15 @@ int main(int argc, char **argv)
     /* Connected routers and echo hosts. */
     snprintf(path, sizeof path, "%s/three-routers.topology", argv[1]);
     CHECK(mcf_topology_load(t, path));
-    CHECK(!t->by_latency && t->device_count == 9);
+    CHECK(t->routing == MCF_BY_HOPS && t->device_count == 9);
     int echo = mcf_topology_find(t, "echo2");
     CHECK(echo >= 0 && t->devices[t->ifaces[echo].device].type == MCF_ECHO &&
           t->ifaces[echo].address == 0x0A00020A && t->ifaces[echo].gateway == 0x0A000201);
 #define E(iface) R S "[echo-hosts]\ne|E\n-iface|int1" iface "\n[links]\nr1.int1|s1.intX\ne.int1|s1.intX\n"
     CHECK(mcf_topology_parse(t, E("|address=10.0.0.9/24|gateway=10.0.0.8")) && t->ifaces[2].gateway == 0x0A000008);
-    CHECK(mcf_topology_parse(t, G "routing=latency\n") && t->by_latency);
-    CHECK(mcf_topology_parse(t, G "routing=hops\n") && !t->by_latency);
+    CHECK(mcf_topology_parse(t, G "routing=latency\n") && t->routing == MCF_BY_LATENCY);
+    CHECK(mcf_topology_parse(t, G "routing=throughput\n") && t->routing == MCF_BY_THROUGHPUT);
+    CHECK(mcf_topology_parse(t, G "routing=hops\n") && t->routing == MCF_BY_HOPS);
     CHECK(mcf_topology_parse(t, G "[layout]\na|300|120\n" H) && t->devices[0].placed && t->devices[0].x == 300 &&
           t->devices[0].y == 120 && !t->devices[1].placed);
     bad(G H "[layout]\nz|1|1\n", "no device 'z'");

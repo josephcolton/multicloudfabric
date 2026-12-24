@@ -30,7 +30,7 @@
 #include "gui/drawing.h"
 #include "gui/networks.h"
 
-enum { GRID = 10, NEAR_LINK = 7, UNDO_STEPS = 200 };
+enum { GRID = 10, NEAR_LINK = 7, UNDO_STEPS = 200, IconSize = 28 };
 
 const char *const NetworkCanvas::mime = "application/x-mcfabric-device";
 
@@ -358,6 +358,9 @@ NetworkEditor::NetworkEditor(const QString &network, const Design &d, const QMap
     for (auto [type, name] : {std::pair(MCF_ROUTER, "addRouter"), {MCF_SWITCH, "addSwitch"},
                               {MCF_HOST, "addHost"}, {MCF_ECHO, "addEcho"}}) {
         auto *b = new DeviceButton(type, typeName(type));
+        b->setIcon(QIcon(type == MCF_ROUTER ? ":/icons/router.png" : type == MCF_SWITCH ? ":/icons/switch.png" :
+                         type == MCF_HOST ? ":/icons/host.png" : ":/icons/echo.png"));
+        b->setIconSize({IconSize, IconSize});
         b->setObjectName(name);
         b->setToolTip(type == MCF_HOST ? tr("A place for a virtual machine. Drag it to the drawing, or press it.") :
                       type == MCF_ECHO ? tr("Answers ping and traceroute, without a virtual machine. Drag it to the "
@@ -369,11 +372,15 @@ NetworkEditor::NetworkEditor(const QString &network, const Design &d, const QMap
     linkButton = button(tr("&Link"), "link", tr("Drag from one device to another, or press one and then the other"),
                         [this] { canvas->setLinking(linkButton->isChecked()); note.clear(); refresh(); });
     linkButton->setCheckable(true);
+    linkButton->setIcon(QIcon(":/icons/link.png"));
+    linkButton->setIconSize({IconSize, IconSize});
     deleteButton = button(tr("&Delete"), "remove", tr("Remove the chosen device or link"), [this] { remove(canvas->selected()); });
     undoButton = button(tr("&Undo"), "undo", tr("Ctrl+Z"), [this] { step(done, undone); });
     redoButton = button(tr("&Redo"), "redo", tr("Ctrl+Y"), [this] { step(undone, done); });
-    for (QPushButton *b : {linkButton, deleteButton, undoButton, redoButton})
+    for (QPushButton *b : {linkButton, deleteButton, undoButton, redoButton}) {
+        b->setMinimumHeight(linkButton->sizeHint().height()); /* like those with icons */
         tools->addWidget(b);
+    }
     tools->addStretch();
     new QShortcut(QKeySequence::Undo, this, [this] { finishTyping(); step(done, undone); });
     new QShortcut(QKeySequence("Ctrl+Y"), this, [this] { finishTyping(); step(undone, done); });
@@ -696,11 +703,14 @@ QWidget *NetworkEditor::networkPanel()
     }));
     auto *routing = new QComboBox;
     routing->setObjectName("routing");
-    routing->addItems({tr("Fewest routers"), tr("Least delay")});
-    routing->setCurrentIndex(design.byLatency);
+    routing->addItems({tr("Hop Count"), tr("Latency"), tr("Throughput")}); /* as in mcf_routing_mode */
+    routing->setCurrentIndex(design.routing);
     routing->setToolTip(tr("How routers choose the way when there are several"));
-    connect(routing, &QComboBox::activated, this, [this](int i) { change([i](Design &d) { d.byLatency = i == 1; }); });
-    form->addRow(tr("Best way:"), routing);
+    connect(routing, &QComboBox::activated, this, [this](int i) { change([i](Design &d) { d.routing = mcf_routing_mode(i); }); });
+    form->addRow(tr("Routing:"), routing);
+    form->addRow(hint(design.routing == MCF_BY_LATENCY ? tr("Routers prefer the way with the least delay in total.") :
+                      design.routing == MCF_BY_THROUGHPUT ? tr("Routers prefer the way whose slowest link has the most bandwidth.") :
+                                                            tr("Routers prefer the way with the fewest routers.")));
     layout->addWidget(hint(tr("Choose a device or link in the drawing to see its settings.\n\nTo connect devices, press "
                               "Link and drag from one to another. They get addresses by themselves.\n\nTo remove a link, right-click it, or click it "
                               "and press Delete.")));

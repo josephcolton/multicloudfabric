@@ -47,9 +47,13 @@ typedef struct { int a, b; mcf_link_settings settings; } mcf_link;
 typedef struct { mcf_link_settings settings; int has_delay, has_bandwidth; } mcf_region_path;
 typedef struct { int router, host_iface, router_iface; uint32_t address; } mcf_reservation;
 
+/* What routers look for in a way: few hops, little delay, or much bandwidth. */
+typedef enum { MCF_BY_HOPS, MCF_BY_LATENCY, MCF_BY_THROUGHPUT, MCF_ROUTINGS } mcf_routing_mode;
+extern const char *const mcf_routing_names[MCF_ROUTINGS]; /* as in routing= */
+
 typedef struct {
     char name[81];
-    int by_latency; /* routers choose the least delay, not the fewest hops */
+    mcf_routing_mode routing;
     int device_count, iface_count, link_count, reservation_count, region_count, metrics_count;
     mcf_device devices[MCF_MAX_DEVICES];
     mcf_iface ifaces[MCF_MAX_IFACES];
