@@ -190,6 +190,7 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     networkPage = new NetworkPage;
     connect(networkPage, &NetworkPage::openWanted, openAction, &QAction::trigger);
     connect(networkPage, &NetworkPage::deviceClicked, this, [this](const QString &name) { testNetwork(name); });
+    connect(networkPage, &NetworkPage::menuWanted, this, &MainWindow::showMapMenu);
     connect(networkPage, &NetworkPage::newWanted, newNetAction, &QAction::trigger);
     connect(networkPage, &NetworkPage::selectionChanged, this, &MainWindow::updateActions);
     connect(networkPage, &NetworkPage::vmChosen, this, &MainWindow::plugIn);
@@ -426,7 +427,7 @@ void MainWindow::display(const QList<VmInfo> &now)
     }
     if (const NetInfo *net = networkPage->selected(); net && net->id == testNext && net->running) {
         testNext.clear();
-        QTimer::singleShot(0, this, [this] { testNetwork(); });
+        QTimer::singleShot(0, this, [this] { testNetwork(testDevice); });
     }
     updateActions();
 }
@@ -968,15 +969,17 @@ void MainWindow::openNetwork(const QString &file)
     });
 }
 
-void MainWindow::startNetwork(QString id, bool test)
+void MainWindow::startNetwork(QString id, bool test, const QString &device)
 {
     delete tester; /* its devices may have changed */
     remember(recentNetworks, id);
     run(networkKey(id), tr("Starting..."), [id](mcf_vm_manager &m) {
         return mcf_lab_run(&m, id.toUtf8().constData()) != 0;
-    }, [this, id, test] {
-        if (test)
+    }, [this, id, test, device] {
+        if (test) {
             testNext = id;
+            testDevice = device;
+        }
     });
 }
 
@@ -994,7 +997,7 @@ void MainWindow::stopNetwork()
 void MainWindow::testNetwork(const QString &device)
 {
     if (const NetInfo *net = networkPage->selected(); net && !net->running) {
-        startNetwork(net->id, true);
+        startNetwork(net->id, true, device);
     } else if (net) {
         if (tester && tester->networkId() != net->id)
             delete tester;
@@ -1008,6 +1011,30 @@ void MainWindow::testNetwork(const QString &device)
         tester->raise();
         tester->activateWindow();
     }
+}
+
+void MainWindow::showMapMenu(const QString &device, const QPoint &at)
+{
+    const NetInfo *net = networkPage->selected();
+    if (!net || !net->topology)
+        return;
+    auto *menu = new QMenu(this);
+    menu->setObjectName("mapMenu");
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    for (int d = 0; d < net->topology->device_count; d++) {
+        const mcf_device &x = net->topology->devices[d];
+        if (device.isEmpty() || device != QString::fromUtf8(x.name))
+            continue;
+        QString label = QString::fromUtf8(x.label);
+        QString text = canPing(x) ? tr("Ping from %1...").arg(label) : tr("Ping %1...").arg(label);
+        if (!net->running)
+            text = canPing(x) ? tr("Turn on and ping from %1...").arg(label) : tr("Turn on and ping %1...").arg(label);
+        menu->addAction(text.replace('&', "&&"), this, [this, device] { testNetwork(device); })
+            ->setEnabled(testNetAction->isEnabled());
+        menu->addSeparator();
+    }
+    menu->addActions({startNetAction, stopNetAction, editNetAction});
+    menu->popup(at);
 }
 
 void MainWindow::deleteNetwork()

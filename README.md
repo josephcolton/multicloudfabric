@@ -57,7 +57,7 @@ Devices get addresses as they are linked. Changing a router's address moves ever
 An **echo host** is a simulated machine that answers ping and traceroute. [three-routers.topology](docs/examples/three-routers.topology) has three routers, each linked to the other two, with a switch and an echo host on each. The installer puts it in the `MCFabric` folder in your documents.
 
 1. Open it on the **Networks** tab and press **Test**, which also starts the network if it is off.
-2. Click a router or echo host on the map to test from there, or choose both ends in the window. Then press **Ping** or **Trace the way**.
+2. Click a router or echo host on the map to test from there, or choose both ends in the window. While the network is off, double-click one to turn it on first. The right mouse button shows the same choices in a menu. Then press **Ping** or **Trace the way**.
 
 Routers find the way to every network themselves. `routing=` in the topology file chooses between the fewest routers (`hops`, the default) and the least delay (`latency`). The routes are worked out when the network starts. See [Routing](docs/topology_format.md#routing).
 

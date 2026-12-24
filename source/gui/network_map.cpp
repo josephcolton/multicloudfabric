@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "gui/network_map.h"
 
+#include <QContextMenuEvent>
 #include <QHelpEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -61,7 +62,7 @@ QPoint NetworkMap::corner() const
 
 int NetworkMap::deviceAt(const QPoint &at) const
 {
-    if (!net.running || !net.topology || !canTest(*net.topology))
+    if (!net.topology || !canTest(*net.topology))
         return -1;
     for (int d = int(spots.size()) - 1; d >= 0; d--)
         if (Drawing::boxAt(spots[d]).contains(at - corner()))
@@ -74,13 +75,27 @@ bool NetworkMap::event(QEvent *event)
     if (event->type() != QEvent::ToolTip)
         return QWidget::event(event);
     auto *help = static_cast<QHelpEvent *>(event);
-    int d = deviceAt(help->pos());
-    if (d < 0)
-        QToolTip::hideText();
-    else
-        QToolTip::showText(help->globalPos(), canPing(net.topology->devices[d]) ? tr("Click to ping from here") :
-                                                                                  tr("Click to ping it"), this);
+    explain(help->pos(), help->globalPos());
     return true;
+}
+
+QString NetworkMap::nameAt(const QPoint &at) const
+{
+    int d = deviceAt(at);
+    return d < 0 ? QString() : QString::fromUtf8(net.topology->devices[d].name);
+}
+
+void NetworkMap::explain(const QPoint &at, const QPoint &onScreen)
+{
+    int d = deviceAt(at);
+    if (d < 0) {
+        QToolTip::hideText();
+        return;
+    }
+    bool from = canPing(net.topology->devices[d]);
+    QToolTip::showText(onScreen, net.running ? (from ? tr("Click to ping from here") : tr("Click to ping it")) :
+                                 from ? tr("The network is off. Double-click to turn it on and ping from here.") :
+                                        tr("The network is off. Double-click to turn it on and ping this."), this);
 }
 
 void NetworkMap::mouseMoveEvent(QMouseEvent *event)
@@ -90,9 +105,25 @@ void NetworkMap::mouseMoveEvent(QMouseEvent *event)
 
 void NetworkMap::mouseReleaseEvent(QMouseEvent *event)
 {
-    int d = event->button() == Qt::LeftButton ? deviceAt(event->position().toPoint()) : -1;
-    if (d >= 0)
-        emit deviceClicked(QString::fromUtf8(net.topology->devices[d].name));
+    if (event->button() != Qt::LeftButton)
+        return;
+    QString name = nameAt(event->position().toPoint());
+    if (!net.running)
+        explain(event->position().toPoint(), event->globalPosition().toPoint());
+    else if (!name.isEmpty())
+        emit deviceClicked(name);
+}
+
+void NetworkMap::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    QString name = nameAt(event->position().toPoint());
+    if (event->button() == Qt::LeftButton && !net.running && !name.isEmpty())
+        emit deviceClicked(name);
+}
+
+void NetworkMap::contextMenuEvent(QContextMenuEvent *event)
+{
+    emit menuWanted(nameAt(event->pos()), event->globalPos());
 }
 
 void NetworkMap::paintEvent(QPaintEvent *)

@@ -73,14 +73,15 @@ private:
     void chooseTopology();
     QString topologyFolder() const; /* where the file windows start */
     void fillRecent();
-    void startNetwork(QString id, bool test = false); /* and open the test window */
+    void startNetwork(QString id, bool test = false, const QString &device = QString()); /* and open the test window */
     void stopNetwork();
     void deleteNetwork();
     void editNetwork();
     void saveCopy();
     QByteArray networkText(const QString &id) const;
     QString saveDesign(const QString &id, const Design &design, const Design &before);
-    void testNetwork(const QString &device = QString());
+    void testNetwork(const QString &device = QString()); /* and turn it on first, if it is off */
+    void showMapMenu(const QString &device, const QPoint &at);
     void plugIn(QString network, QString iface, QString vm);
     QString placeText(const mcf_vm &vm) const;
     void checkComputer(bool quietly);
@@ -97,6 +98,7 @@ private:
     QString chooseNext; /* a network to select once it is listed */
     bool editNext = false; /* and to edit then */
     QString testNext; /* a network to test once it is on */
+    QString testDevice; /* and the device to test, if one was chosen */
     bool reading = false;
     int changes = 0; /* counts every start and end of an entry in busy */
 
