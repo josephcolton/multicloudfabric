@@ -29,9 +29,11 @@ Example networks are put in the `MCFabric` folder in your documents. Installing 
 
 ## Connect virtual machines to a network
 
-1. In `mcfabric`, choose the **Networks** tab, press **Open topology** and choose a topology file, such as [small-lan.topology](docs/examples/small-lan.topology).
+1. In `mcfabric`, choose the **Networks** tab. Press **New network** to describe a small network with one router and one switch, or **Open topology** to use a topology file, such as [small-lan.topology](docs/examples/small-lan.topology).
 2. In the table, choose a virtual machine for each host. It must be off while you do.
 3. Press **Start**, then start the virtual machines on the other tab. The map shows each one's address once it has been seen on the network.
+
+A new network is saved as a topology file in the `MCFabric` folder in your documents, so it can be shared, or extended in a text editor. The form cannot change it later.
 
 MCFabric runs a copy of the file. After editing the file, stop the network and open the file again. Changing delay, loss and other link settings while the network runs still needs `mcfabric-cli`.
 

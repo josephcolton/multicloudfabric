@@ -78,6 +78,7 @@ if(MCF_GUI)
     source/gui/network_map.cpp
     source/gui/network_page.cpp
     source/gui/networks.cpp
+    source/gui/new_network_dialog.cpp
     source/gui/new_vm_dialog.cpp
     source/gui/vms.cpp)
   target_link_libraries(mcfabric-ui PUBLIC mcfabric Qt6::Widgets Qt6::Concurrent)

@@ -28,14 +28,18 @@ NetworkPage::NetworkPage(QWidget *parent) : QWidget(parent)
     auto *welcome = new QWidget;
     auto *middle = new QVBoxLayout(welcome);
     auto *hello = new QLabel(tr("<h2>No networks yet</h2><p>A network connects virtual machines through "
-                                "switches and routers.<br>To make one, open a topology file, such as one "
+                                "switches and routers.<br>Create one, or open a topology file, such as one "
                                 "from your teacher.</p>"));
     hello->setAlignment(Qt::AlignCenter);
+    auto *create = new QPushButton(tr("Create a network..."));
+    create->setObjectName("createFirst");
+    connect(create, &QPushButton::clicked, this, &NetworkPage::newWanted);
     auto *open = new QPushButton(tr("Open a topology file..."));
     open->setObjectName("openFirst");
     connect(open, &QPushButton::clicked, this, &NetworkPage::openWanted);
     middle->addStretch();
     middle->addWidget(hello);
+    middle->addWidget(create, 0, Qt::AlignCenter);
     middle->addWidget(open, 0, Qt::AlignCenter);
     middle->addStretch();
 

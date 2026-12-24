@@ -103,7 +103,6 @@ NewVmDialog::NewVmDialog(const mcf_vm_manager &m, const QStringList &names, QWid
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
     create = buttons->addButton(tr("Cr&eate"), QDialogButtonBox::AcceptRole);
     create->setObjectName("create");
-    create->setDefault(true);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
@@ -111,6 +110,9 @@ NewVmDialog::NewVmDialog(const mcf_vm_manager &m, const QStringList &names, QWid
     layout->addLayout(form);
     layout->addWidget(message);
     layout->addWidget(buttons);
+    /* Only now, because a button outside a window cannot be its default. */
+    buttons->button(QDialogButtonBox::Cancel)->setAutoDefault(false);
+    create->setDefault(true);
 
     connect(browseButton, &QPushButton::clicked, this, &NewVmDialog::browse);
     connect(name, &QLineEdit::textChanged, this, &NewVmDialog::update);

@@ -36,6 +36,7 @@
 #include <QtConcurrent>
 
 #include "gui/network_page.h"
+#include "gui/new_network_dialog.h"
 #include "gui/new_vm_dialog.h"
 
 enum Column { NameColumn, StateColumn, MemoryColumn, CpuColumn, NetworkColumn, ColumnCount };
@@ -82,6 +83,8 @@ static QString gigabytes(unsigned megabytes)
 MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *parent) : QMainWindow(parent), manager(m)
 {
     setWindowTitle(tr("MCFabric"));
+    /* The installer puts example networks here. */
+    networkFolder = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/MCFabric";
     makeActions();
     folderAction->setVisible(!folderFixed);
 
@@ -168,6 +171,7 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     layout->addWidget(problems);
     networkPage = new NetworkPage;
     connect(networkPage, &NetworkPage::openWanted, openAction, &QAction::trigger);
+    connect(networkPage, &NetworkPage::newWanted, newNetAction, &QAction::trigger);
     connect(networkPage, &NetworkPage::selectionChanged, this, &MainWindow::updateActions);
     connect(networkPage, &NetworkPage::vmChosen, this, &MainWindow::plugIn);
     tabs = new QTabWidget;
@@ -227,6 +231,7 @@ void MainWindow::makeActions()
                       [this] { resetVm(); });
     deleteAction = add(tr("&Delete..."), "delete", tr("Delete it and its disk"), [this] { deleteVm(); });
 
+    newNetAction = add(tr("New net&work..."), "newNet", tr("Create a network"), [this] { newNetwork(); });
     openAction = add(tr("&Open topology..."), "open", tr("Add a network described by a topology file"),
                      [this] { chooseTopology(); });
     openAction->setShortcut(QKeySequence::Open);
@@ -243,7 +248,7 @@ void MainWindow::makeActions()
     setContextMenuPolicy(Qt::NoContextMenu); /* or the toolbar could be hidden by accident */
 
     auto *file = menuBar()->addMenu(tr("&File"));
-    file->addActions({newAction, openAction});
+    file->addActions({newAction, newNetAction, openAction});
     folderAction = file->addAction(tr("&Keep virtual machines in another folder..."), this, [this] { chooseFolder(); });
     file->addSeparator();
     file->addAction(tr("E&xit"), this, &QWidget::close);
@@ -254,7 +259,7 @@ void MainWindow::makeActions()
     machine->addSeparator();
     machine->addAction(deleteAction);
     auto *network = menuBar()->addMenu(tr("&Network"));
-    network->addAction(openAction);
+    network->addActions({newNetAction, openAction});
     network->addSeparator();
     network->addActions({startNetAction, stopNetAction});
     network->addSeparator();
@@ -275,7 +280,7 @@ void MainWindow::fillToolbar()
 {
     bool vmPage = tabs->currentIndex() == 0;
     bar->clear();
-    bar->addAction(vmPage ? newAction : openAction);
+    bar->addActions(vmPage ? QList<QAction *>{newAction} : QList<QAction *>{newNetAction, openAction});
     bar->addSeparator();
     bar->addActions(vmPage ? QList<QAction *>{startAction, shutDownAction, powerOffAction}
                            : QList<QAction *>{startNetAction, stopNetAction});
@@ -706,13 +711,43 @@ void MainWindow::deleteVm()
 
 /* --- Networks -------------------------------------------------------------- */
 
+void MainWindow::newNetwork()
+{
+    QStringList names;
+    for (const NetInfo &net : std::as_const(networks))
+        names.append(net.id);
+    NewNetworkDialog dialog(manager, names, networkFolder, this);
+    if (dialog.exec() == QDialog::Accepted)
+        createNetwork(dialog.file(), dialog.topology());
+}
+
+void MainWindow::createNetwork(const QString &file, const QByteArray &topology)
+{
+    QString name = QFileInfo(file).completeBaseName();
+    tabs->setCurrentIndex(1);
+    run(networkKey(name), tr("Creating..."), [file, topology](mcf_vm_manager &m) {
+        char ignored[MCF_NAME];
+        QByteArray path = file.toUtf8();
+        QFile out(file);
+        QDir().mkpath(QFileInfo(file).absolutePath());
+        if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly)) /* never replaces a file */
+            return mcf_vm_fail(&m, "cannot create %s: %s", path.constData(),
+                               out.errorString().toUtf8().constData()) != 0;
+        bool written = out.write(topology) == topology.size() && out.flush();
+        out.close();
+        if (!written)
+            mcf_vm_fail(&m, "cannot write %s", path.constData());
+        if (written && mcf_lab_open(&m, path.constData(), ignored))
+            return true;
+        out.remove(); /* so that the same name can be tried again */
+        return false;
+    }, [this, name] { chooseNext = name; });
+}
+
 void MainWindow::chooseTopology()
 {
     QSettings settings;
-    /* The installer puts example networks here. */
-    QString folder = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/MCFabric";
-    if (!QDir(folder).exists())
-        folder = QDir::homePath();
+    QString folder = QDir(networkFolder).exists() ? networkFolder : QDir::homePath();
     QString file = QFileDialog::getOpenFileName(this, tr("Open a topology file"),
         settings.value("topologyFolder", folder).toString(),
         tr("Topology files (*.topology);;All files (*)"));

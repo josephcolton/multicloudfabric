@@ -32,6 +32,10 @@ public:
     void selectVm(const QString &name);
     /* Adds a network from a topology file, replacing a stopped one of that name. */
     void openNetwork(const QString &file);
+    /* Writes a new topology file, and adds its network. */
+    void createNetwork(const QString &file, const QByteArray &topology);
+    /* Where new topology files go, instead of the user's documents. */
+    void saveNetworksIn(const QString &folder) { networkFolder = folder; }
     /* Keeps VMs in another folder from now on. Returns what went wrong, if anything. */
     QString useFolder(const QString &folder);
 
@@ -63,6 +67,7 @@ private:
     void saveImage();
     void resetVm();
     void deleteVm();
+    void newNetwork();
     void chooseTopology();
     void startNetwork(QString id);
     void stopNetwork();
@@ -79,6 +84,7 @@ private:
     QMap<QString, QString> busy;         /* VM, or networkKey(), to what is being done */
     QMap<QString, qint64> shuttingDown;  /* VM to when it was asked */
     QTimer timer, repeat;
+    QString networkFolder;
     QString chooseNext; /* a network to select once it is listed */
     bool reading = false;
     int changes = 0; /* counts every start and end of an entry in busy */
@@ -91,6 +97,6 @@ private:
     QLabel *title, *facts, *advice, *problems, *where;
     QPushButton *installed;
     QAction *newAction, *startAction, *shutDownAction, *powerOffAction, *settingsAction,
-            *ejectAction, *imageAction, *resetAction, *deleteAction, *folderAction, *openAction,
+            *ejectAction, *imageAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction,
             *startNetAction, *stopNetAction, *deleteNetAction;
 };
