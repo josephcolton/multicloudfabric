@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "network/routing.h"
 #include "network/shaper.h"
 #include "topology/topology.h"
 
@@ -69,6 +70,22 @@ void mcf_fabric_capture(mcf_fabric *f, int iface, int on);
  * traceroute. Replaces the probe before it. */
 void mcf_fabric_probe(mcf_fabric *f, int device, uint32_t dest, int ttl, int64_t now);
 mcf_probe mcf_fabric_probe_result(const mcf_fabric *f);
+
+/* What a device learned from passing frames: which MAC address has an IP address
+ * (the ARP table of a router or echo host), or is behind a port (a switch). */
+typedef struct {
+    int iface;
+    uint32_t ip; /* 0 on a switch */
+    int known;   /* 0 while still waiting for the MAC address */
+    uint8_t mac[6];
+    int64_t age_ms; /* since it was last heard, or asked for */
+} mcf_learned;
+enum { MCF_MAX_LEARNED = 1024 };
+/* Lists that, in the order of interfaces, and returns how many there are. */
+int mcf_fabric_learned(const mcf_fabric *f, int device, mcf_learned out[MCF_MAX_LEARNED]);
+void mcf_fabric_forget(mcf_fabric *f, int device);
+/* As mcf_routing_list. */
+int mcf_fabric_routes(const mcf_fabric *f, int device, mcf_route_entry *out);
 
 /* Forgets what was learned about a host whose cable was pulled. */
 void mcf_fabric_unplugged(mcf_fabric *f, int iface);

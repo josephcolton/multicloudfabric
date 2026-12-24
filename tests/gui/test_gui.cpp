@@ -24,7 +24,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
-#include "gui/echo_dialog.h"
+#include "gui/device_dialog.h"
 #include "gui/main_window.h"
 #include "gui/network_editor.h"
 #include "gui/network_map.h"
@@ -907,27 +907,34 @@ private slots:
         });
         auto *wait = new QTimer(qApp);
         QObject::connect(wait, &QTimer::timeout, [&, wait] {
-            auto *d = w.findChild<EchoDialog *>();
+            auto *d = w.findChild<DeviceDialog *>();
             if (!d || !d->isVisible())
                 return;
             wait->stop();
             wait->deleteLater();
             tested = true;
-            auto *result = find<QPlainTextEdit>(*d, "result");
-            auto *ping = find<QPushButton>(*d, "ping");
-            auto *to = find<QComboBox>(*d, "to");
-            QCOMPARE(find<QComboBox>(*d, "from")->count(), 6); /* and the routers */
-            QCOMPARE(find<QComboBox>(*d, "from")->currentText(), "Echo Host 1");
+            auto *result = find<QPlainTextEdit>(*d, "pingResult");
+            auto *ping = find<QPushButton>(*d, "pingGo");
+            auto *to = find<QComboBox>(*d, "pingTo");
+            QCOMPARE(find<QComboBox>(*d, "device")->count(), 10); /* every device */
+            QCOMPARE(find<QComboBox>(*d, "device")->currentText(), "Echo Host 1");
+            QVERIFY(find<QToolButton>(*d, "ping")->isChecked() && !find<QToolButton>(*d, "mac")->isVisible());
             QCOMPARE(to->currentText(), "Echo Host 2 (10.0.2.10)");
             QTest::mouseClick(ping, Qt::LeftButton);
             QTRY_VERIFY_WITH_TIMEOUT(ping->isEnabled(), 10000);
             QCOMPARE(result->toPlainText().count("Reply from 10.0.2.10"), 4);
-            QTest::mouseClick(find<QPushButton>(*d, "trace"), Qt::LeftButton);
+            picture(*d, "device-ping");
+            QTest::mouseClick(find<QToolButton>(*d, "trace"), Qt::LeftButton);
+            QVERIFY(!ping->isVisible());
+            result = find<QPlainTextEdit>(*d, "traceResult");
+            to = find<QComboBox>(*d, "traceTo");
+            QCOMPARE(to->currentText(), "Echo Host 2 (10.0.2.10)");
+            QTest::mouseClick(find<QPushButton>(*d, "traceGo"), Qt::LeftButton);
             QTRY_VERIFY_WITH_TIMEOUT(ping->isEnabled(), 10000);
             QVERIFY(result->toPlainText().contains(QRegularExpression("1  10.0.1.1 .*\n 2  10.0.12.2 .*\n 3  10.0.2.10 ")));
-            picture(*d, "echo");
+            picture(*d, "device-trace");
             to->setEditText("10.0.9.9");
-            QTest::mouseClick(find<QPushButton>(*d, "trace"), Qt::LeftButton);
+            QTest::mouseClick(find<QPushButton>(*d, "traceGo"), Qt::LeftButton);
             QTRY_VERIFY_WITH_TIMEOUT(ping->isEnabled(), 10000);
             QVERIFY(result->toPlainText().contains("no way to that network"));
             d->reject();
@@ -938,7 +945,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(tested && done, 40000);
         picture(w, "three-routers");
         /* Clicking a device on the map does the same, from that device. */
-        QTRY_VERIFY(!w.findChild<EchoDialog *>());
+        QTRY_VERIFY(!w.findChild<DeviceDialog *>());
         auto *map = find<NetworkMap>(w, "map");
         auto spot = [&](const char *name) {
             const NetInfo *net = w.findChild<NetworkPage *>()->selected();
@@ -958,42 +965,88 @@ private slots:
             QApplication::sendEvent(map, &event);
             return qobject_cast<QMenu *>(QApplication::activePopupWidget());
         };
-        click("s1"); /* there is nothing to test at a switch */
-        QVERIFY(!w.findChild<EchoDialog *>());
         click("echo3");
-        auto *tester = w.findChild<EchoDialog *>();
-        QVERIFY(tester && find<QComboBox>(*tester, "from")->currentText() == "Echo Host 3");
+        auto *tester = w.findChild<DeviceDialog *>();
+        QVERIFY(tester && find<QComboBox>(*tester, "device")->currentText() == "Echo Host 3");
+        auto *table = find<QTableWidget>(*tester, "table");
+        auto *clear = find<QPushButton>(*tester, "clear");
+        auto cell = [table](int row, int column) {
+            QTableWidgetItem *item = table->item(row, column);
+            return item ? item->text() : QString();
+        };
+        auto use = [&](const char *tool) { QTest::mouseClick(find<QToolButton>(*tester, tool), Qt::LeftButton); };
         click("r1"); /* the same window */
-        QCOMPARE(w.findChildren<EchoDialog *>().size(), 1);
-        QCOMPARE(find<QComboBox>(*tester, "from")->currentText(), "Router 1");
-        QTest::mouseClick(find<QPushButton>(*tester, "ping"), Qt::LeftButton);
-        QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>(*tester, "ping")->isEnabled(), 10000);
-        QCOMPARE(find<QPlainTextEdit>(*tester, "result")->toPlainText().count("Reply from 10.0.2.10"), 4);
-        picture(*tester, "echo-router");
+        QCOMPARE(w.findChildren<DeviceDialog *>().size(), 1);
+        QCOMPARE(find<QComboBox>(*tester, "device")->currentText(), "Router 1");
+        QString target = find<QComboBox>(*tester, "pingTo")->currentText();
+        QVERIFY(target.startsWith("Echo Host "));
+        QTest::mouseClick(find<QPushButton>(*tester, "pingGo"), Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>(*tester, "pingGo")->isEnabled(), 10000);
+        QCOMPARE(find<QPlainTextEdit>(*tester, "pingResult")->toPlainText().count("Reply from "), 4);
+        /* Its routing table: three networks of its own, and three behind the others. */
+        use("routes");
+        QTRY_COMPARE(table->rowCount(), 6);
+        QVERIFY(!clear->isVisible() && table->columnCount() == 4);
+        QCOMPARE(cell(0, 0) + cell(0, 1) + cell(0, 2) + cell(0, 3), "10.0.1.0/24(directly connected)int10");
+        QCOMPARE(cell(3, 0) + cell(3, 1) + cell(3, 2) + cell(3, 3), "10.0.2.0/2410.0.12.2 (Router 2)int21");
+        QVERIFY(find<QLabel>(*tester, "state")->text().contains("hop count"));
+        picture(*tester, "device-routes");
+        /* The ARP table fills with a ping, and can be cleared. */
+        use("arp");
+        QTRY_VERIFY(table->columnCount() == 5 && table->rowCount() > 0);
+        QVERIFY(clear->isVisible() && cell(0, 0).startsWith("10.0.1") && cell(0, 1).startsWith("02:4d:43:"));
+        QVERIFY(cell(0, 2).startsWith("Echo Host") || cell(0, 2).startsWith("Router"));
+        picture(*tester, "device-arp");
+        QTest::mouseClick(clear, Qt::LeftButton);
+        QTRY_COMPARE(table->rowCount(), 0);
+        QVERIFY(find<QLabel>(*tester, "state")->text().startsWith("Empty"));
+        /* The same table of another device, which updates by itself. */
+        click("echo1");
+        QVERIFY(find<QToolButton>(*tester, "arp")->isChecked());
+        QTest::mouseClick(clear, Qt::LeftButton);
+        QTRY_VERIFY(find<QLabel>(*tester, "state")->text().startsWith("Empty") && !table->rowCount());
+        const auto keep = [](void *, const char *) { return 1; };
+        QVERIFY(mcf_lab_test(&manager, "three-routers", "echo1", "10.0.2.10", 0, keep, nullptr));
+        QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 1, 10000);
+        QCOMPARE(cell(0, 0) + cell(0, 2), "10.0.1.1Router 1");
+        /* A switch has one table, and a host none. */
+        click("s1");
+        QVERIFY(find<QToolButton>(*tester, "mac")->isChecked() && !find<QToolButton>(*tester, "ping")->isVisible());
+        QTRY_VERIFY(table->columnCount() == 4 && table->rowCount() == 2);
+        QStringList seen{cell(0, 2), cell(1, 2)};
+        QVERIFY(seen.contains("Router 1") && seen.contains("Echo Host 1") && cell(0, 0) != cell(1, 0));
+        picture(*tester, "device-mac");
+        QTest::mouseClick(clear, Qt::LeftButton);
+        QTRY_COMPARE(table->rowCount(), 0);
         click("host1");
-        QCOMPARE(find<QComboBox>(*tester, "to")->currentText(), "Host 1");
+        QVERIFY(find<QLabel>(*tester, "hostText")->isVisible() && !find<QToolButton>(*tester, "ping")->isVisible());
+        picture(*tester, "device-host");
+        click("r1");
+        QVERIFY(find<QToolButton>(*tester, "ping")->isVisible());
         /* The right button has a menu, also at a switch. */
         QMenu *menu = menuAt("echo2");
-        QVERIFY(menu && menu->actions()[0]->text() == "Ping from Echo Host 2...");
-        menu->actions()[0]->trigger();
+        QVERIFY(menu && menu->actions()[0]->text() == "Ping..." && menu->actions()[2]->text() == "Routing table...");
+        menu->actions()[2]->trigger();
         menu->close();
-        QCOMPARE(find<QComboBox>(*tester, "from")->currentText(), "Echo Host 2");
+        QCOMPARE(find<QComboBox>(*tester, "device")->currentText(), "Echo Host 2");
+        QTRY_COMPARE(table->rowCount(), 2);
+        QCOMPARE(cell(1, 0) + cell(1, 1) + cell(1, 3), "0.0.0.0/0 (everything else)10.0.2.1 (Router 2)-");
         menu = menuAt("s1");
-        QVERIFY(menu && menu->actions()[0] == find<QAction>(w, "startNet") && !menu->actions()[0]->isEnabled());
+        QVERIFY(menu && menu->actions()[0]->text() == "MAC address table..." && menu->actions()[1]->isSeparator());
         menu->close();
         /* While the network is off, one click only explains, and two turn it on. */
         find<QAction>(w, "stopNet")->trigger();
         QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "startNet")->isEnabled(), 15000);
         tester->close();
-        QTRY_VERIFY(!w.findChild<EchoDialog *>());
+        QTRY_VERIFY(!w.findChild<DeviceDialog *>());
         click("echo3");
         QVERIFY(QToolTip::text().contains("Double-click") && find<QAction>(w, "startNet")->isEnabled());
         menu = menuAt("echo3");
-        QVERIFY(menu && menu->actions()[0]->text() == "Turn on and ping from Echo Host 3...");
+        QVERIFY(menu && menu->actions()[0]->text() == "Turn on and open Echo Host 3...");
         menu->close();
         QTest::mouseDClick(map, Qt::LeftButton, {}, spot("echo3"));
-        QTRY_VERIFY_WITH_TIMEOUT(w.findChild<EchoDialog *>(), 15000);
-        QCOMPARE(find<QComboBox>(*w.findChild<EchoDialog *>(), "from")->currentText(), "Echo Host 3");
+        QTRY_VERIFY_WITH_TIMEOUT(w.findChild<DeviceDialog *>(), 15000);
+        QCOMPARE(find<QComboBox>(*w.findChild<DeviceDialog *>(), "device")->currentText(), "Echo Host 3");
         /* Editing a network that is on turns it off first. */
         edited = false;
         QTimer::singleShot(0, [&] { answer(QMessageBox::Yes, &said); });

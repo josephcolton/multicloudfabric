@@ -38,7 +38,8 @@
 #include <QVBoxLayout>
 #include <QtConcurrent>
 
-#include "gui/echo_dialog.h"
+#include "gui/device_dialog.h"
+#include "gui/drawing.h"
 #include "gui/network_editor.h"
 #include "gui/network_page.h"
 #include "gui/new_network_dialog.h"
@@ -262,7 +263,7 @@ void MainWindow::makeActions()
     });
     stopNetAction = add(tr("S&top"), "stopNet", tr("Turn the network off; its virtual machines keep running"),
                         [this] { stopNetwork(); });
-    testNetAction = add(tr("T&est..."), "testNet", tr("Ping, or trace the way, from an echo host or router; starts the network if it is off"),
+    testNetAction = add(tr("T&est..."), "testNet", tr("Ping from a device, or see its tables; starts the network if it is off"),
                         [this] { testNetwork(); });
     editNetAction = add(tr("&Edit..."), "editNet", tr("Change the network by drawing it"),
                         [this] { editNetwork(); });
@@ -467,7 +468,7 @@ void MainWindow::updateActions()
     bool netIdle = net && tabs->currentIndex() == 1 && !busy.contains(networkKey(net->id));
     startNetAction->setEnabled(netIdle && !net->running && net->topology);
     stopNetAction->setEnabled(netIdle && net->running);
-    testNetAction->setEnabled(netIdle && net->topology && canTest(*net->topology));
+    testNetAction->setEnabled(netIdle && net->topology && net->topology->device_count);
     editNetAction->setEnabled(netIdle && net->topology && Design::canRead(*net->topology));
     copyNetAction->setEnabled(netIdle && net->topology && !net->topology->metrics_count);
     deleteNetAction->setEnabled(netIdle && !net->running);
@@ -1008,7 +1009,7 @@ void MainWindow::stopNetwork()
     });
 }
 
-void MainWindow::testNetwork(const QString &device)
+void MainWindow::testNetwork(const QString &device, std::optional<Tool> tool)
 {
     if (const NetInfo *net = networkPage->selected(); net && !net->running) {
         startNetwork(net->id, true, device);
@@ -1016,11 +1017,13 @@ void MainWindow::testNetwork(const QString &device)
         if (tester && tester->networkId() != net->id)
             delete tester;
         if (!tester) {
-            tester = new EchoDialog(manager, *net, this);
+            tester = new DeviceDialog(manager, *net, this);
             tester->setAttribute(Qt::WA_DeleteOnClose);
         }
         if (!device.isEmpty())
             tester->choose(device);
+        if (tool)
+            tester->choose(*tool);
         tester->show();
         tester->raise();
         tester->activateWindow();
@@ -1040,11 +1043,14 @@ void MainWindow::showMapMenu(const QString &device, const QPoint &at)
         if (device.isEmpty() || device != QString::fromUtf8(x.name))
             continue;
         QString label = QString::fromUtf8(x.label);
-        QString text = canPing(x) ? tr("Ping from %1...").arg(label) : tr("Ping %1...").arg(label);
-        if (!net->running)
-            text = canPing(x) ? tr("Turn on and ping from %1...").arg(label) : tr("Turn on and ping %1...").arg(label);
-        menu->addAction(text.replace('&', "&&"), this, [this, device] { testNetwork(device); })
-            ->setEnabled(testNetAction->isEnabled());
+        const QList<Tool> tools = net->running ? toolsOf(x) : QList<Tool>();
+        for (Tool tool : tools)
+            menu->addAction(toolIcon(tool), toolText(tool) + "...", this, [this, device, tool] { testNetwork(device, tool); });
+        if (tools.isEmpty())
+            menu->addAction(deviceIcon(x.type), (net->running ? tr("Open %1...") : tr("Turn on and open %1...")).arg(label).replace('&', "&&"),
+                            this, [this, device] { testNetwork(device); });
+        for (QAction *action : menu->actions())
+            action->setEnabled(testNetAction->isEnabled());
         menu->addSeparator();
     }
     menu->addActions({startNetAction, stopNetAction, editNetAction});

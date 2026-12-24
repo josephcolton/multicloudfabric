@@ -10,8 +10,8 @@
 NetworkMap::NetworkMap(QWidget *parent) : QWidget(parent)
 {
     setAccessibleName(tr("Map of the network"));
-    setAccessibleDescription(tr("The table below lists the same hosts and connections. Test, in the toolbar, does the "
-                                "same as pressing a device."));
+    setAccessibleDescription(tr("The table below lists the same hosts and connections. Test, in the toolbar, opens the "
+                                "same window as pressing a device."));
     setMouseTracking(true);
 }
 
@@ -62,11 +62,9 @@ QPoint NetworkMap::corner() const
 
 int NetworkMap::deviceAt(const QPoint &at) const
 {
-    if (!net.topology || !canTest(*net.topology))
-        return -1;
     for (int d = int(spots.size()) - 1; d >= 0; d--)
         if (Drawing::boxAt(spots[d]).contains(at - corner()))
-            return canPing(net.topology->devices[d]) || net.topology->devices[d].type == MCF_HOST ? d : -1;
+            return d;
     return -1;
 }
 
@@ -92,10 +90,12 @@ void NetworkMap::explain(const QPoint &at, const QPoint &onScreen)
         QToolTip::hideText();
         return;
     }
-    bool from = canPing(net.topology->devices[d]);
-    QToolTip::showText(onScreen, net.running ? (from ? tr("Click to ping from here") : tr("Click to ping it")) :
-                                 from ? tr("The network is off. Double-click to turn it on and ping from here.") :
-                                        tr("The network is off. Double-click to turn it on and ping this."), this);
+    mcf_device_type type = net.topology->devices[d].type;
+    QToolTip::showText(onScreen, !net.running ? tr("The network is off. Double-click to turn it on and open this.") :
+                                 type == MCF_HOST ? tr("Click to open") :
+                                 mcf_is_switch(net.topology.data(), d) ? tr("Click to see its MAC address table") :
+                                 type == MCF_BACKBONE ? tr("Click to see its tables") :
+                                                        tr("Click to ping from here, or see its tables"), this);
 }
 
 void NetworkMap::mouseMoveEvent(QMouseEvent *event)

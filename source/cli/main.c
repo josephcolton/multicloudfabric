@@ -46,6 +46,10 @@ static const char usage[] =
     "                              ping an address or device from an echo host or router\n"
     "  net trace NETWORK FROM TARGET\n"
     "                              show the routers on the way, like traceroute\n"
+    "  net routes NETWORK DEVICE   show the routing table of a router or echo host\n"
+    "  net arp NETWORK DEVICE      show its ARP table: the MAC address of each neighbor\n"
+    "  net macs NETWORK SWITCH     show which MAC addresses are at each port of a switch\n"
+    "  net clear NETWORK DEVICE    empty the ARP or MAC address table\n"
     "  link show NETWORK           show every link: its settings, and frames delivered,\n"
     "                              lost on purpose, and dropped\n"
     "  link set NETWORK HOST CHANGE...\n"
@@ -432,6 +436,48 @@ static int capture_command(int argc, char **argv)
     return usage_error("unknown or incomplete 'capture' command: ", argc ? argv[0] : "");
 }
 
+/* Splits a line at '|' into exactly this many parts. */
+static int split(char *line, char **part, int count)
+{
+    int n = 0;
+    for (char *s = line; s; n++) {
+        if (n < count)
+            part[n] = s;
+        if ((s = strchr(s, '|')) != NULL)
+            *s++ = '\0';
+    }
+    return n == count;
+}
+
+static void print_route(void *context, char *line)
+{
+    char *p[6];
+    (void)context;
+    if (!strncmp(line, "routing|", 8))
+        printf("%-19s %-16s %-10s %-5s %s\n", "NETWORK", "NEXT HOP", "INTERFACE", "HOPS",
+               !strcmp(line + 8, "latency") ? "LATENCY" : !strcmp(line + 8, "throughput") ? "THROUGHPUT" : "");
+    else if (split(line, p, 6))
+        printf("%-19s %-16s %-10s %-5s %s\n", p[1], p[2], p[3], p[4], strcmp(p[5], "-") != 0 ? p[5] : "");
+}
+
+static void print_learned(void *context, char *line)
+{
+    char *p[6];
+    (void)context;
+    if (!strncmp(line, "table|", 6)) {
+        int arp = !strcmp(line + 6, "arp");
+        if (arp)
+            printf("%-16s ", "ADDRESS");
+        printf("%-18s %-10s %7s  %s\n", "MAC", arp ? "INTERFACE" : "PORT", "AGE", "DEVICE");
+        return;
+    }
+    if (!split(line, p, 6))
+        return;
+    if (!strcmp(p[0], "arp"))
+        printf("%-16s ", p[1]);
+    printf("%-18s %-10s %5s s  %s\n", strcmp(p[2], "-") != 0 ? p[2] : "(asking)", p[3], p[4], p[5]);
+}
+
 static int check_topology(const char *file)
 {
     static const char *const kinds[] = {"router", "switch", "host", "backbone", "region", "echo"};
@@ -516,6 +562,10 @@ static int net_command(int argc, char **argv)
     if (argc == 4 && (!strcmp(argv[0], "ping") || !strcmp(argv[0], "trace")))
         return finish(mcf_lab_test(&manager, argv[1], argv[2], argv[3], argv[0][0] == 't', print_result, NULL),
                       "", "");
+    if (argc == 3 && (!strcmp(argv[0], "routes") || !strcmp(argv[0], "arp") || !strcmp(argv[0], "macs")))
+        return finish(request(argv[1], argv[0], argv + 2, 1, argv[0][0] == 'r' ? print_route : print_learned), "", "");
+    if (argc == 3 && !strcmp(argv[0], "clear"))
+        return finish(request(argv[1], "forget", argv + 2, 1, NULL), "Cleared the table of %s.\n", argv[2]);
     if (argc == 4 && !strcmp(argv[0], "attach"))
         return finish(mcf_lab_attach(&manager, argv[1], argv[2], argv[3]), "Attached %s.\n", argv[3]);
     return usage_error("unknown or incomplete 'net' command: ", argc ? argv[0] : "");

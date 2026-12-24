@@ -417,6 +417,65 @@ static void lab(const char *text)
     start();
 }
 
+static int device_named(const char *name)
+{
+    int d = 0;
+    while (d < t->device_count - 1 && strcmp(t->devices[d].name, name) != 0)
+        d++;
+    return d;
+}
+
+/* Is this row, with the interface's name, in the device's routing table? */
+static int has_route(const char *device, uint32_t network, const char *iface, uint32_t via, int hops,
+                     uint64_t delay, uint64_t bandwidth)
+{
+    static mcf_route_entry e[MCF_MAX_IFACES + 1];
+    int count = mcf_fabric_routes(f, device_named(device), e), found = 0;
+    for (int i = 0; i < count; i++)
+        found += e[i].network == network && e[i].way.via == via && e[i].hops == hops &&
+                 e[i].delay_us == delay && e[i].bandwidth_bps == bandwidth &&
+                 !strcmp(e[i].way.iface < 0 ? "-" : t->ifaces[e[i].way.iface].name, iface);
+    return found == 1;
+}
+
+/* The tables that people can look at, in the example network. */
+static void test_tables(void)
+{
+    static mcf_learned e[MCF_MAX_LEARNED];
+    static mcf_route_entry routes[MCF_MAX_IFACES + 1];
+    mcf_probe r;
+    int echo1 = device_named("echo1"), s1 = device_named("s1"), r1 = device_named("r1");
+    CHECK(!mcf_fabric_learned(f, echo1, e) && !mcf_fabric_learned(f, s1, e) && !mcf_fabric_learned(f, r1, e));
+    CHECK(probe("echo1", 0x0A00020A, 64, &r) == 0 && r.state == MCF_PROBE_REPLY);
+    CHECK(mcf_fabric_learned(f, echo1, e) == 1 && e[0].ip == 0x0A000101 && e[0].known &&
+          !memcmp(e[0].mac, t->ifaces[mcf_topology_find(t, "r1.int1")].mac, 6));
+    CHECK(mcf_fabric_learned(f, r1, e) == 2 && e[0].ip == 0x0A00010A && e[1].ip == 0x0A000C02 &&
+          e[1].iface == mcf_topology_find(t, "r1.int2") && e[0].age_ms >= 0 && e[0].age_ms < 2000);
+    CHECK(mcf_fabric_learned(f, s1, e) == 2 && e[0].iface != e[1].iface && !e[0].ip && e[0].known);
+    mcf_fabric_forget(f, s1);
+    mcf_fabric_forget(f, echo1);
+    CHECK(!mcf_fabric_learned(f, s1, e) && !mcf_fabric_learned(f, echo1, e) && mcf_fabric_learned(f, r1, e) == 2);
+    CHECK(probe("echo1", 0x0A00020A, 64, &r) == 0 && mcf_fabric_learned(f, echo1, e) == 1); /* it asks again */
+    /* While nobody answers, the entry has no MAC address, and then it goes. */
+    mcf_fabric_probe(f, echo1, 0x0A000163, 64, now * MS);
+    CHECK(mcf_fabric_learned(f, echo1, e) == 2 && e[1].ip == 0x0A000163 && !e[1].known);
+    mcf_fabric_forget(f, echo1); /* with a packet waiting */
+    CHECK(!mcf_fabric_learned(f, echo1, e));
+    probe("echo1", 0x0A000163, 64, &r);
+    CHECK(r.state == MCF_PROBE_UNREACHABLE && !mcf_fabric_learned(f, echo1, e));
+    /* A switch forgets after five minutes. */
+    CHECK(mcf_fabric_learned(f, s1, e) == 2);
+    mcf_fabric_tick(f, (now += 301000) * MS);
+    CHECK(!mcf_fabric_learned(f, s1, e));
+
+    CHECK(mcf_fabric_routes(f, r1, routes) == 6 && routes[2].direct && !routes[3].direct &&
+          routes[0].network == 0x0A000100 && routes[0].mask == 0xFFFFFF00);
+    CHECK(has_route("r1", 0x0A000100, "int1", 0, 0, 0, 0) && has_route("r1", 0x0A000200, "int2", 0x0A000C02, 1, 0, 0));
+    CHECK(mcf_fabric_routes(f, echo1, routes) == 2 && routes[0].direct && !routes[1].mask);
+    CHECK(has_route("echo1", 0, "int1", 0x0A000101, -1, 0, 0));
+    CHECK(!mcf_fabric_routes(f, s1, routes));
+}
+
 static void test_routing(const char *folder, uint8_t *end)
 {
     char path[1024];
@@ -429,6 +488,7 @@ static void test_routing(const char *folder, uint8_t *end)
     snprintf(path, sizeof path, "%s/three-routers.topology", folder);
     CHECK(mcf_topology_load(t, path));
     start();
+    test_tables();
     static const char *const echo[3] = {"echo1", "echo2", "echo3"};
     for (uint32_t a = 0; a < 3; a++)
         for (uint32_t b = 0; b < 3; b++) {
@@ -462,6 +522,7 @@ static void test_routing(const char *folder, uint8_t *end)
     probe("e1", 0x0A000201, 64, &r);
     CHECK(probe("e1", 0x0A000201, 64, &r) == 40000);
     CHECK(hop("e1", 0x0A000201, 2, 0x0A000D02) && hop("e1", 0x0A000201, 3, 0x0A000201));
+    CHECK(has_route("r1", 0x0A000200, "b", 0x0A000D02, 2, 20000, 0));
     /* Changing a running link changes how long it takes, but not the way. */
     CHECK(mcf_settings_apply(&mcf_fabric_link(f, mcf_topology_find(t, "r1.b"))->settings, "delay=500ms"));
     CHECK(probe("e1", 0x0A000201, 64, &r) == 530000 && hop("e1", 0x0A000201, 2, 0x0A000D02));
@@ -488,6 +549,7 @@ static void test_routing(const char *folder, uint8_t *end)
     /* The internet is behind Router 3. */
     lab(TRIANGLE("", "-iface|w|nat\n", "r1.a|r2.a\nr1.b|r3.a\nr2.b|r3.b\n"));
     CHECK(dhcp(CLIENT, 1, 0, 0, &given) == 2 && given == 0x0A000180);
+    CHECK(has_route("r1", 0, "b", 0x0A000D02, 1, 0, 0) && has_route("r3", 0, "-", 0, 0, 0, 0));
     int dns = 0; /* and Router 1 offers DNS */
     for (size_t i = 42 + 240; i + 1 < last[CLIENT].length && last[CLIENT].data[i] != 255; i += 2u + last[CLIENT].data[i + 1])
         dns |= last[CLIENT].data[i] == 6 && mcf_get32(last[CLIENT].data + i + 2) == 0x0A000101;
@@ -662,6 +724,25 @@ static void test_random_routes(void)
                 CHECK(t->routing == MCF_BY_HOPS ? took == hops[i][j] :
                       t->routing == MCF_BY_LATENCY ? waited == delay[i][j] : narrowest == width[i][j]);
             }
+        for (int d = 0; routes && d < 2 * n; d++) { /* the routing table says the same */
+            static mcf_route_entry e[MCF_MAX_IFACES + 1];
+            int count = mcf_routing_list(routes, d, e), reached = 0;
+            for (int k = 0; k < count; k++) {
+                uint32_t ip = e[k].mask ? e[k].network + 3 : 0x01010101;
+                mcf_route way = mcf_routing_find(routes, d, ip);
+                CHECK(way.iface == e[k].way.iface && way.via == (e[k].direct ? ip : e[k].way.via));
+                int j = (int)(e[k].network >> 8 & 255);
+                if (d >= n || e[k].network >> 16 != 0x0A01)
+                    continue;
+                reached++;
+                CHECK(e[k].direct ? j == d : t->routing == MCF_BY_HOPS ? (uint64_t)e[k].hops == hops[d][j] :
+                      t->routing == MCF_BY_LATENCY ? e[k].delay_us == delay[d][j] :
+                      e[k].bandwidth_bps == (width[d][j] == UINT64_MAX ? 0 : width[d][j]));
+            }
+            for (int j = 0; d < n && j < n; j++)
+                reached -= width[d][j] != 0;
+            CHECK(!reached);
+        }
         mcf_routing_free(routes);
     }
 #undef RANDOM

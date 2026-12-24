@@ -57,7 +57,17 @@ Devices get addresses as they are linked. Changing a router's address moves ever
 An **echo host** is a simulated machine that answers ping and traceroute. [three-routers.topology](docs/examples/three-routers.topology) has three routers, each linked to the other two, with a switch and an echo host on each. The installer puts it in the `MCFabric` folder in your documents.
 
 1. Open it on the **Networks** tab and press **Test**, which also starts the network if it is off.
-2. Click a router or echo host on the map to test from there, or choose both ends in the window. While the network is off, double-click one to turn it on first. The right mouse button shows the same choices in a menu. Then press **Ping** or **Trace the way**.
+2. Click a device on the map to open its window. While the network is off, double-click it to turn the network on first. The right mouse button shows the same choices in a menu.
+3. Choose what to do with the icons at the top:
+
+| Icon | On | Shows |
+| --- | --- | --- |
+| **Ping**, **Traceroute** | Routers, echo hosts | Whether another device answers, and the routers on the way to it |
+| **Routing table** | Routers, echo hosts | Where it sends packets for each network |
+| **ARP table** | Routers, echo hosts | The MAC address it knows for each IP address nearby |
+| **MAC address table** | Switches | Which MAC addresses are at each port |
+
+The ARP and MAC address tables fill as traffic passes, and the window keeps them up to date. **Clear** empties one, to watch it fill again. A virtual machine keeps its own tables: use `ip route` and `ip neigh` in Ubuntu.
 
 Routers find the way to every network themselves. `routing=` in the topology file chooses the way with the fewest routers (`hops`, the default), the least delay (`latency`) or the most bandwidth on its slowest link (`throughput`). In the editor this is **Routing**. The routes are worked out when the network starts. See [Routing](docs/topology_format.md#routing).
 
@@ -67,6 +77,10 @@ From scripts:
 mcfabric-cli net start three-routers.topology
 mcfabric-cli net ping three-routers echo1 echo3
 mcfabric-cli net trace three-routers echo1 10.0.2.10
+mcfabric-cli net routes three-routers r1
+mcfabric-cli net arp three-routers r1
+mcfabric-cli net macs three-routers s1
+mcfabric-cli net clear three-routers s1
 ```
 
 ## Build and test
