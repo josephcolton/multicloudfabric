@@ -19,7 +19,7 @@ protected:
 
 private:
     void arrange();
-    double place(int device, int depth);
+    double place(int device, int depth, const QMap<int, QList<int>> &below);
     QPointF center(int device) const;
     void drawDevice(QPainter &p, int device);
 

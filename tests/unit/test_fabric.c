@@ -370,6 +370,168 @@ static void test_backbone(void)
           mcf_get32(last[SOURCE].data + 26) == address[RELAY] - 9);
 }
 
+/* A ping from an echo host. Returns the round trip in microseconds, or -1. */
+static int64_t probe(const char *from, uint32_t to, int ttl, mcf_probe *result)
+{
+    mcf_fabric_probe(f, mcf_topology_find(t, from), to, ttl, now * MS);
+    for (int i = 0; i < 100 && mcf_fabric_probe_result(f).state == MCF_PROBE_WAITING; i++) {
+        mcf_fabric_run(f, (now += 100) * MS);
+        mcf_fabric_tick(f, now * MS);
+    }
+    now += 1000;
+    *result = mcf_fabric_probe_result(f);
+    return result->state == MCF_PROBE_WAITING ? -1 : result->time_ns / 1000;
+}
+
+static int hop(const char *from, uint32_t to, int ttl, uint32_t expected)
+{
+    mcf_probe r;
+    probe(from, to, ttl, &r);
+    return r.state == (expected == to ? MCF_PROBE_REPLY : MCF_PROBE_EXPIRED) && r.from == expected;
+}
+
+#define LAN(n) "-iface|lan|address=10.0." #n ".1/24|dhcp=server\n"
+#define TRIANGLE(routing, nat, links) "[global]\nversion=1\n" routing "\n[routers]\n" \
+    "r1|R\n" LAN(1) "-iface|a|address=10.0.12.1/30\n-iface|b|address=10.0.13.1/30\n" \
+    "r2|R\n" LAN(2) "-iface|a|address=10.0.12.2/30\n-iface|b|address=10.0.23.1/30\n" \
+    "r3|R\n" LAN(3) "-iface|a|address=10.0.13.2/30\n-iface|b|address=10.0.23.2/30\n" nat \
+    "[switches]\ns1|S\n-iface|intX\n[hosts]\nclient|C\n-iface|int1\nserver|S\n-iface|int1\nother|O\n-iface|int1\n" \
+    "[echo-hosts]\ne1|E\n-iface|int1|address=10.0.1.10/24\n" \
+    "[links]\nr1.lan|s1.intX\nclient.int1|s1.intX\ne1.int1|s1.intX\nserver.int1|r2.lan\nother.int1|r3.lan\n" links
+
+static void lab(const char *text)
+{
+    int ok = mcf_topology_parse(t, text);
+    CHECK(ok);
+    if (!ok) {
+        puts(t->error);
+        exit(1);
+    }
+    ifaces[CLIENT] = mcf_topology_find(t, "client");
+    ifaces[SERVER] = mcf_topology_find(t, "server");
+    ifaces[OTHER] = mcf_topology_find(t, "other");
+    start();
+}
+
+static void test_routing(const char *folder, uint8_t *end)
+{
+    char path[1024];
+    uint8_t p[1600], *mac;
+    mcf_probe r;
+    size_t n;
+    uint32_t given;
+
+    /* The example: every echo host reaches every other through two routers. */
+    snprintf(path, sizeof path, "%s/three-routers.topology", folder);
+    CHECK(mcf_topology_load(t, path));
+    start();
+    static const char *const echo[3] = {"echo1", "echo2", "echo3"};
+    for (uint32_t a = 0; a < 3; a++)
+        for (uint32_t b = 0; b < 3; b++) {
+            uint32_t to = 0x0A00010A + b * 256;
+            CHECK(probe(echo[a], to, 64, &r) == 0 && r.state == MCF_PROBE_REPLY && r.from == to);
+            if (a != b)
+                CHECK(hop(echo[a], to, 1, 0x0A000101 + a * 256) && !hop(echo[a], to, 2, to) && hop(echo[a], to, 3, to));
+        }
+    CHECK(hop("echo1", 0x0A00020A, 2, 0x0A000C02)); /* Router 2, by its side of the link */
+    CHECK(hop("echo1", 0x0A001701, 64, 0x0A001701)); /* any address of a router answers */
+    probe("echo1", 0x0A000901, 64, &r); /* no such network */
+    CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 0 && r.from == 0x0A000101);
+    probe("echo1", 0x0A000263, 64, &r); /* nobody there: Router 2 says so */
+    CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 1 && r.from == 0x0A000C02);
+    probe("echo1", 0x0A000163, 64, &r); /* the same on its own network */
+    CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 1 && r.from == 0x0A00010A);
+
+    /* By hops the direct link is used, however slow; by latency, the faster way. */
+#define SLOW "r1.a|r2.a|delay=50ms\nr1.b|r3.a|delay=10ms\nr2.b|r3.b|delay=10ms\n"
+    lab(TRIANGLE("routing=hops", "", SLOW));
+    probe("e1", 0x0A000201, 64, &r); /* the first one also waits for ARP */
+    CHECK(probe("e1", 0x0A000201, 64, &r) == 100000 && hop("e1", 0x0A000201, 2, 0x0A000201));
+    lab(TRIANGLE("routing=latency", "", SLOW));
+    probe("e1", 0x0A000201, 64, &r);
+    CHECK(probe("e1", 0x0A000201, 64, &r) == 40000);
+    CHECK(hop("e1", 0x0A000201, 2, 0x0A000D02) && hop("e1", 0x0A000201, 3, 0x0A000201));
+    /* Changing a running link changes how long it takes, but not the way. */
+    CHECK(mcf_settings_apply(&mcf_fabric_link(f, mcf_topology_find(t, "r1.b"))->settings, "delay=500ms"));
+    CHECK(probe("e1", 0x0A000201, 64, &r) == 530000 && hop("e1", 0x0A000201, 2, 0x0A000D02));
+    /* With equal delays, the fewest routers win. */
+    lab(TRIANGLE("routing=latency", "", "r1.a|r2.a|delay=20ms\nr1.b|r3.a|delay=10ms\nr2.b|r3.b|delay=10ms\n"));
+    CHECK(hop("e1", 0x0A000201, 2, 0x0A000201));
+    /* Without the link between them, the third router is used. */
+    lab(TRIANGLE("routing=hops", "", "r1.b|r3.a\nr2.b|r3.b\n"));
+    CHECK(hop("e1", 0x0A000201, 2, 0x0A000D02) && hop("e1", 0x0A000201, 3, 0x0A000201));
+    CHECK(hop("e1", 0x0A000C02, 1, 0x0A000101)); /* a network that nothing is linked to */
+    probe("e1", 0x0A000C02, 64, &r);
+    CHECK(r.state == MCF_PROBE_UNREACHABLE);
+
+    /* The internet is behind Router 3. */
+    lab(TRIANGLE("", "-iface|w|nat\n", "r1.a|r2.a\nr1.b|r3.a\nr2.b|r3.b\n"));
+    CHECK(dhcp(CLIENT, 1, 0, 0, &given) == 2 && given == 0x0A000180);
+    int dns = 0; /* and Router 1 offers DNS */
+    for (size_t i = 42 + 240; i + 1 < last[CLIENT].length && last[CLIENT].data[i] != 255; i += 2u + last[CLIENT].data[i + 1])
+        dns |= last[CLIENT].data[i] == 6 && mcf_get32(last[CLIENT].data + i + 2) == 0x0A000101;
+    CHECK(dns);
+    send(CLIENT, p, arp(p, CLIENT, 1, 0x0A000180, 0x0A000101));
+    mac = t->ifaces[mcf_topology_find(t, "r1.lan")].mac;
+    clear();
+    send(CLIENT, p, ip(p, CLIENT, mac, MCF_TCP, 0x0A000180, 0x01010101, 443, 40));
+    CHECK(internet_count == 1 && internet.iface == t->ifaces[mcf_topology_find(t, "r3.w")].device &&
+          internet.data[22] == 62 && intact(internet.data, internet.length));
+    n = ip(p, OTHER, everyone, MCF_TCP, 0x01010101, 0x0A000180, 5555, 40);
+    mcf_fabric_from_internet(f, internet.iface, p, n, now * MS);
+    CHECK(received[CLIENT] == 1 && last[CLIENT].data[22] == 62 && mcf_get32(last[CLIENT].data + 26) == 0x01010101);
+    send(CLIENT, p, ip(p, CLIENT, mac, MCF_UDP, 0x0A000180, 0x0A000101, 53, 41));
+    CHECK(internet_count == 2 && mcf_get32(internet.data + 30) == DNS);
+    n = ip(p, OTHER, everyone, MCF_UDP, DNS, 0x0A000180, 5555, 41);
+    mcf_fabric_from_internet(f, internet.iface, p, n, now * MS);
+    CHECK(received[CLIENT] == 2 && mcf_get32(last[CLIENT].data + 26) == 0x0A000101 &&
+          intact(last[CLIENT].data, last[CLIENT].length));
+    send(CLIENT, p, ip(p, CLIENT, mac, MCF_TCP, 0x0A000180, 0xC0A80001, 443, 40));
+    CHECK(internet_count == 2 && last[CLIENT].data[34] == 3 && last[CLIENT].data[35] == 13);
+
+    /* A VM uses an echo host: ping, and traceroute with UDP or TCP. */
+    mac = t->ifaces[mcf_topology_find(t, "e1")].mac;
+    clear();
+    send(CLIENT, p, arp(p, CLIENT, 1, 0x0A000180, 0x0A00010A));
+    CHECK(received[CLIENT] == 1 && !memcmp(last[CLIENT].data + 22, mac, 6));
+    send(CLIENT, p, n = ip(p, CLIENT, mac, MCF_ICMP, 0x0A000180, 0x0A00010A, 0, 64));
+    CHECK(received[CLIENT] == 2 && last[CLIENT].data[34] == 0 && last[CLIENT].data[22] == 64 &&
+          !memcmp(last[CLIENT].data + 42, p + 42, 56) && intact(last[CLIENT].data, n));
+    for (int i = 0; i < 2; i++) {
+        n = ip(p, CLIENT, mac, i ? MCF_TCP : MCF_UDP, 0x0A000180, 0x0A00010A, i ? 80 : 33434, 40);
+        p[22] = 1; /* the last hop */
+        mcf_put16(p + 24, 0);
+        mcf_put16(p + 24, mcf_checksum(mcf_sum(0, p + 14, 20)));
+        send(CLIENT, p, n);
+        CHECK(received[CLIENT] == 3 + i && last[CLIENT].data[34] == 3 && last[CLIENT].data[35] == 3 &&
+              mcf_get32(last[CLIENT].data + 26) == 0x0A00010A);
+    }
+    /* It is not a router, and does not answer broadcasts. */
+    send(CLIENT, p, ip(p, CLIENT, mac, MCF_ICMP, 0x0A000180, 0x0A000201, 0, 64));
+    send(CLIENT, p, ip(p, CLIENT, mac, MCF_ICMP, 0x0A000180, 0x0A0001FF, 0, 64));
+    CHECK(received[CLIENT] == 4);
+
+    /* Damaged packets, also to the echo host and while it waits for an answer. */
+    memcpy(gateway[0], mac, 6);
+    memcpy(gateway[1], mac, 6);
+    for (int i = 0; end && i < 200000; i++) {
+        if (i % 50 == 0)
+            mcf_fabric_probe(f, mcf_topology_find(t, "e1"), 0x0A000180, 64, now * MS);
+        n = ip(p, CLIENT, mac, MCF_ICMP, 0x0A000180, 0x0A00010A, 0, 8 + (size_t)rand() % 60);
+        static const uint8_t types[] = {0, 3, 8, 11};
+        p[34] = types[rand() % 4];
+        p[42] = (uint8_t)(rand() % 3 ? 0x45 + rand() % 3 : rand());
+        p[51 < n ? 51 : 42] = 1;
+        for (int k = rand() % 3; k > 0; k--)
+            p[34 + (size_t)rand() % (n - 34)] = (uint8_t)rand();
+        mcf_put16(p + 36, 0);
+        mcf_put16(p + 36, mcf_checksum(mcf_sum(0, p + 34, n - 34)));
+        memcpy(end - n, p, n);
+        send(CLIENT, end - n, n);
+    }
+    hostile(end);
+}
+
 int main(int argc, char **argv)
 {
     char path[1024];
@@ -492,6 +654,7 @@ int main(int argc, char **argv)
     CHECK(mcf_topology_load(t, path));
     test_backbone();
     hostile(end);
+    test_routing(argv[1], end);
     mcf_fabric_free(f);
     free(t);
     FINISH();

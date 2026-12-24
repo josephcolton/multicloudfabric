@@ -32,5 +32,8 @@ QList<NetInfo> readNetworks(mcf_vm_manager manager, const QList<NetInfo> &before
 QString ifaceName(const mcf_topology &t, int iface);
 /* The hosts' interfaces, in file order. */
 QList<int> hostIfaces(const mcf_topology &t);
+/* An address as text, such as "10.0.0.1". */
+QString addressText(uint32_t ip);
+bool hasEchoHosts(const mcf_topology &t);
 /* What to call a host: its label, and its interface if it has several. */
 QString hostTitle(const mcf_topology &t, int iface);

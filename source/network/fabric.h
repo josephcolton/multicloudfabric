@@ -33,6 +33,16 @@ typedef struct {
     uint64_t frames_in, frames_out; /* from and to the host */
 } mcf_host_status;
 
+/* The answer to one ping, sent by an echo host. */
+typedef enum { MCF_PROBE_NONE, MCF_PROBE_WAITING, MCF_PROBE_REPLY, MCF_PROBE_EXPIRED,
+               MCF_PROBE_UNREACHABLE } mcf_probe_state;
+typedef struct {
+    mcf_probe_state state;
+    uint32_t from;   /* who answered */
+    int code;        /* for unreachable: the ICMP code */
+    int64_t time_ns; /* the round trip */
+} mcf_probe;
+
 /* The topology must outlive the fabric. internet_dns is where DNS queries
  * sent to a router are passed on to. The seed decides which frames are lost. */
 mcf_fabric *mcf_fabric_new(const mcf_topology *t, const mcf_fabric_callbacks *callbacks,
@@ -54,6 +64,11 @@ int64_t mcf_fabric_next(const mcf_fabric *f); /* INT64_MAX if nothing is waiting
 mcf_pipe *mcf_fabric_link(mcf_fabric *f, int from_iface);
 mcf_pipe *mcf_fabric_path(mcf_fabric *f, int from_iface, int to_iface);
 void mcf_fabric_capture(mcf_fabric *f, int iface, int on);
+
+/* Pings an address from an echo host's interface, with a time to live as used by
+ * traceroute. Replaces the probe before it. */
+void mcf_fabric_probe(mcf_fabric *f, int iface, uint32_t dest, int ttl, int64_t now);
+mcf_probe mcf_fabric_probe_result(const mcf_fabric *f);
 
 /* Forgets what was learned about a host whose cable was pulled. */
 void mcf_fabric_unplugged(mcf_fabric *f, int iface);

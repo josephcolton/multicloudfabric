@@ -72,6 +72,7 @@ private:
     void startNetwork(QString id);
     void stopNetwork();
     void deleteNetwork();
+    void testNetwork();
     void plugIn(QString network, QString iface, QString vm);
     QString placeText(const mcf_vm &vm) const;
     void checkComputer(bool quietly);
@@ -97,6 +98,6 @@ private:
     QLabel *title, *facts, *advice, *problems, *where;
     QPushButton *installed;
     QAction *newAction, *startAction, *shutDownAction, *powerOffAction, *settingsAction,
-            *ejectAction, *imageAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction,
+            *ejectAction, *imageAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction, *testNetAction,
             *startNetAction, *stopNetAction, *deleteNetAction;
 };

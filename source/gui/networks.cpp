@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "gui/networks.h"
 
+#include <algorithm>
+
 #include <QFileInfo>
 
 static void addName(const char *name, void *context)
@@ -73,6 +75,19 @@ QList<int> hostIfaces(const mcf_topology &t)
         if (t.devices[t.ifaces[i].device].type == MCF_HOST && !t.ifaces[i].wildcard)
             hosts.append(i);
     return hosts;
+}
+
+QString addressText(uint32_t ip)
+{
+    char text[16];
+    mcf_format_ip(text, ip);
+    return QString::fromUtf8(text);
+}
+
+bool hasEchoHosts(const mcf_topology &t)
+{
+    return std::any_of(t.devices, t.devices + t.device_count,
+                       [](const mcf_device &d) { return d.type == MCF_ECHO; });
 }
 
 QString hostTitle(const mcf_topology &t, int iface)

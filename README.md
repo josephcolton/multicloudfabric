@@ -37,6 +37,23 @@ A new network is saved as a topology file in the `MCFabric` folder in your docum
 
 MCFabric runs a copy of the file. After editing the file, stop the network and open the file again. Changing delay, loss and other link settings while the network runs still needs `mcfabric-cli`.
 
+## Test a network without virtual machines
+
+An **echo host** is a simulated machine that answers ping and traceroute. [three-routers.topology](docs/examples/three-routers.topology) has three routers, each linked to the other two, with a switch and an echo host on each. The installer puts it in the `MCFabric` folder in your documents.
+
+1. Open it on the **Networks** tab and press **Start**.
+2. Press **Test**, choose two echo hosts, and press **Ping** or **Trace the way**.
+
+Routers find the way to every network themselves. `routing=` in the topology file chooses between the fewest routers (`hops`, the default) and the least delay (`latency`). The routes are worked out when the network starts. See [Routing](docs/topology_format.md#routing).
+
+From scripts:
+
+```text
+mcfabric-cli net start three-routers.topology
+mcfabric-cli net ping three-routers echo1 echo3
+mcfabric-cli net trace three-routers echo1 10.0.2.10
+```
+
 ## Build and test
 
 On Windows, this needs MSYS2 (UCRT64 GCC), CMake, Ninja, Python 3 and libslirp (`mingw-w64-ucrt-x86_64-libslirp`). If libslirp is not installed in MSYS2, set `MCF_SLIRP_ROOT` to the folder that holds it. On Linux, this needs GCC, CMake 3.21 or later, Ninja, Python 3 and libslirp 4.7 or later with its development files. On Ubuntu 26.04, install `gcc libc6-dev cmake ninja-build python3 libslirp-dev`, and `qemu-system-x86 qemu-utils` to run VMs. On Alpine, install `gcc musl-dev cmake ninja python3 libslirp-dev`. Then use the `linux` preset instead of `mingw`.

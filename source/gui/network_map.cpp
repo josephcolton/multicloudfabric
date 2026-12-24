@@ -2,6 +2,7 @@
 #include "gui/network_map.h"
 
 #include <QPainter>
+#include <QSet>
 
 enum { COLUMN = 176, ROW = 94, BOX_WIDTH = 156, BOX_HEIGHT = 60, MARGIN = 12 };
 enum { SCALE = 1000 }; /* columns are kept as whole numbers of thousandths */
@@ -27,24 +28,19 @@ QSize NetworkMap::sizeHint() const
     return {int(columns * COLUMN) + 2 * MARGIN, rows * ROW - (ROW - BOX_HEIGHT) + 2 * MARGIN};
 }
 
-/* Puts everything reached through a device below it, side by side, and the
- * device above their middle. Returns its column. */
-double NetworkMap::place(int device, int depth)
+/* Puts what is below a device there, side by side, and the device above their
+ * middle. Returns its column. */
+double NetworkMap::place(int device, int depth, const QMap<int, QList<int>> &below)
 {
-    const mcf_topology &t = *net.topology;
-    spots[device] = QPoint(0, depth); /* so that a loop does not come back here */
     rows = qMax(rows, depth + 1);
     double first = -1, last = -1;
-    for (int i = 0; i < t.iface_count; i++) {
-        int peer = t.ifaces[i].device == device ? mcf_topology_peer(&t, i) : -1;
-        if (peer < 0 || spots.contains(t.ifaces[peer].device))
-            continue;
-        last = place(t.ifaces[peer].device, depth + 1);
+    for (int other : below.value(device)) {
+        last = place(other, depth + 1, below);
         if (first < 0)
             first = last;
     }
     double column = first < 0 ? columns++ : (first + last) / 2;
-    spots[device].setX(int(column * SCALE));
+    spots[device] = QPoint(int(column * SCALE), depth);
     return column;
 }
 
@@ -66,9 +62,28 @@ void NetworkMap::arrange()
             for (int d = 0; d < t.device_count; d++)
                 if (wanted == 0 ? mcf_is_router(&t, d) : wanted == 1 ? mcf_is_switch(&t, d) : 1)
                     roots.append(d);
-        for (int d : std::as_const(roots))
-            if (!spots.contains(d))
-                place(d, internet ? 1 : 0);
+        /* Below each device goes what is linked to it and is not nearer to the
+         * top already, so routers in a ring end up next to each other. */
+        QSet<int> found;
+        for (int root : std::as_const(roots)) {
+            if (found.contains(root))
+                continue;
+            QMap<int, QList<int>> below;
+            QList<int> queue{root};
+            found.insert(root);
+            while (!queue.isEmpty()) {
+                int device = queue.takeFirst();
+                for (int i = 0; i < t.iface_count; i++) {
+                    int peer = t.ifaces[i].device == device ? mcf_topology_peer(&t, i) : -1;
+                    if (peer < 0 || found.contains(t.ifaces[peer].device))
+                        continue;
+                    found.insert(t.ifaces[peer].device);
+                    below[device].append(t.ifaces[peer].device);
+                    queue.append(t.ifaces[peer].device);
+                }
+            }
+            place(root, internet ? 1 : 0, below);
+        }
     }
     setMinimumSize(sizeHint());
     updateGeometry();
@@ -85,7 +100,7 @@ QPointF NetworkMap::center(int device) const
 static QColor edge(mcf_device_type type)
 {
     return type == MCF_ROUTER || type == MCF_BACKBONE ? QColor("#2b6cb0") :
-           type == MCF_HOST ? QColor("#7a7a7a") : QColor("#8a5a00");
+           type == MCF_HOST ? QColor("#7a7a7a") : type == MCF_ECHO ? QColor("#7b3fa0") : QColor("#8a5a00");
 }
 
 void NetworkMap::drawDevice(QPainter &p, int device)
@@ -113,13 +128,19 @@ void NetworkMap::drawDevice(QPainter &p, int device)
         lines.append(here.isEmpty() ? tr("(no virtual machine)") : here.join(", "));
         if (!addresses.isEmpty())
             lines.append(addresses.join(", "));
+    } else if (d.type == MCF_ECHO) {
+        lines.append(tr("Echo host"));
+        for (int i = 0; i < t.iface_count; i++)
+            if (t.ifaces[i].device == device)
+                lines.append(addressText(t.ifaces[i].address));
     } else {
         lines.append(d.type == MCF_ROUTER ? tr("Router") : d.type == MCF_SWITCH ? tr("Switch") :
                      d.type == MCF_BACKBONE ? tr("Backbone") : tr("Region"));
     }
     p.setPen(QPen(on ? QColor("#2e9e4f") : edge(d.type), d.type == MCF_HOST && !on ? 1.5 : 2.5));
     p.setBrush(palette().base());
-    p.drawRoundedRect(box, d.type == MCF_HOST ? 3 : 14, d.type == MCF_HOST ? 3 : 14);
+    double corner = d.type == MCF_HOST || d.type == MCF_ECHO ? 3 : 14;
+    p.drawRoundedRect(box, corner, corner);
     p.setPen(palette().color(QPalette::Text));
     QFont bold = font();
     bold.setBold(true);
@@ -173,13 +194,19 @@ void NetworkMap::paintEvent(QPaintEvent *)
         }
         p.setPen(plugged ? working : empty);
         p.drawLine(end[0], end[1]);
+        const mcf_iface &a = t.ifaces[side[0]], &b = t.ifaces[side[1]];
+        if (mcf_is_router(&t, a.device) && mcf_is_router(&t, b.device)) {
+            QPointF middle = (end[0] + end[1]) / 2; /* a link between routers: its subnet */
+            if (qAbs(end[0].y() - end[1].y()) < 1)
+                middle.ry() += BOX_HEIGHT / 2.0 + 14; /* there is no room between them */
+            notes.append({middle, QString("%1/%2").arg(addressText(a.address & a.mask)).arg(qPopulationCount(a.mask))});
+            continue;
+        }
         for (int k = 0; k < 2; k++) /* a router's address, next to what it leads to */
-            if (const mcf_iface &x = t.ifaces[side[k]]; x.address) {
-                char ip[16];
-                mcf_format_ip(ip, x.address);
+            if (const mcf_iface &x = t.ifaces[side[k]]; x.address && t.devices[x.device].type != MCF_ECHO) {
                 double down = end[!k].y() >= end[k].y() ? -1 : 1;
                 notes.append({end[!k] + QPointF(0, down * (BOX_HEIGHT / 2.0 + 14)),
-                              QString("%1/%2").arg(ip).arg(qPopulationCount(x.mask))});
+                              QString("%1/%2").arg(addressText(x.address)).arg(qPopulationCount(x.mask))});
             }
     }
     for (const Note &note : std::as_const(notes)) {

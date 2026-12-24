@@ -16,6 +16,7 @@ add_library(mcfabric STATIC
   source/topology/topology.c
   source/network/dhcp.c
   source/network/fabric.c
+  source/network/routing.c
   source/network/shaper.c
   source/network/transport/frame_stream.c
   source/network/transport/wire.c
@@ -74,6 +75,7 @@ if(MCF_GUI)
   set(CMAKE_AUTOMOC ON)
   find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Concurrent Test)
   add_library(mcfabric-ui STATIC
+    source/gui/echo_dialog.cpp
     source/gui/main_window.cpp
     source/gui/network_map.cpp
     source/gui/network_page.cpp

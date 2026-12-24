@@ -42,6 +42,10 @@ static const char usage[] =
     "  net delete NETWORK [--yes]  forget a stopped network; the file is kept\n"
     "  net attach NETWORK HOST VM  plug a stopped VM in at one of the hosts\n"
     "  net detach VM               unplug it, and give it internet access directly\n"
+    "  net ping NETWORK ECHO-HOST TARGET\n"
+    "                              ping an address or device from an echo host\n"
+    "  net trace NETWORK ECHO-HOST TARGET\n"
+    "                              show the routers on the way, like traceroute\n"
     "  link show NETWORK           show every link: its settings, and frames delivered,\n"
     "                              lost on purpose, and dropped\n"
     "  link set NETWORK HOST CHANGE...\n"
@@ -345,6 +349,8 @@ static void print_host(void *context, char *line)
         if (!mcf_vm_find_by_net(&manager, net, "", vm))
             strcpy(vm, "-");
         printf("%-22s %-22s %-16s %-10s %s\n", field[1], field[2], vm, field[3], field[4]);
+    } else if (n == 4 && !strcmp(field[0], "echo")) {
+        printf("%-22s %-22s %-16s %-10s %s\n", field[1], field[2], "(echo host)", "connected", field[3]);
     }
 }
 
@@ -428,7 +434,7 @@ static int capture_command(int argc, char **argv)
 
 static int check_topology(const char *file)
 {
-    static const char *const kinds[] = {"router", "switch", "host", "backbone", "region"};
+    static const char *const kinds[] = {"router", "switch", "host", "backbone", "region", "echo"};
     mcf_topology *t = malloc(sizeof *t);
     char id[MCF_NAME], ip[16];
     int ok = t != NULL, titled = 0;
@@ -443,7 +449,7 @@ static int check_topology(const char *file)
         if (d->type == MCF_REGION && !region)
             continue; /* shown from the host's side */
         if (!titled++)
-            printf("%s\n\n", t->name);
+            printf("%s\nRoutes: %s\n\n", t->name, t->by_latency ? "least delay" : "fewest hops");
         if (x->wildcard)
             continue;
         printf("%-7s %s%s%s", kinds[d->type], d->name, region ? "" : ".", region ? "" : x->name);
@@ -463,6 +469,14 @@ static int check_topology(const char *file)
     }
     free(t);
     return finish(ok, "\n%s has no mistakes.\n", file);
+}
+
+static int print_result(void *context, const char *line)
+{
+    (void)context;
+    puts(line);
+    fflush(stdout);
+    return 1;
 }
 
 static int start_network(const char *file)
@@ -498,6 +512,9 @@ static int net_command(int argc, char **argv)
     if ((argc == 2 || (argc == 3 && !strcmp(argv[2], "--yes"))) && !strcmp(argv[0], "delete"))
         return argc == 2 && !confirm("Forget the network %s and unplug its VMs?", argv[1]) ? 1 :
                finish(mcf_lab_delete(&manager, argv[1]), "Deleted the network '%s'.\n", argv[1]);
+    if (argc == 4 && (!strcmp(argv[0], "ping") || !strcmp(argv[0], "trace")))
+        return finish(mcf_lab_test(&manager, argv[1], argv[2], argv[3], argv[0][0] == 't', print_result, NULL),
+                      "", "");
     if (argc == 4 && !strcmp(argv[0], "attach"))
         return finish(mcf_lab_attach(&manager, argv[1], argv[2], argv[3]), "Attached %s.\n", argv[3]);
     return usage_error("unknown or incomplete 'net' command: ", argc ? argv[0] : "");
