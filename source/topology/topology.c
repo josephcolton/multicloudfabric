@@ -1,0 +1,900 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "topology/topology.h"
+
+#include <ctype.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "common/sha256.h"
+
+enum { MAX_FIELDS = 16, MAX_DELAY_US = 60000000 };
+
+typedef struct {
+    mcf_topology *t;
+    int line, version;
+    const char *folder; /* metrics files are relative to this */
+    int metrics_line[MCF_MAX_DEVICES];
+    int device_line[MCF_MAX_DEVICES], iface_line[MCF_MAX_IFACES], link_line[MCF_MAX_LINKS];
+} parser;
+
+static int fail(parser *p, const char *format, ...)
+{
+    va_list args;
+    int n = p->line ? snprintf(p->t->error, sizeof p->t->error, "line %d: ", p->line) : 0;
+    va_start(args, format);
+    vsnprintf(p->t->error + n, sizeof p->t->error - (size_t)n, format, args);
+    va_end(args);
+    return 0;
+}
+
+static int fail_at(parser *p, int line, const char *format, const char *a, const char *b)
+{
+    p->line = line;
+    return fail(p, format, a, b);
+}
+
+void mcf_format_ip(char out[16], uint32_t ip)
+{
+    snprintf(out, 16, "%u.%u.%u.%u", ip >> 24, ip >> 16 & 255, ip >> 8 & 255, ip & 255);
+}
+
+static int parse_ip(const char *s, uint32_t *out)
+{
+    uint32_t ip = 0;
+    for (int i = 0; i < 4; i++) {
+        unsigned n = 0;
+        int digits = 0;
+        for (; isdigit((unsigned char)*s) && digits < 4; s++, digits++)
+            n = n * 10 + (unsigned)(*s - '0');
+        if (!digits || digits > 3 || n > 255 || *s != (i < 3 ? '.' : '\0'))
+            return 0;
+        s++;
+        ip = ip << 8 | n;
+    }
+    *out = ip;
+    return 1;
+}
+
+static int valid_name(const char *s, size_t limit, int dots)
+{
+    size_t n = strlen(s);
+    if (!n || n >= limit || !isalnum((unsigned char)s[0]) || s[n - 1] == '.')
+        return 0;
+    for (; *s; s++)
+        if (!isalnum((unsigned char)*s) && *s != '-' && *s != '_' && !(dots && *s == '.'))
+            return 0;
+    return 1;
+}
+
+static int find_device(const mcf_topology *t, const char *name)
+{
+    for (int i = 0; i < t->device_count; i++)
+        if (!strcmp(t->devices[i].name, name))
+            return i;
+    return -1;
+}
+
+static int find_iface(const mcf_topology *t, int device, const char *name)
+{
+    for (int i = 0; i < t->iface_count; i++)
+        if (t->ifaces[i].device == device && !strcmp(t->ifaces[i].name, name))
+            return i;
+    return -1;
+}
+
+int mcf_topology_find(const mcf_topology *t, const char *name)
+{
+    char device[MCF_DEVICE_NAME + MCF_IFACE_NAME + 1];
+    int d = find_device(t, name), only = -1;
+    if (d >= 0) {
+        for (int i = 0; i < t->iface_count; i++)
+            if (t->ifaces[i].device == d && !t->ifaces[i].wildcard) {
+                if (only >= 0)
+                    return -1;
+                only = i;
+            }
+        return only;
+    }
+    const char *dot = strrchr(name, '.');
+    if (!dot || strlen(name) >= sizeof device)
+        return -1;
+    memcpy(device, name, (size_t)(dot - name));
+    device[dot - name] = '\0';
+    d = find_device(t, device);
+    return d < 0 ? -1 : find_iface(t, d, dot + 1);
+}
+
+int mcf_topology_peer(const mcf_topology *t, int iface)
+{
+    int link = t->ifaces[iface].link;
+    if (link < 0)
+        return -1;
+    return t->links[link].a == iface ? t->links[link].b : t->links[link].a;
+}
+
+int mcf_is_router(const mcf_topology *t, int device)
+{
+    return t->devices[device].type == MCF_ROUTER || t->devices[device].type == MCF_BACKBONE;
+}
+
+int mcf_is_switch(const mcf_topology *t, int device)
+{
+    return t->devices[device].type == MCF_SWITCH || t->devices[device].type == MCF_REGION;
+}
+
+int mcf_topology_region(const mcf_topology *t, const char *name)
+{
+    int d = find_device(t, name);
+    if (d < 0 || t->devices[d].type != MCF_REGION)
+        return -1;
+    return mcf_topology_peer(t, find_iface(t, d, "gateway"));
+}
+
+static int add_iface(parser *p, int device, const char *name)
+{
+    mcf_topology *t = p->t;
+    if (t->iface_count == MCF_MAX_IFACES)
+        return fail(p, "there are more than %d interfaces", MCF_MAX_IFACES) - 1;
+    int i = t->iface_count++;
+    mcf_iface *f = &t->ifaces[i];
+    memset(f, 0, sizeof *f);
+    f->device = device;
+    f->link = -1;
+    strcpy(f->name, name);
+    p->iface_line[i] = p->line;
+    return i;
+}
+
+/* Divides a line into fields, without its comment. */
+static int split(char *line, char **field)
+{
+    int n = 0;
+    line[strcspn(line, "#")] = '\0';
+    for (char *s = line; s && n < MAX_FIELDS; n++) {
+        char *next = strchr(s, '|');
+        if (next)
+            *next++ = '\0';
+        while (isspace((unsigned char)*s))
+            s++;
+        char *end = s + strlen(s);
+        while (end > s && isspace((unsigned char)end[-1]))
+            *--end = '\0';
+        field[n] = s;
+        s = next;
+    }
+    return n == 1 && !field[0][0] ? 0 : n;
+}
+
+/* --- Devices ----------------------------------------------------------- */
+
+static int parse_mac(const char *s, uint8_t mac[6])
+{
+    for (int i = 0; i < 6; i++) {
+        if (!isxdigit((unsigned char)s[0]) || !isxdigit((unsigned char)s[1]) ||
+            s[2] != (i < 5 ? ':' : '\0'))
+            return 0;
+        mac[i] = (uint8_t)strtoul((char[]){s[0], s[1], 0}, NULL, 16);
+        s += 3;
+    }
+    return !(mac[0] & 1);
+}
+
+static int parse_address(parser *p, mcf_iface *f, const char *value)
+{
+    char ip[32];
+    const char *slash = strchr(value, '/');
+    char *end;
+    if (slash && (size_t)(slash - value) < sizeof ip && isdigit((unsigned char)slash[1])) {
+        memcpy(ip, value, (size_t)(slash - value));
+        ip[slash - value] = '\0';
+        unsigned long prefix = strtoul(slash + 1, &end, 10);
+        if (parse_ip(ip, &f->address) && !*end && prefix >= 8 && prefix <= 30) {
+            f->mask = 0xFFFFFFFFu << (32 - prefix);
+            uint32_t host = f->address & ~f->mask;
+            unsigned top = f->address >> 24;
+            if (host == 0 || host == ~f->mask)
+                return fail(p, "%s is the network or broadcast address of its subnet; "
+                               "choose another", ip);
+            if (top == 0 || top == 127 || top >= 224)
+                return fail(p, "%s is not an address that devices can use", ip);
+            return 1;
+        }
+    }
+    return fail(p, "'%s' is not a valid address; write it like 192.168.0.1/24, with a "
+                   "prefix from 8 to 30", value);
+}
+
+static int parse_range(parser *p, mcf_iface *f, const char *value)
+{
+    char first[32];
+    const char *dash = strchr(value, '-');
+    if (dash && (size_t)(dash - value) < sizeof first) {
+        memcpy(first, value, (size_t)(dash - value));
+        first[dash - value] = '\0';
+        if (parse_ip(first, &f->first) && parse_ip(dash + 1, &f->last) && f->first <= f->last)
+            return 1;
+    }
+    return fail(p, "'%s' is not a valid range; write it like 192.168.0.100-192.168.0.200", value);
+}
+
+/* Settings of a router interface or a region. The MAC address is made from
+ * 'full_name' unless one is given. */
+static int parse_router_iface(parser *p, mcf_iface *f, const char *full_name, int region,
+                              char **field, int count)
+{
+    int has_mac = 0;
+    for (int k = 2; k < count; k++) {
+        char *value = strchr(field[k], '=');
+        if (!strcmp(field[k], "nat")) {
+            f->nat = 1;
+            continue;
+        }
+        if (value)
+            *value++ = '\0';
+        if (value && !strcmp(field[k], "address")) {
+            if (!parse_address(p, f, value))
+                return 0;
+        } else if (value && !strcmp(field[k], "range")) {
+            if (!parse_range(p, f, value))
+                return 0;
+        } else if (value && !strcmp(field[k], "dhcp") &&
+                   (!strcmp(value, "server") || !strcmp(value, "off"))) {
+            f->dhcp = value[0] == 's';
+        } else if (value && !strcmp(field[k], "mac")) {
+            if (!parse_mac(value, f->mac))
+                return fail(p, "'%s' is not a valid MAC address for a device", value);
+            has_mac = 1;
+        } else {
+            return fail(p, "'%s%s%s' is not a valid interface setting", field[k],
+                        value ? "=" : "", value ? value : "");
+        }
+    }
+    if (region && !f->address)
+        return fail(p, "a region needs 'address='");
+    if (!region && !f->nat == !f->address)
+        return fail(p, "a router interface needs either 'address=' or 'nat'");
+    if (!region && f->nat && (f->dhcp || f->first))
+        return fail(p, "'nat' cannot be combined with DHCP settings");
+    if (f->address && f->first) {
+        uint32_t net = f->address & f->mask, end = net | ~f->mask;
+        if (f->first <= net || f->last >= end)
+            return fail(p, "the DHCP range is outside the interface's subnet");
+        if (f->address >= f->first && f->address <= f->last)
+            return fail(p, "the DHCP range contains the router's own address");
+    } else if (f->dhcp) {
+        /* The upper half of the subnet, or all of it if the router is there. */
+        uint32_t net = f->address & f->mask, end = net | ~f->mask;
+        f->first = net + (end - net + 1) / 2;
+        f->last = end - 1;
+        if (f->address == f->first)
+            f->first++;
+        else if (f->address > f->first)
+            f->last = f->address - 1;
+        if (f->first > f->last)
+            return fail(p, "this subnet is too small for a default DHCP range; add 'range='");
+    }
+    if (!has_mac) {
+        uint8_t hash[32];
+        mcf_sha256(full_name, strlen(full_name), hash);
+        memcpy(f->mac, "\x02\x4D\x43", 3);
+        memcpy(f->mac + 3, hash, 3);
+    }
+    return 1;
+}
+
+static int parse_iface(parser *p, int device, char **field, int count)
+{
+    mcf_topology *t = p->t;
+    size_t n;
+    if (count < 2 || !valid_name(field[1], MCF_IFACE_NAME, 0))
+        return fail(p, "an interface needs a name of up to %d letters and digits",
+                    MCF_IFACE_NAME - 1);
+    if (find_iface(t, device, field[1]) >= 0)
+        return fail(p, "'%s' already has an interface named '%s'", t->devices[device].name, field[1]);
+    int i = add_iface(p, device, field[1]);
+    if (i < 0)
+        return 0;
+    mcf_iface *f = &t->ifaces[i];
+    n = strlen(f->name);
+    if (t->devices[device].type == MCF_SWITCH && n > 1 && f->name[n - 1] == 'X')
+        f->wildcard = 1;
+    if (mcf_is_router(t, device)) {
+        char name[MCF_DEVICE_NAME + MCF_IFACE_NAME + 1];
+        snprintf(name, sizeof name, "%s.%s", t->devices[device].name, f->name);
+        return parse_router_iface(p, f, name, 0, field, count);
+    }
+    if (count > 2)
+        return fail(p, "'%s' is not a setting for this kind of device", field[2]);
+    return 1;
+}
+
+/* --- Links and reservations --------------------------------------------- */
+
+/* Resolves an interface, creating the next port if it is a wildcard. */
+static int link_end(parser *p, const char *name)
+{
+    mcf_topology *t = p->t;
+    int i = strchr(name, '.') ? mcf_topology_find(t, name) : -1;
+    if (i < 0)
+        return fail(p, "there is no interface '%s'", name) - 1;
+    if (t->ifaces[i].wildcard) {
+        char next[MCF_IFACE_NAME + 12];
+        int device = t->ifaces[i].device, prefix = (int)strlen(t->ifaces[i].name) - 1;
+        for (int n = 1;; n++) {
+            snprintf(next, sizeof next, "%.*s%d", prefix, t->ifaces[i].name, n);
+            if (strlen(next) >= MCF_IFACE_NAME)
+                return fail(p, "there are too many ports on '%s'", t->devices[device].name) - 1;
+            if (find_iface(t, device, next) < 0)
+                return add_iface(p, device, next);
+        }
+    }
+    if (t->ifaces[i].link >= 0)
+        return fail(p, "'%s' is already connected", name) - 1;
+    if (t->ifaces[i].nat)
+        return fail(p, "'%s' provides internet access, so it cannot be linked", name) - 1;
+    return i;
+}
+
+/* Reads a number followed by one of the units, and scales it. */
+static int with_unit(const char *s, const char *const units[], const double scales[], double *out)
+{
+    char *end;
+    if (!isdigit((unsigned char)s[0]))
+        return 0;
+    double n = strtod(s, &end);
+    for (int i = 0; units[i]; i++)
+        if (!strcmp(end, units[i])) {
+            *out = n * scales[i];
+            return *out < 1e15;
+        }
+    return 0;
+}
+
+int mcf_settings_apply(mcf_link_settings *s, const char *setting)
+{
+    static const char *const times[] = {"us", "ms", "s", NULL};
+    static const double time_scale[] = {1, 1000, 1000000};
+    static const char *const rates[] = {"kbps", "mbps", "gbps", NULL};
+    static const double rate_scale[] = {1e3, 1e6, 1e9};
+    static const char *const percent[] = {"%", NULL};
+    static const double percent_scale[] = {0.01};
+    const char *value = strchr(setting, '=');
+    size_t n = value ? (size_t)(value - setting) : 0;
+    double x = 0;
+    if (!value++)
+        return 0;
+    if (n == 5 && !memcmp(setting, "delay", n)) {
+        if (!with_unit(value, times, time_scale, &x) || x > MAX_DELAY_US)
+            return 0;
+        s->delay_us = (uint64_t)(x + 0.5);
+    } else if (n == 3 && !memcmp(setting, "rtt", n)) {
+        if (!with_unit(value, times, time_scale, &x) || x > 2 * MAX_DELAY_US)
+            return 0;
+        s->delay_us = (uint64_t)(x / 2 + 0.5);
+    } else if (n == 6 && !memcmp(setting, "jitter", n)) {
+        if (!with_unit(value, times, time_scale, &x) || x > MAX_DELAY_US)
+            return 0;
+        s->jitter_us = (uint64_t)(x + 0.5);
+    } else if (n == 4 && !memcmp(setting, "loss", n)) {
+        if (!with_unit(value, percent, percent_scale, &x) || x > 1)
+            return 0;
+        s->loss = x;
+    } else if (n == 9 && !memcmp(setting, "bandwidth", n)) {
+        if (strcmp(value, "unlimited") != 0 && (!with_unit(value, rates, rate_scale, &x) || x < 1000))
+            return 0;
+        s->bandwidth_bps = (uint64_t)(x + 0.5);
+    } else if (n == 5 && !memcmp(setting, "queue", n)) {
+        if (!with_unit(value, times, time_scale, &x) || x < 1 || x > MAX_DELAY_US)
+            return 0;
+        s->queue_us = (uint64_t)(x + 0.5);
+    } else {
+        return 0;
+    }
+    s->impaired = s->delay_us || s->jitter_us || s->bandwidth_bps || s->loss > 0;
+    return 1;
+}
+
+void mcf_settings_format(char *out, size_t size, const mcf_link_settings *s)
+{
+    size_t n = 0;
+    snprintf(out, size, "no impairment");
+    if (s->delay_us)
+        n += (size_t)snprintf(out + n, size - n, "delay=%gms ", (double)s->delay_us / 1000);
+    if (s->jitter_us && n < size)
+        n += (size_t)snprintf(out + n, size - n, "jitter=%gms ", (double)s->jitter_us / 1000);
+    if (s->loss > 0 && n < size)
+        n += (size_t)snprintf(out + n, size - n, "loss=%g%% ", s->loss * 100);
+    if (s->bandwidth_bps && n < size)
+        n += (size_t)snprintf(out + n, size - n, "bandwidth=%gmbps ", (double)s->bandwidth_bps / 1e6);
+    if (s->queue_us && n < size)
+        n += (size_t)snprintf(out + n, size - n, "queue=%gms ", (double)s->queue_us / 1000);
+    if (n && n < size)
+        out[n - 1] = '\0';
+}
+
+/* Applies the settings that follow the two ends of a link or path. */
+static int parse_settings(parser *p, mcf_link_settings *s, char **field, int count)
+{
+    int delays = 0;
+    for (int i = 0; i < count; i++) {
+        if (!mcf_settings_apply(s, field[i]))
+            return fail(p, "'%s' is not a valid link setting", field[i]);
+        delays += !strncmp(field[i], "delay=", 6) || !strncmp(field[i], "rtt=", 4);
+    }
+    return delays < 2 || fail(p, "use only one of 'delay' and 'rtt'");
+}
+
+static int add_link(parser *p, int a, int b)
+{
+    mcf_topology *t = p->t;
+    if (t->link_count == MCF_MAX_LINKS)
+        return fail(p, "there are more than %d links", MCF_MAX_LINKS);
+    mcf_link *link = &t->links[t->link_count];
+    memset(link, 0, sizeof *link);
+    link->a = a;
+    link->b = b;
+    p->link_line[t->link_count] = p->line;
+    t->ifaces[a].link = t->ifaces[b].link = t->link_count++;
+    return 1;
+}
+
+static int parse_link(parser *p, char **field, int count)
+{
+    int a, b;
+    if (count < 2)
+        return fail(p, "a link joins two interfaces, like client.int1|s1.int1");
+    if ((a = link_end(p, field[0])) < 0 || (b = link_end(p, field[1])) < 0)
+        return 0;
+    if (a == b)
+        return fail(p, "'%s' cannot be linked to itself", field[0]);
+    return add_link(p, a, b) &&
+           parse_settings(p, &p->t->links[p->t->link_count - 1].settings, field + 2, count - 2);
+}
+
+/* --- Backbones ------------------------------------------------------------- */
+
+static int add_device(parser *p, mcf_device_type type, const char *name, const char *label);
+
+static int parse_region(parser *p, int backbone, char **field, int count)
+{
+    mcf_topology *t = p->t;
+    char name[MCF_IFACE_NAME];
+    int region, up, down;
+    if (count < 2)
+        return fail(p, "write a region like -region|aws.us-east-1|address=10.1.0.1/24|dhcp=server");
+    if (t->region_count == MCF_MAX_REGIONS)
+        return fail(p, "there are more than %d regions", MCF_MAX_REGIONS);
+    snprintf(name, sizeof name, "r%d", t->region_count + 1);
+    if ((region = add_device(p, MCF_REGION, field[1], field[1])) < 0 ||
+        (up = add_iface(p, region, "gateway")) < 0 || (down = add_iface(p, region, "intX")) < 0)
+        return 0;
+    t->ifaces[down].wildcard = 1;
+    if ((down = add_iface(p, backbone, name)) < 0)
+        return 0;
+    t->ifaces[down].region = t->region_count++;
+    return parse_router_iface(p, &t->ifaces[down], field[1], 1, field, count) &&
+           add_link(p, down, up);
+}
+
+/* The backbone's interface for one of its own regions. */
+static int own_region(parser *p, int backbone, const char *name)
+{
+    int i = mcf_topology_region(p->t, name);
+    if (i < 0 || p->t->ifaces[i].device != backbone)
+        return fail(p, "there is no region '%s' in '%s'", name, p->t->devices[backbone].name) - 1;
+    return i;
+}
+
+static int parse_path(parser *p, int backbone, char **field, int count)
+{
+    mcf_topology *t = p->t;
+    int a, b;
+    if (count < 4)
+        return fail(p, "write a path like -path|aws.us-east-1|gcp.us-east1|rtt=20ms");
+    if ((a = own_region(p, backbone, field[1])) < 0 || (b = own_region(p, backbone, field[2])) < 0)
+        return 0;
+    if (a == b)
+        return fail(p, "a path needs two different regions");
+    a = t->ifaces[a].region;
+    b = t->ifaces[b].region;
+    mcf_region_path *ends[2] = {&t->paths[a][b], &t->paths[b][a]};
+    for (int k = 0; k < 2; k++) {
+        if (!parse_settings(p, &ends[k]->settings, field + 3, count - 3))
+            return 0;
+        for (int i = 3; i < count; i++) {
+            ends[k]->has_delay |= field[i][0] == 'd' || field[i][0] == 'r';
+            ends[k]->has_bandwidth |= field[i][0] == 'b';
+        }
+    }
+    return 1;
+}
+
+/* Finds "name=number" among comma-separated values. */
+static int metric(const char *s, const char *name, double *out)
+{
+    size_t n = strlen(name);
+    while (s) {
+        char *end;
+        if (!strncmp(s, name, n) && s[n] == '=') {
+            s += n + 1;
+            if (!isdigit((unsigned char)*s))
+                return 0;
+            *out = strtod(s, &end);
+            return *out < 1e12 && (*end == ',' || *end == '\0' || isspace((unsigned char)*end));
+        }
+        s = strchr(s, ',');
+        if (s)
+            s++;
+    }
+    return 0;
+}
+
+static int read_metrics(parser *p, FILE *f, const char *name, int backbone, double delay_us,
+                        double bandwidth_bps)
+{
+    mcf_topology *t = p->t;
+    char line[1024], *field[MAX_FIELDS + 1];
+    int edges = 0, number = 0;
+    while (fgets(line, sizeof line, f)) {
+        double delay, bandwidth;
+        number++;
+        int count = split(line, field);
+        if (count == 1 && field[0][0] == '[')
+            edges = !strcmp(field[0], "[edges]");
+        if (!edges || count < 2)
+            continue;
+        int a = mcf_topology_region(t, field[0]), b = mcf_topology_region(t, field[1]);
+        if (a < 0 || b < 0 || a == b || t->ifaces[a].device != backbone ||
+            t->ifaces[b].device != backbone)
+            continue;
+        if (count != 3 || !metric(field[2], "delay", &delay) ||
+            !metric(field[2], "bandwidth", &bandwidth))
+            return fail(p, "line %d of %s needs a valid delay and bandwidth", number, name);
+        delay = delay * delay_us + 0.5;
+        bandwidth = bandwidth * bandwidth_bps + 0.5;
+        if (delay > MAX_DELAY_US || bandwidth < 1000 || bandwidth > 1e15)
+            return fail(p, "line %d of %s has a delay or bandwidth that is out of range", number, name);
+        mcf_region_path *path = &t->paths[t->ifaces[a].region][t->ifaces[b].region];
+        path->settings.delay_us = (uint64_t)delay;
+        path->settings.bandwidth_bps = (uint64_t)bandwidth;
+        path->settings.impaired = 1;
+        path->has_delay = path->has_bandwidth = 1;
+    }
+    return 1;
+}
+
+static int parse_metrics(parser *p, int backbone, char **field, int count)
+{
+    mcf_topology *t = p->t;
+    double delay = 0, bandwidth = 0;
+    int absolute, ok = 1;
+    if (count == 4)
+        for (int i = 2; i < 4; i++) {
+            if (!strcmp(field[i], "delay=rtt-ms"))
+                delay = 500;
+            else if (!strcmp(field[i], "delay=oneway-ms"))
+                delay = 1000;
+            else if (!strcmp(field[i], "bandwidth=kbps"))
+                bandwidth = 1e3;
+            else if (!strcmp(field[i], "bandwidth=mbps"))
+                bandwidth = 1e6;
+            else if (!strcmp(field[i], "bandwidth=gbps"))
+                bandwidth = 1e9;
+        }
+    if (delay <= 0 || bandwidth <= 0)
+        return fail(p, "write metrics like -metrics|file.metrics|delay=rtt-ms|bandwidth=kbps");
+    if (p->metrics_line[backbone])
+        return fail(p, "'%s' already has a metrics file", t->devices[backbone].name);
+    if (t->metrics_count == MCF_MAX_METRICS)
+        return fail(p, "there are more than %d metrics files", MCF_MAX_METRICS);
+    p->metrics_line[backbone] = p->line;
+    absolute = field[1][0] == '/' || field[1][0] == '\\' || (field[1][0] && field[1][1] == ':');
+    char *path = t->metrics[t->metrics_count++];
+    if (snprintf(path, sizeof t->metrics[0], "%s%s", absolute ? "" : p->folder, field[1]) >=
+        (int)sizeof t->metrics[0])
+        return fail(p, "the path of the metrics file is too long");
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return fail(p, "the metrics file '%s' cannot be opened", path);
+    ok = read_metrics(p, f, field[1], backbone, delay, bandwidth);
+    fclose(f);
+    return ok;
+}
+
+/* Every pair must be known, so that a misspelled region is not simply fast. */
+static int check_metrics(parser *p)
+{
+    mcf_topology *t = p->t;
+    for (int a = 0; a < t->iface_count; a++)
+        for (int b = 0; b < t->iface_count; b++) {
+            const mcf_iface *x = &t->ifaces[a], *y = &t->ifaces[b];
+            if (a == b || x->device != y->device || !p->metrics_line[x->device])
+                continue;
+            const mcf_region_path *path = &t->paths[x->region][y->region];
+            if (!path->has_delay || !path->has_bandwidth)
+                return fail_at(p, p->metrics_line[x->device],
+                               "the metrics file has no entry from '%s' to '%s'; check the "
+                               "names, or add a -path line with a delay and bandwidth",
+                               t->devices[t->ifaces[mcf_topology_peer(t, a)].device].name,
+                               t->devices[t->ifaces[mcf_topology_peer(t, b)].device].name);
+        }
+    return 1;
+}
+
+static int parse_reservation(parser *p, int router, char **field, int count)
+{
+    mcf_topology *t = p->t;
+    if (t->reservation_count == MCF_MAX_RESERVATIONS)
+        return fail(p, "there are more than %d reservations", MCF_MAX_RESERVATIONS);
+    mcf_reservation *r = &t->reservations[t->reservation_count];
+    if (count != 3 || !parse_ip(field[2], &r->address))
+        return fail(p, "write a reservation like -reserve|server.int1|192.168.0.10");
+    r->router = router;
+    r->host_iface = mcf_topology_find(t, field[1]);
+    if (r->host_iface < 0 || t->devices[t->ifaces[r->host_iface].device].type != MCF_HOST)
+        return fail(p, "there is no host interface '%s'", field[1]);
+    r->router_iface = -1;
+    for (int i = 0; i < t->iface_count; i++) {
+        const mcf_iface *f = &t->ifaces[i];
+        if (f->device == router && f->address && !((f->address ^ r->address) & f->mask))
+            r->router_iface = i;
+    }
+    if (r->router_iface < 0 || !t->ifaces[r->router_iface].dhcp)
+        return fail(p, "%s is not in a subnet where '%s' runs DHCP", field[2],
+                    t->devices[router].name);
+    const mcf_iface *f = &t->ifaces[r->router_iface];
+    if (r->address >= f->first && r->address <= f->last)
+        return fail(p, "%s is inside the DHCP range; reserve an address outside it", field[2]);
+    if (r->address == f->address || r->address == (f->address & f->mask) ||
+        r->address == (f->address | ~f->mask))
+        return fail(p, "%s cannot be given to a host", field[2]);
+    for (int i = 0; i < t->reservation_count; i++)
+        if (t->reservations[i].address == r->address ||
+            t->reservations[i].host_iface == r->host_iface)
+            return fail(p, "this address or host already has a reservation");
+    /* Checked against the wiring once the links are known. */
+    p->t->reservation_count++;
+    return 1;
+}
+
+/* --- Whole file ------------------------------------------------------------ */
+
+static int add_device(parser *p, mcf_device_type type, const char *name, const char *label)
+{
+    mcf_topology *t = p->t;
+    if (!valid_name(name, MCF_DEVICE_NAME, 1))
+        return fail(p, "'%s' is not a valid device; write name|Description, with a name of up "
+                       "to %d letters, digits, dots and hyphens", name, MCF_DEVICE_NAME - 1) - 1;
+    /* Names become file names, which ignore case on Windows. */
+    for (int i = 0; i < t->device_count; i++) {
+        const char *a = t->devices[i].name, *b = name;
+        while (*a && tolower((unsigned char)*a) == tolower((unsigned char)*b))
+            a++, b++;
+        if (!*a && !*b)
+            return fail(p, "there is already a device named '%s'", t->devices[i].name) - 1;
+    }
+    if (t->device_count == MCF_MAX_DEVICES)
+        return fail(p, "there are more than %d devices", MCF_MAX_DEVICES) - 1;
+    int d = t->device_count++;
+    t->devices[d].type = type;
+    strcpy(t->devices[d].name, name);
+    snprintf(t->devices[d].label, sizeof t->devices[d].label, "%.80s", label);
+    p->device_line[d] = p->line;
+    return d;
+}
+
+/* Links and reservations can name devices that come later in the file, so
+ * the first pass reads devices, the second links and metrics, and the third
+ * reservations and paths. */
+static int parse_line(parser *p, int pass, char *section, int *device, char *line)
+{
+    static const char *const kinds[] = {"routers", "switches", "hosts", "backbones"};
+    mcf_topology *t = p->t;
+    char *field[MAX_FIELDS + 1];
+    int count = split(line, field), type = -1;
+    if (!count)
+        return 1;
+    if (field[0][0] == '[') {
+        size_t n = strlen(field[0]);
+        *device = -1;
+        if (count > 1 || field[0][n - 1] != ']' || n > 20)
+            return fail(p, "'%s' is not a valid section", field[0]);
+        memcpy(section, field[0] + 1, n - 2);
+        section[n - 2] = '\0';
+        for (int i = 0; i < 4; i++)
+            if (!strcmp(section, kinds[i]))
+                return 1;
+        if (strcmp(section, "global") != 0 && strcmp(section, "links") != 0)
+            return fail(p, "there is no section called '%s'", section);
+        return 1;
+    }
+    if (!section[0])
+        return fail(p, "a section such as [global] must come first");
+    if (!strcmp(section, "global")) {
+        if (pass != 0)
+            return 1;
+        if (count == 1 && !strncmp(field[0], "name=", 5)) {
+            snprintf(t->name, sizeof t->name, "%.80s", field[0] + 5);
+            return 1;
+        }
+        if (count == 1 && !strncmp(field[0], "version=", 8)) {
+            if (strcmp(field[0] + 8, "1") != 0)
+                return fail(p, "version '%s' is not supported; this program reads version 1",
+                            field[0] + 8);
+            p->version = 1;
+            return 1;
+        }
+        return fail(p, "'%s' is not a global setting", field[0]);
+    }
+    if (!strcmp(section, "links"))
+        return pass != 1 || parse_link(p, field, count);
+
+    for (int i = 0; i < 4; i++)
+        if (!strcmp(section, kinds[i]))
+            type = i;
+    if (field[0][0] != '-') {
+        if (pass != 0) {
+            *device = find_device(t, field[0]);
+            return 1;
+        }
+        if (count > 2)
+            return fail(p, "write a device as name|Description");
+        *device = add_device(p, (mcf_device_type)type, field[0], count > 1 ? field[1] : field[0]);
+        return *device >= 0;
+    }
+    if (*device < 0)
+        return fail(p, "'%s' must follow the device it belongs to", field[0]);
+    if (type == MCF_BACKBONE) {
+        if (!strcmp(field[0], "-region"))
+            return pass != 0 || parse_region(p, *device, field, count);
+        if (!strcmp(field[0], "-metrics"))
+            return pass != 1 || parse_metrics(p, *device, field, count);
+        if (!strcmp(field[0], "-path"))
+            return pass != 2 || parse_path(p, *device, field, count);
+    } else if (!strcmp(field[0], "-iface"))
+        return pass != 0 || parse_iface(p, *device, field, count);
+    if (!strcmp(field[0], "-reserve") && (type == MCF_ROUTER || type == MCF_BACKBONE))
+        return pass != 2 || parse_reservation(p, *device, field, count);
+    return fail(p, "'%s' is not a setting for this kind of device", field[0]);
+}
+
+static int lan_root(mcf_topology *t, int i)
+{
+    while (t->ifaces[i].lan != i)
+        i = t->ifaces[i].lan;
+    return i;
+}
+
+/* Works out which interfaces share a network, and checks the whole design. */
+static int check(parser *p)
+{
+    mcf_topology *t = p->t;
+    int first_port[MCF_MAX_DEVICES];
+    for (int i = 0; i < t->device_count; i++)
+        first_port[i] = -1;
+    for (int i = 0; i < t->iface_count; i++) {
+        int d = t->ifaces[i].device;
+        t->ifaces[i].lan = i;
+        if (!mcf_is_switch(t, d))
+            continue;
+        if (first_port[d] < 0)
+            first_port[d] = i;
+        t->ifaces[i].lan = first_port[d];
+    }
+    for (int i = 0; i < t->link_count; i++) {
+        int a = lan_root(t, t->links[i].a), b = lan_root(t, t->links[i].b);
+        if (a == b)
+            return fail_at(p, p->link_line[i],
+                           "the link between '%s' and '%s' makes a loop, which would flood "
+                           "the network",
+                           t->devices[t->ifaces[t->links[i].a].device].name,
+                           t->devices[t->ifaces[t->links[i].b].device].name);
+        t->ifaces[b].lan = a;
+    }
+    for (int i = 0; i < t->iface_count; i++)
+        t->ifaces[i].lan = lan_root(t, i);
+    for (int i = 0; i < t->iface_count; i++) {
+        const mcf_iface *f = &t->ifaces[i];
+        if (!mcf_is_router(t, f->device) || !f->address)
+            continue;
+        for (int k = 0; k < i; k++) {
+            const mcf_iface *g = &t->ifaces[k];
+            const char *a = t->devices[g->device].name, *b = t->devices[f->device].name;
+            if (!mcf_is_router(t, g->device) || !g->address)
+                continue;
+            if (!((f->address ^ g->address) & f->mask & g->mask))
+                return fail_at(p, p->iface_line[i], "this subnet overlaps another one on "
+                                                    "'%s'; every network needs its own", a, "");
+            if (f->lan == g->lan)
+                return fail_at(p, p->iface_line[i], "routers '%s' and '%s' share a network, "
+                                                    "which is not supported yet", a, b);
+            if (!memcmp(f->mac, g->mac, 6))
+                return fail_at(p, p->iface_line[i], "'%s' and '%s' have the same MAC address; "
+                                                    "set another with 'mac='", a, b);
+        }
+    }
+    for (int i = 0; i < t->device_count; i++) {
+        int nats = 0;
+        for (int k = 0; k < t->iface_count; k++)
+            nats += t->ifaces[k].device == i && t->ifaces[k].nat;
+        if (nats > 1 && t->devices[i].type == MCF_ROUTER)
+            return fail_at(p, p->device_line[i], "'%s' has more than one 'nat' interface",
+                           t->devices[i].name, "");
+    }
+    p->line = 0;
+    for (int i = 0; i < t->reservation_count; i++) {
+        const mcf_reservation *r = &t->reservations[i];
+        char ip[16];
+        mcf_format_ip(ip, r->address);
+        if (t->ifaces[r->host_iface].lan != t->ifaces[r->router_iface].lan)
+            return fail(p, "%s is reserved for '%s', but that host is on another network", ip,
+                        t->devices[t->ifaces[r->host_iface].device].name);
+    }
+    return check_metrics(p);
+}
+
+static int parse_in(mcf_topology *t, const char *text, const char *folder)
+{
+    memset(t, 0, sizeof *t);
+    parser *p = calloc(1, sizeof *p);
+    if (!p)
+        return 0;
+    p->t = t;
+    p->folder = folder;
+    int ok = 1;
+    for (int pass = 0; ok && pass < 3; pass++) {
+        char section[24] = "", line[1024];
+        int device = -1;
+        const char *s = text;
+        if (!strncmp(s, "\xEF\xBB\xBF", 3))
+            s += 3; /* some Windows editors mark UTF-8 files like this */
+        for (p->line = 1; ok && *s; p->line++) {
+            size_t n = strcspn(s, "\n");
+            if (n >= sizeof line) {
+                ok = fail(p, "the line is too long");
+                break;
+            }
+            memcpy(line, s, n);
+            line[n] = '\0';
+            ok = parse_line(p, pass, section, &device, line);
+            s += n + (s[n] == '\n');
+        }
+    }
+    if (ok) {
+        p->line = 0;
+        ok = p->version ? check(p) : fail(p, "'version=1' is missing from [global]");
+    }
+    free(p);
+    return ok;
+}
+
+int mcf_topology_parse(mcf_topology *t, const char *text) { return parse_in(t, text, ""); }
+
+int mcf_topology_load(mcf_topology *t, const char *path)
+{
+    enum { LIMIT = 1 << 20 };
+    memset(t, 0, sizeof *t);
+    FILE *f = fopen(path, "rb");
+    char *text = malloc(LIMIT + 1);
+    size_t n = f && text ? fread(text, 1, LIMIT, f) : 0;
+    int ok = f && text && !ferror(f) && n < LIMIT && !memchr(text, 0, n);
+    if (ok) {
+        text[n] = '\0';
+        char folder[1024] = "";
+        size_t end = strlen(path);
+        while (end && path[end - 1] != '/' && path[end - 1] != '\\')
+            end--;
+        if (end < sizeof folder)
+            memcpy(folder, path, end);
+        ok = parse_in(t, text, folder);
+    } else {
+        snprintf(t->error, sizeof t->error, f ? "this is not a topology file"
+                                              : "the file cannot be opened");
+    }
+    if (f)
+        fclose(f);
+    free(text);
+    return ok;
+}

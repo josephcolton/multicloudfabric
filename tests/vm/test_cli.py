@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Takes two real Ubuntu VMs through the mcfabric-cli commands.
+
+    python tests/vm/test_cli.py
+
+Uses its own home folder, so it never touches your VMs. The folder's name has
+a space, a comma and an accent, because users' folders do too.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+WINDOWS = os.name == "nt"
+BASE = Path("D:/vm/mcfabric") if WINDOWS else Path.home() / "mcfabric-vms"
+IMAGE = BASE / "images" / "ubuntu-26.04-server-cloudimg-amd64.img"
+CLI = ROOT / "build" / ("mingw/mcfabric-cli.exe" if WINDOWS else "linux/mcfabric-cli")
+HOME = BASE / "runs" / "cli test, é"
+NEW_KEYS = "Generating public/private"  # only when a disk starts for the first time
+started = time.monotonic()
+
+
+def cli(*args, ok=True, says="", answer=None):
+    r = subprocess.run([str(CLI), "--home", str(HOME), *args], input=answer, timeout=120,
+                       capture_output=True, text=True, encoding="utf-8")
+    text = r.stdout + r.stderr
+    assert (r.returncode == 0) == ok and says in text, f"{args} gave {r.returncode}: {text}"
+    return text
+
+
+def step(text):
+    print(f"{time.monotonic() - started:5.1f} s  {PART}: {text}", flush=True)
+
+
+def console(vm):
+    log = HOME / "vms" / vm / "console.log"
+    return log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+
+
+def wait_ready(vm):
+    """Waits for the login prompt and for first-time setup to end."""
+    deadline = time.monotonic() + 90
+    while not (f"{vm} login:" in console(vm) and "finished at" in console(vm)):
+        assert time.monotonic() < deadline, f"{vm} did not start; see {HOME}"
+        time.sleep(0.5)
+    return console(vm)
+
+
+def state(vm):
+    return next(x for x in cli("vm", "list").splitlines() if x.startswith(vm + " "))
+
+
+def clean():
+    if HOME.exists():
+        for vm in ("vm-a", "vm-b", "vm-c"):
+            subprocess.run([str(CLI), "--home", str(HOME), "vm", "stop", vm], capture_output=True)
+        for path in HOME.rglob("*"):
+            if path.is_file():
+                path.chmod(0o666)
+        shutil.rmtree(HOME)
+
+
+def lifecycle():
+    for vm in ("vm-a", "vm-b"):
+        cli("vm", "create", vm, "--base", "ubuntu.img", "--memory", "1024", "--password", PASSWORD)
+    cli("vm", "create", "vm-a", "--base", "ubuntu.img", ok=False, says="already exists")
+    macs = {x for vm in ("vm-a", "vm-b") for x in
+            (HOME / "vms" / vm / "vm.conf").read_text().splitlines() if x.startswith("mac=")}
+    assert len(macs) == 2
+    cli("vm", "start", "vm-a", "--headless")
+    cli("vm", "start", "vm-b", "--headless")
+    for command in (["start"], ["delete", "--yes"], ["reset", "--yes"]):
+        cli("vm", command[0], "vm-a", *command[1:], ok=False, says="is running")
+    for vm in ("vm-a", "vm-b"):
+        text = wait_ready(vm)
+        assert NEW_KEYS in text and "10.0.2.15" in text
+    step("two VMs started, with their own names and an address")
+
+    cli("vm", "screenshot", "vm-a", str(HOME / "screen.png"))
+    assert (HOME / "screen.png").read_bytes()[:4] == b"\x89PNG"
+    cli("vm", "shutdown", "vm-a")
+    assert "stopped" in state("vm-a") and "running" in state("vm-b")
+    cli("vm", "stop", "vm-a", ok=False, says="is not running")
+    step("vm-a shut down cleanly, vm-b kept running")
+
+    cli("vm", "stop", "vm-b")
+    cli("vm", "reset", "vm-b", ok=False, says="Nothing was changed", answer="n\n")
+    cli("vm", "reset", "vm-b", "--yes")
+    cli("vm", "start", "vm-a", "--headless")
+    cli("vm", "start", "vm-b", "--headless")
+    assert NEW_KEYS not in wait_ready("vm-a"), "vm-a lost its changes"
+    assert NEW_KEYS in wait_ready("vm-b"), "vm-b was not reset"
+    step("vm-a kept its changes, vm-b went back to its image")
+
+    cli("vm", "stop", "vm-a")
+    cli("vm", "stop", "vm-b")
+    (HOME / "vms" / "vm-b" / "notes.txt").write_text("mine")
+    cli("vm", "delete", "vm-b", "--yes", ok=False, says="did not create")
+    assert (HOME / "vms" / "vm-b" / "notes.txt").exists()
+    cli("vm", "delete", "vm-a", "--yes")
+    assert not (HOME / "vms" / "vm-a").exists()
+    cli("vm", "list", says="There are no VMs yet")
+    step("VMs deleted, and a file that was not ours was kept")
+
+
+def images():
+    cli("vm", "create", "vm-a", "--base", "ubuntu.img", "--memory", "1024", "--password", PASSWORD)
+    cli("vm", "start", "vm-a", "--headless")
+    wait_ready("vm-a")
+    cli("image", "save", "vm-a", "class", ok=False, says="is running")
+    cli("vm", "shutdown", "vm-a")
+    cli("image", "save", "vm-a", "class")
+    cli("image", "save", "vm-a", "class", ok=False, says="already exists")
+    step("image saved from a VM")
+    cli("image", "add", str(HOME / "images" / "class.qcow2"), "copy")
+    cli("image", "add", str(HOME / "vms" / "vm-a" / "disk.qcow2"), "bad", ok=False,
+        says="depends on another file")
+    assert "bad" not in cli("image", "list", says="copy.qcow2")
+    step("image copied, and an unsafe one refused")
+    cli("vm", "create", "vm-c", "--base", "class", "--memory", "1024", "--password", PASSWORD)
+    cli("vm", "start", "vm-c", "--headless")
+    assert "10.0.2.15" in wait_ready("vm-c")
+    step("a VM made from the saved image started, with its own name and an address")
+
+
+PARTS = {"lifecycle": lifecycle, "images": images}
+PASSWORD = 'a "b" \\c'
+if len(sys.argv) == 1:
+    # The parts share nothing, so run them together. Needs about 3 GB of memory.
+    runs = [subprocess.Popen([sys.executable, __file__, part]) for part in PARTS]
+    failed = [r.args[-1] for r in runs if r.wait() != 0]
+    print("FAILED: " + ", ".join(failed) if failed else "PASSED")
+    sys.exit(bool(failed))
+
+PART = sys.argv[1]
+HOME = HOME / PART
+clean()
+(HOME / "images").mkdir(parents=True)
+os.link(IMAGE, HOME / "images" / "ubuntu.img")
+passed = False
+try:
+    PARTS[PART]()
+    passed = True
+finally:
+    for vm in ("vm-a", "vm-b", "vm-c"):
+        subprocess.run([str(CLI), "--home", str(HOME), "vm", "stop", vm], capture_output=True)
+    if passed:
+        clean()  # after a failure, the logs stay for inspection

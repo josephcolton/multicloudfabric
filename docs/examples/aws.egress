@@ -1,0 +1,284 @@
+[global]
+date=2025-04-09
+cloud=aws
+datasize=1000G
+currency=USD
+
+[area|africa]
+af-south-1
+
+[area|asia_pacific]
+ap-east-1
+ap-south-1
+ap-south-2
+ap-southeast-1
+ap-southeast-2
+ap-southeast-3
+ap-southeast-4
+ap-southeast-5
+ap-southeast-7
+ap-northeast-1
+ap-northeast-2
+ap-northeast-3
+
+[area|australia]
+ap-southeast-2
+ap-southeast-4
+
+[area|middle_east]
+me-south-1
+me-central-1
+
+[area|europe]
+eu-west-1
+eu-west-2
+eu-west-3
+eu-central-1
+eu-central-2
+eu-south-1
+eu-south-2
+eu-north-1
+
+[area|israel]
+il-central-1
+
+[area|south_america]
+sa-east-1
+
+[region|us-east-1] # N. Virginia
+internet|90
+inter-region|20
+intra-region|20
+region|us-east-2|10
+region|ap-southeast-7|80
+
+[region|us-east-2] # Ohio
+internet|90
+inter-region|20
+intra-region|20
+region|us-east-1|10
+region|ap-southeast-7|80
+
+[region|us-west-1] # N. California
+internet|90
+inter-region|20
+intra-region|20
+region|ap-southeast-7|80
+
+[region|us-west-2] # Oregon
+internet|90
+inter-region|20
+intra-region|20
+region|ap-southeast-7|80
+
+[region|ca-central-1] # Montreal
+internet|90
+inter-region|20
+intra-region|20
+region|ap-southeast-7|80
+# region|casablanca|50
+
+[region|ca-west-1] # Calgary
+internet|90
+inter-region|20
+intra-region|20
+area|asia_pacific|80
+area|africa|140
+area|middle_east|140
+area|israel|140
+area|europe|50
+area|south_america|50
+
+[region|mx-central-1] # Mexico
+internet|90
+inter-region|20
+intra-region|20
+area|asia_pacific|80
+area|africa|140
+area|middle_east|140
+area|israel|140
+area|europe|50
+area|south_america|50
+
+[region|af-south-1] # Cape Town
+internet|154
+inter-region|147
+intra-region|20
+# region|casablanca|80
+
+[region|ap-east-1] # Hong Kong
+internet|120
+inter-region|90
+intra-region|20
+# region|casablanca|140
+
+[region|ap-south-1] # Mumbai
+internet|109.30
+inter-region|86
+intra-region|20
+# region|casablanca|140
+
+[region|ap-south-2] # Hyderabad
+internet|109.30
+inter-region|86
+intra-region|20
+# region|casablanca|140
+
+[region|ap-southeast-1] # Singapore
+internet|120
+inter-region|90
+intra-region|20
+region|ap-southeast-5|80
+region|ap-southeast-7|80
+# region|casablanca|140
+
+[region|ap-southeast-2] # Sydney
+internet|114
+inter-region|98
+intra-region|20
+region|ap-southeast-4|80
+# region|casablanca|140
+
+[region|ap-southeast-3] # Jakarta
+internet|132
+inter-region|100
+intra-region|20
+# region|casablanca|140
+
+[region|ap-southeast-4] # Melbourne
+internet|114
+inter-region|100
+intra-region|20
+area|israel|140
+area|middle_east|140
+region|ap-southeast-2|80
+# region|casablanca|140
+
+[region|ap-southeast-5] # Malaysia
+internet|108
+inter-region|80
+intra-region|20
+area|africa|110
+area|israel|110
+area|middle_east|110
+area|south_america|140
+# region|casablanca|140
+
+[region|ap-southeast-7] # Thailand
+internet|108
+inter-region|80
+intra-region|20
+area|africa|110
+area|israel|110
+area|middle_east|110
+area|south_america|140
+# region|casablanca|140
+
+[region|ap-northeast-1] # Tokyo
+internet|114
+inter-region|90
+intra-region|20
+# region|casablanca|140
+
+[region|ap-northeast-2] # Seoul
+internet|126
+inter-region|80
+intra-region|20
+# region|casablanca|140
+
+[region|ap-northeast-3] # Osaka
+internet|114
+inter-region|90
+intra-region|20
+# region|casablanca|140
+
+[region|eu-west-1] # Ireland
+internet|90
+inter-region|20
+intra-region|20
+region|ap-southeast-7|80
+region|ca-west-1|50
+region|mx-central-1|50
+
+[region|eu-west-2] # London
+internet|90
+inter-region|20
+intra-region|20
+region|ap-southeast-7|80
+region|ca-west-1|50
+region|mx-central-1|50
+
+[region|eu-west-3] # Paris
+internet|90
+inter-region|20
+intra-region|20
+region|ap-southeast-7|80
+region|ca-west-1|50
+region|mx-central-1|50
+
+[region|eu-central-1] # Frankfurt
+internet|90
+inter-region|20
+intra-region|20
+region|ap-southeast-7|80
+region|ca-west-1|50
+region|mx-central-1|50
+
+[region|eu-central-2] # Zurich
+internet|90
+inter-region|20
+intra-region|20
+region|ap-southeast-7|80
+region|ca-west-1|50
+region|mx-central-1|50
+
+[region|eu-south-1] # Milan
+internet|90
+inter-region|20
+intra-region|20
+region|ap-southeast-7|80
+region|ca-west-1|50
+region|mx-central-1|50
+
+[region|eu-south-2] # Spain
+internet|90
+inter-region|20
+intra-region|20
+region|ap-southeast-7|80
+region|ca-west-1|50
+region|mx-central-1|50
+
+[region|eu-north-1] # Stockholm
+internet|90
+inter-region|20
+intra-region|20
+region|ap-southeast-7|80
+region|ca-west-1|50
+region|mx-central-1|50
+
+[region|il-central-1] # Tel Aviv
+internet|110
+inter-region|80
+intra-region|20
+area|australia|150
+
+[region|me-south-1] # Bahrain
+internet|117
+inter-region|110.50
+intra-region|20
+# region|casablanca|80
+
+[region|me-central-1] # UAE
+internet|110
+inter-region|85
+intra-region|20
+region|ap-southeast-7|110.50
+# region|casablanca|80
+
+[region|sa-east-1] # San Paulo
+internet|150
+inter-region|138
+intra-region|20
+region|ap-southeast-7|140
+# region|casablanca|80
+

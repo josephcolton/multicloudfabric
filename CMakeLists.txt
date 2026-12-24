@@ -1,0 +1,137 @@
+cmake_minimum_required(VERSION 3.21)
+project(mcfabric VERSION 0.0.1 LANGUAGES C)
+if(WIN32)
+  enable_language(RC)
+  set(platform windows)
+else()
+  set(platform posix)
+endif()
+
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+add_library(mcfabric STATIC
+  source/common/sha256.c
+  source/topology/topology.c
+  source/network/dhcp.c
+  source/network/fabric.c
+  source/network/shaper.c
+  source/network/transport/frame_stream.c
+  source/network/transport/wire.c
+  source/platform/net.c
+  source/platform/system_common.c
+  source/platform/system_${platform}.c
+  source/virtualization/qmp.c
+  source/virtualization/vm.c
+  source/core/lab.c)
+target_include_directories(mcfabric PUBLIC source)
+target_compile_options(mcfabric PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror)
+if(WIN32)
+  target_compile_definitions(mcfabric PUBLIC _WIN32_WINNT=0x0A00)
+  target_link_libraries(mcfabric PUBLIC ws2_32 bcrypt winmm)
+else()
+  target_compile_definitions(mcfabric PUBLIC _POSIX_C_SOURCE=200809L)
+endif()
+
+add_executable(mcf-wire source/tools/mcf_wire.c)
+target_link_libraries(mcf-wire PRIVATE mcfabric)
+target_compile_options(mcf-wire PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+add_executable(mcfabric-cli source/cli/main.c)
+if(WIN32)
+  target_sources(mcfabric-cli PRIVATE source/cli/windows.rc)
+endif()
+target_link_libraries(mcfabric-cli PRIVATE mcfabric)
+target_compile_options(mcfabric-cli PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra -Wpedantic -Werror>)
+
+# libslirp gives networks internet access.
+set(MCF_SLIRP_ROOT "" CACHE PATH "Folder holding libslirp's include, lib and bin folders")
+find_path(SLIRP_INCLUDE slirp/libslirp.h HINTS ${MCF_SLIRP_ROOT}/include REQUIRED)
+find_library(SLIRP_LIBRARY NAMES slirp HINTS ${MCF_SLIRP_ROOT}/lib REQUIRED)
+add_executable(mcfabricd source/daemon/main.c source/network/nat.c)
+target_include_directories(mcfabricd SYSTEM PRIVATE ${SLIRP_INCLUDE})
+target_link_libraries(mcfabricd PRIVATE mcfabric ${SLIRP_LIBRARY})
+target_compile_options(mcfabricd PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Werror)
+if(WIN32)
+  target_sources(mcfabricd PRIVATE source/cli/windows.rc)
+  # Windows looks for libraries next to the program.
+  get_filename_component(compiler_folder ${CMAKE_C_COMPILER} DIRECTORY)
+  foreach(name libslirp-0 libglib-2.0-0 libpcre2-8-0 libintl-8 libiconv-2)
+    find_file(DLL_${name} ${name}.dll HINTS ${MCF_SLIRP_ROOT}/bin ${compiler_folder}
+              NO_DEFAULT_PATH REQUIRED)
+    configure_file(${DLL_${name}} ${CMAKE_BINARY_DIR}/${name}.dll COPYONLY)
+  endforeach()
+endif()
+
+enable_testing()
+
+option(MCF_GUI "Build the graphical program, which needs Qt 6" ON)
+if(MCF_GUI)
+  enable_language(CXX)
+  set(CMAKE_CXX_STANDARD 17)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+  set(CMAKE_AUTOMOC ON)
+  find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Concurrent Test)
+  add_library(mcfabric-ui STATIC
+    source/gui/main_window.cpp
+    source/gui/network_map.cpp
+    source/gui/network_page.cpp
+    source/gui/networks.cpp
+    source/gui/new_vm_dialog.cpp
+    source/gui/vms.cpp)
+  target_link_libraries(mcfabric-ui PUBLIC mcfabric Qt6::Widgets Qt6::Concurrent)
+  target_compile_options(mcfabric-ui PRIVATE -Wall -Wextra -Werror)
+  target_compile_definitions(mcfabric-ui PRIVATE MCF_VERSION="${PROJECT_VERSION}")
+  add_executable(mcfabric-gui WIN32 source/gui/main.cpp)
+  set_target_properties(mcfabric-gui PROPERTIES OUTPUT_NAME mcfabric)
+  add_executable(test-gui tests/gui/test_gui.cpp)
+  target_link_libraries(test-gui PRIVATE Qt6::Test)
+  target_compile_definitions(test-gui PRIVATE EXAMPLES="${CMAKE_SOURCE_DIR}/docs/examples")
+  add_dependencies(test-gui mcfabric-gui mcfabricd) # both programs copy the same libraries
+  add_test(NAME gui COMMAND test-gui)
+  set_tests_properties(gui PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
+  foreach(program mcfabric-gui test-gui)
+    target_link_libraries(${program} PRIVATE mcfabric-ui)
+    target_compile_options(${program} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Werror>)
+    if(WIN32)
+      if(program STREQUAL "mcfabric-gui")
+        configure_file(packaging/windows/mcfabric.rc.in mcfabric.rc @ONLY)
+        target_sources(${program} PRIVATE ${CMAKE_BINARY_DIR}/mcfabric.rc)
+      else()
+        target_sources(${program} PRIVATE source/cli/windows.rc)
+      endif()
+      add_custom_command(TARGET ${program} POST_BUILD COMMAND ${CMAKE_COMMAND}
+        -DPROGRAM=$<TARGET_FILE:${program}> -DFOLDER=${CMAKE_BINARY_DIR}
+        -DQT=$<TARGET_FILE_DIR:Qt6::Core> -DCOMPILER=${compiler_folder}
+        -DPLUGINS=${QT6_INSTALL_PREFIX}/${QT6_INSTALL_PLUGINS}
+        -P ${CMAKE_SOURCE_DIR}/source/gui/copy_qt.cmake VERBATIM)
+    endif()
+  endforeach()
+  find_program(MAKENSIS makensis)
+  if(WIN32 AND MAKENSIS)
+    add_custom_target(installer COMMAND ${CMAKE_COMMAND}
+      -DVERSION=${PROJECT_VERSION} -DSOURCE=${CMAKE_SOURCE_DIR} -DBUILD=${CMAKE_BINARY_DIR}
+      -DQT=$<TARGET_FILE_DIR:Qt6::Core> -DQT_ROOT=${QT6_INSTALL_PREFIX}
+      -DPLUGINS=${QT6_INSTALL_PREFIX}/${QT6_INSTALL_PLUGINS} -DSLIRP=${MCF_SLIRP_ROOT}
+      -DCOMPILER=${compiler_folder} -DSTRIP=${CMAKE_STRIP} -DMAKENSIS=${MAKENSIS}
+      -P ${CMAKE_SOURCE_DIR}/packaging/windows/package.cmake VERBATIM)
+    add_dependencies(installer mcfabric-gui mcfabricd mcfabric-cli)
+  endif()
+endif()
+add_executable(test-frame-stream tests/unit/test_frame_stream.c)
+target_link_libraries(test-frame-stream PRIVATE mcfabric)
+add_test(NAME frame_stream COMMAND test-frame-stream)
+
+foreach(name topology fabric)
+  add_executable(test-${name} tests/unit/test_${name}.c)
+  target_link_libraries(test-${name} PRIVATE mcfabric)
+  add_test(NAME ${name} COMMAND test-${name} ${CMAKE_SOURCE_DIR}/docs/examples)
+endforeach()
+
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  add_test(NAME wire COMMAND Python3::Interpreter
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_wire.py $<TARGET_FILE:mcf-wire>)
+  set_tests_properties(wire PROPERTIES TIMEOUT 60)
+endif()

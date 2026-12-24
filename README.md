@@ -1,2 +1,137 @@
 # multicloudfabric
 Multi-Cloud Fabric for connecting virtual machines.
+
+
+Licensed under the GNU GPL, version 3 or later.
+
+**Status:** early development. `mcfabric` is a graphical program for creating, installing and running virtual machines, and connecting them through a network described in a text file. `mcfabric-cli` does the same from scripts, and can also change links while they are in use. See [docs/mvp.md](docs/mvp.md) for the plan.
+
+## Install MCFabric on Windows
+
+It needs Windows 11, or Windows 10 version 1809 or later, on an Intel or AMD computer. Administrator rights are needed only for steps 3 and 4.
+
+1. Run `MCFabric-VERSION-setup.exe`. There is no download yet; [make it](#make-the-windows-installer) from a build.
+2. The installer is not signed, so Windows may say that it protected your PC. Press **More info**, then **Run anyway**. If Windows says that **Smart App Control** blocked it, there is no such button: it runs only after Smart App Control is turned off in Windows Security, which lowers the computer's protection.
+3. If QEMU is missing, the last page opens its download page. Install it in the folder it suggests.
+4. Start MCFabric from the Start menu. If Windows Hypervisor Platform or the processor's virtualization is off, it says how to turn it on.
+
+Example networks are put in the `MCFabric` folder in your documents. Installing a newer version keeps them as they are, along with your virtual machines. Removing MCFabric, in Windows **Settings > Apps**, also keeps both. Virtual machines are in `%LOCALAPPDATA%\MCFabric` unless you chose another folder, and can be deleted in MCFabric before removing it.
+
+## Install Ubuntu in a virtual machine
+
+1. Download an installer (ISO file) from ubuntu.com.
+2. Start MCFabric. A build puts it in `build\mingw\mcfabric.exe`. If the computer is not ready to run virtual machines, it says what to do.
+3. Press **New**, choose a name and the ISO file, and press **Create**. Ubuntu Desktop needs about 4 GB of memory and Ubuntu Server about 2 GB.
+4. Follow the installer in the window that opens. The host name, user and password are chosen there.
+5. When it asks to restart, let it, and press Enter if it says to remove the installation medium. After it has started again, shut it down and press **The installation is finished**.
+
+**File > Keep virtual machines in another folder** chooses where they are kept, such as a bigger disk. `MCFABRIC_HOME` or `mcfabric --home FOLDER` does the same, and `mcfabric-cli` uses only `MCFABRIC_HOME` or its own `--home`.
+
+## Connect virtual machines to a network
+
+1. In `mcfabric`, choose the **Networks** tab, press **Open topology** and choose a topology file, such as [small-lan.topology](docs/examples/small-lan.topology).
+2. In the table, choose a virtual machine for each host. It must be off while you do.
+3. Press **Start**, then start the virtual machines on the other tab. The map shows each one's address once it has been seen on the network.
+
+MCFabric runs a copy of the file. After editing the file, stop the network and open the file again. Changing delay, loss and other link settings while the network runs still needs `mcfabric-cli`.
+
+## Build and test
+
+On Windows, this needs MSYS2 (UCRT64 GCC), CMake, Ninja, Python 3 and libslirp (`mingw-w64-ucrt-x86_64-libslirp`). If libslirp is not installed in MSYS2, set `MCF_SLIRP_ROOT` to the folder that holds it. On Linux, this needs GCC, CMake 3.21 or later, Ninja, Python 3 and libslirp 4.7 or later with its development files. On Ubuntu 26.04, install `gcc libc6-dev cmake ninja-build python3 libslirp-dev`, and `qemu-system-x86 qemu-utils` to run VMs. On Alpine, install `gcc musl-dev cmake ninja python3 libslirp-dev`. Then use the `linux` preset instead of `mingw`.
+
+```text
+cmake --preset mingw
+cmake --build --preset mingw
+ctest --preset mingw
+```
+
+The graphical program needs a C++ compiler and Qt 6.4 or later (`mingw-w64-ucrt-x86_64-qt6-base` in MSYS2; `g++ qt6-base-dev` on Ubuntu, and `qemu-system-gui` for the VMs' windows). The `mingw` preset looks for Qt where this project's development computer has it, so change `CMAKE_PREFIX_PATH` in `CMakePresets.json`, or add `-DMCF_GUI=OFF` to leave out the graphical program.
+
+### Make the Windows installer
+
+This needs NSIS (`mingw-w64-ucrt-x86_64-nsis` in MSYS2). If `makensis` is not in the `PATH`, set `MAKENSIS` to it, as the `mingw` preset does for this project's development computer.
+
+```text
+cmake --build --preset mingw --target installer       # makes build/mingw/MCFabric-VERSION-setup.exe
+python tests/package/test_installer.py                # installs, upgrades and removes test copies
+```
+
+The version comes from `project()` in `CMakeLists.txt`. The installer includes the source code and the licenses of the libraries. After updating a library, update its version in `packaging/windows/libraries.txt`.
+
+## Manage virtual machines from scripts
+
+Set `MCFABRIC_HOME` to the folder for images and VMs, ideally on a fast disk with plenty of space. Without it, they go in your user data folder. On Windows, `mcfabric-cli` is in `build\mingw`.
+
+```text
+mcfabric-cli check                                    # is this computer ready?
+mcfabric-cli help                                     # every command
+```
+
+Install Ubuntu from an ISO, then reuse it for other VMs:
+
+```text
+mcfabric-cli vm create master --iso ubuntu-26.04-live-server-amd64.iso
+mcfabric-cli vm start master                          # install in the window, then:
+mcfabric-cli vm shutdown master
+mcfabric-cli vm eject master
+mcfabric-cli image save master ubuntu-server
+mcfabric-cli vm create server1 --base ubuntu-server
+```
+
+`vm reset server1` returns it to its image. A VM made from an image stores only its changes, so keep the image.
+
+For an Ubuntu cloud image, add `--password`, which sets the password for the user `ubuntu` and gives the VM its own host name. The password is stored unencrypted in the VM's folder, so use one meant only for labs.
+
+Test all of this with `python tests/vm/test_cli.py`. It takes about two minutes.
+
+## Build a network
+
+Describe the network in a [topology file](docs/topology_format.md), such as [small-network.topology](docs/examples/small-network.topology), then plug VMs in at its hosts:
+
+```text
+mcfabric-cli net check small-network.topology         # look for mistakes
+mcfabric-cli net start small-network.topology
+mcfabric-cli net attach small-network server server1  # the VM must be stopped
+mcfabric-cli vm start server1
+mcfabric-cli net status small-network                 # who is connected, and their addresses
+mcfabric-cli net stop small-network
+```
+
+The network runs in the background until you stop it. Stopping it is like unplugging every cable: the VMs keep running, and reconnect when it starts again. After editing the file, stop and start the network to apply the changes.
+
+`net delete small-network` forgets a stopped network, and keeps the topology file.
+
+`net detach server1` unplugs a VM and gives it plain internet access.
+
+VMs can reach the internet through a router with a `nat` interface, but not this computer or the network it is on.
+
+Test it with `python tests/vm/test_net.py`, which needs the cloud image described below, about 5 GB of free memory and about 90 seconds.
+
+## Change links and emulate clouds
+
+Links can be changed while they are in use, by naming the host at either end:
+
+```text
+mcfabric-cli link set small-network client delay=20ms loss=1%
+mcfabric-cli link set small-network client down       # or up, or reset
+mcfabric-cli link show small-network                  # settings and frame counts
+mcfabric-cli capture start small-network client client.pcap    # open it in Wireshark
+mcfabric-cli capture stop small-network client
+```
+
+A backbone connects cloud regions, using delays and bandwidths from a metrics file. See [multi-cloud-relay.topology](docs/examples/multi-cloud-relay.topology). To change the path between two regions:
+
+```text
+mcfabric-cli path set multi-cloud-relay aws.ap-south-2 gcp.me-central1 rtt=200ms
+```
+
+Test it with `python tests/vm/test_clouds.py`, which takes about 90 seconds.
+
+## Test a single cable
+
+This needs QEMU, and the Ubuntu cloud image `ubuntu-26.04-server-cloudimg-amd64.img` in `D:\vm\mcfabric\images` (on Linux, `~/mcfabric-vms/images`).
+
+```text
+python tests/vm/two_vms.py            # run the network test
+python tests/vm/two_vms.py --keep     # open both machines to use by hand
+```

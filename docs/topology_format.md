@@ -1,0 +1,147 @@
+# Topology file format
+
+**Status:** draft, version 1. Examples: [`small-lan.topology`](examples/small-lan.topology), [`small-network.topology`](examples/small-network.topology), [`multi-cloud-relay.topology`](examples/multi-cloud-relay.topology)
+
+A topology file describes devices and how they are connected. It is plain text, meant to be read and edited by hand. It does not say which VM is attached to which host, so one topology can be reused with different VMs.
+
+## General rules
+
+- Files are UTF-8 text. Windows and Linux line endings both work.
+- `[section]` starts a section. Blank lines are ignored.
+- `#` starts a comment that runs to the end of the line.
+- Fields are separated by `|`. Spaces around a field are ignored.
+- A line starting with `-` adds detail to the device above it.
+- An interface is written `device.interface`, split at the **last** dot. Device names may contain dots (`azure.ukwest.int1`); interface names may not.
+- Device names must be unique across the whole file.
+- Unknown sections, settings and names are errors, reported with the line number.
+
+## Sections
+
+### `[global]`
+
+| Setting | Meaning |
+|---|---|
+| `version=1` | Format version. Required. |
+| `name=` | Display name. |
+
+### `[routers]`, `[switches]`, `[hosts]`
+
+Each device is `name|Description`, followed by its interfaces: `-iface|name|settings...`
+
+Router interface settings:
+
+| Setting | Meaning |
+|---|---|
+| `address=192.168.0.1/24` | The interface address, which also defines the LAN's subnet. |
+| `dhcp=server` or `dhcp=off` | Whether the router runs DHCP on this LAN. Default: `off`. |
+| `range=first-last` | Addresses DHCP may hand out. Default: the upper half of the subnet. |
+| `nat` | Internet access through the computer's own connection. Not linked to another device. |
+| `mac=` | Sets the MAC address. Normally omitted; see below. |
+
+Routers also accept reservations: `-reserve|host.interface|address`. The address must be in the subnet of one of the router's DHCP interfaces, and outside its `range`.
+
+A router running DHCP gives out its own address as the gateway. If it also has a `nat` interface, it gives out its own address as the DNS server and forwards the queries.
+
+On a switch, `intX` means "as many ports as needed". Each use in `[links]` creates the next unused number, in file order. In `small-lan.topology`, `client`, `server` and `other` get `s1.int2`, `s1.int3` and `s1.int4`. These names appear in captures and statistics.
+
+Hosts have no address settings, because addressing is configured inside the VM's operating system.
+
+### `[backbones]`
+
+A backbone emulates the network between cloud regions. Each region acts as a small LAN with its own gateway. The backbone connects every listed region directly to every other, so a VM in one region can reach any other region with that pair's latency.
+
+A backbone is `name|Description`, followed by:
+
+| Line | Meaning |
+|---|---|
+| `-metrics\|file\|delay=rtt-ms\|bandwidth=kbps` | Metrics file for region pairs, and the units it uses. The path is relative to the topology file. |
+| `-region\|name\|address=10.1.0.1/24\|dhcp=server` | Adds a region. Takes the same `address`, `dhcp`, `range` and `mac` settings as a router interface, plus `nat` (below). |
+| `-reserve\|host.interface\|address` | DHCP reservation, as on a router. |
+| `-path\|region\|region\|settings...` | Replaces metrics for one pair, in both directions. Takes the same settings as a link; any not given still come from the metrics file. |
+
+Units for `delay` are `rtt-ms` or `oneway-ms`; units for `bandwidth` are `kbps`, `mbps` or `gbps`.
+
+**Connecting hosts.** Region names are device names, and must match the metrics file exactly. Every region has an `intX`, so `source.int1|aws.ap-south-2.intX` in `[links]` places a host in that region.
+
+**Metrics.**
+
+- The metrics file is directional: `A|B` applies to traffic from A to B. With `rtt-ms`, each direction uses half of its own entry, so a ping measures the average of the two entries.
+- Every pair of listed regions needs an entry in both directions. A missing entry is an error unless a `-path` line sets both delay and bandwidth for that pair.
+- With no `-metrics` line, pairs without a `-path` line have no impairment.
+- `cost` is informational and does not affect forwarding.
+- The file's `[metrics]` rules for combining paths, such as `ADD+1`, are not applied. The delay of a relay comes from the real relay VM.
+
+**Forwarding.**
+
+- Traffic between two regions always takes their direct path. The backbone never relays through a third region, even when that would be faster or cheaper.
+- A region's gateway address is located in that region: pinging it from another region shows the full latency between them.
+- Traffic between hosts in the same region does not cross the backbone, so its metrics do not apply.
+- Each pair of regions has its own bandwidth limit in each direction, shared by all traffic between them.
+
+**Internet access.** Adding `nat` to a `-region` line gives hosts in that region internet access through the computer's own connection, for example to install software. It is off by default, so tests stay isolated.
+
+- Each region has its own setting. A region without `nat` cannot reach the internet through another region.
+- Internet traffic does not cross the backbone, so no metrics apply to it.
+- Traffic to any other region still uses the backbone and is never translated.
+- As on a router, a region with `nat` gives out its own address as the DNS server and forwards the queries.
+
+**Overlays.** MCFabric does not know about overlays or tunnels, which are built inside the VMs. The backbone therefore forwards every IPv4 protocol, including GRE and IPsec, and handles MTU limits correctly. Tunnel traffic is treated like any other traffic.
+
+### `[links]`
+
+Each link is `interface|interface|settings...`. An interface can be used in only one link, except `intX`. With no settings, no impairment is added.
+
+| Setting | Meaning |
+|---|---|
+| `delay=5ms` | One-way delay, applied in each direction. |
+| `rtt=10ms` | Round-trip delay; half is applied in each direction. Cannot be combined with `delay`. |
+| `jitter=1ms` | Variation in the one-way delay. |
+| `loss=1%` | Packet loss, applied in each direction. |
+| `bandwidth=50mbps` | Rate limit in each direction. Units: `kbps`, `mbps`, `gbps`, or `bandwidth=unlimited`. |
+| `queue=400ms` | The longest a packet may wait for its turn at the rate limit, in each direction. The default is 100 ms. |
+
+- Jitter is uniform, between that much less and that much more than the delay. It never puts packets out of order.
+- The rate counts whole Ethernet frames, so a download measures slightly less than the limit.
+- `queue` is the size of the buffer in front of a rate limit, given as time. A packet that would wait longer is dropped. It has no effect without `bandwidth`.
+- `queue` is separate from `delay`. A packet waits its turn first, then travels for the full delay, however long that is. On an idle link there is no wait.
+- With a longer queue, a single TCP download over a long path can stay closer to the rate limit, but a busy link adds more delay. For a queue as long as the round trip, use `queue=400ms` on a path of about 400 ms.
+- The default allows at least 32 full-size frames, which is longer than 100 ms below about 4 Mbps. A `queue` setting is used exactly as given.
+- Packets waiting and travelling in one direction can use at most 64 MB in total. This only matters for combinations such as 1 Gbps with more than half a second of delay and queue.
+
+Routers and region gateways appear in `traceroute`, in its UDP, ICMP and TCP modes. For an internet address, the lab's router is the first hop, but the internet's own routers do not appear, because MCFabric reaches the internet as an ordinary program. Use `traceroute -I` or `-T` there: the default UDP mode does not reach the destination.
+
+A running network can be changed with `mcfabric-cli link set` and `path set`, using the same settings. That does not change the file.
+
+Version 1 has these limits, and reports an error when a file breaks one:
+
+- A LAN has at most one router, so routers cannot be connected to each other.
+- Links must not form a loop.
+- Subnets must not overlap.
+- A router has at most one `nat` interface.
+
+## MAC addresses
+
+MCFabric uses *locally administered* unicast addresses, which are set aside for private use and never assigned to a hardware vendor. Their first byte ends in `2`, `6`, `A` or `E` in hexadecimal.
+
+| Used by | Address | How it is chosen |
+|---|---|---|
+| Routers and region gateways | `02:4D:43:xx:xx:xx` | First three bytes of the SHA-256 hash of `device.interface`, e.g. `r1.int2`, or of the region name |
+| VMs | `52:54:00:xx:xx:xx` (QEMU's usual prefix) | Random when the VM is created, then saved with the VM |
+
+- A router keeps the same MAC address on every run, on every computer, unless it is renamed. This keeps captures comparable.
+- Two topologies may contain the same router MAC address. This is safe because running topologies are isolated from each other.
+- Duplicate addresses within one topology are an error. `mac=` can resolve a clash.
+- Cloning a VM must give the clone new MAC addresses.
+- Switches need no MAC address, because they only forward frames.
+
+A reservation names a host interface, not a MAC address. MCFabric looks up the MAC address of whichever VM is attached there, so replacing the VM does not require editing the file.
+
+DHCP leases are tracked by MAC address, not by the client ID the guest sends. Cloned Linux VMs can send identical client IDs, which would otherwise give them the same address.
+
+## Not in version 1
+
+- VLANs.
+
+## Still to be designed
+
+- Different settings for each direction of a link.

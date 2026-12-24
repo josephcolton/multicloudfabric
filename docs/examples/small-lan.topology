@@ -1,0 +1,30 @@
+[global]
+version=1
+name=Small LAN
+
+[routers]
+r1|Router 1
+-iface|int1|nat
+-iface|int2|address=192.168.0.1/24|dhcp=server|range=192.168.0.100-192.168.0.200
+-reserve|server.int1|192.168.0.10
+
+[switches]
+s1|Switch 1
+-iface|int1
+-iface|intX                # Each use creates the next port
+
+[hosts]
+client|Client Machine
+-iface|int1
+
+server|Server Machine
+-iface|int1
+
+other|Other Machine
+-iface|int1
+
+[links]
+s1.int1|r1.int2
+client.int1|s1.intX
+server.int1|s1.intX
+other.int1|s1.intX         # Optional settings go here: |delay=5ms|loss=1%
