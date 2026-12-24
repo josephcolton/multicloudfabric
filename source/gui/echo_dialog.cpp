@@ -15,7 +15,7 @@
 EchoDialog::EchoDialog(const mcf_vm_manager &m, const NetInfo &net, QWidget *parent)
     : QDialog(parent), manager(m), network(net.id), closed(std::make_shared<std::atomic<bool>>(false))
 {
-    setWindowTitle(tr("Test the network"));
+    setWindowTitle(tr("Test %1").arg(net.id));
     from = new QComboBox;
     from->setObjectName("from");
     to = new QComboBox;
@@ -23,22 +23,25 @@ EchoDialog::EchoDialog(const mcf_vm_manager &m, const NetInfo &net, QWidget *par
     to->setEditable(true);
     to->setInsertPolicy(QComboBox::NoInsert);
     const mcf_topology &t = *net.topology;
+    for (int d = 0; d < t.device_count; d++) /* echo hosts first */
+        if (t.devices[d].type == MCF_ECHO)
+            from->addItem(QString::fromUtf8(t.devices[d].label), QString::fromUtf8(t.devices[d].name));
+    for (int d = 0; d < t.device_count; d++)
+        if (t.devices[d].type == MCF_ROUTER)
+            from->addItem(QString::fromUtf8(t.devices[d].label), QString::fromUtf8(t.devices[d].name));
     for (int i = 0; i < t.iface_count; i++) {
         const mcf_iface &x = t.ifaces[i];
         const mcf_device &d = t.devices[x.device];
         QString name = ifaceName(t, i), label = QString::fromUtf8(d.label), address = addressText(x.address);
-        if (d.type == MCF_ECHO)
-            from->addItem(QString("%1 (%2)").arg(label, address), name);
         if (d.type == MCF_HOST && !x.wildcard)
             to->addItem(hostTitle(t, i), name);
         else if (x.address)
             to->addItem(QString("%1 (%2)").arg(label, address), address);
     }
-    for (int i = 0; i < to->count(); i++) /* start with something other than itself */
-        if (to->itemText(i) != from->currentText() && to->itemText(i).startsWith(tr("Echo"))) {
-            to->setCurrentIndex(i);
-            break;
-        }
+    if (from->count() > 1 && t.device_count) { /* start with another echo host, if there is one */
+        int other = to->findText(from->itemText(1) + " (", Qt::MatchStartsWith);
+        to->setCurrentIndex(qMax(0, other));
+    }
 
     ping = new QPushButton(tr("&Ping"));
     ping->setObjectName("ping");
@@ -75,6 +78,17 @@ EchoDialog::EchoDialog(const mcf_vm_manager &m, const NetInfo &net, QWidget *par
 }
 
 EchoDialog::~EchoDialog() { *closed = true; }
+
+void EchoDialog::choose(const QString &device)
+{
+    if (int i = from->findData(device); i >= 0) {
+        from->setCurrentIndex(i);
+        return;
+    }
+    for (int i = 0; i < to->count(); i++) /* a host is listed by its interface */
+        if (to->itemData(i).toString().section('.', 0, -2) == device)
+            to->setCurrentIndex(i);
+}
 
 struct Lines {
     QPromise<QString> *promise;

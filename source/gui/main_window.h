@@ -5,6 +5,7 @@
 
 #include <QMainWindow>
 #include <QMap>
+#include <QPointer>
 #include <QTimer>
 
 #include "gui/networks.h"
@@ -18,6 +19,7 @@ class QTableWidget;
 class QTabWidget;
 class QToolBar;
 class Design;
+class EchoDialog;
 class NetworkPage;
 
 /* The virtual machines and networks, and what can be done with them. */
@@ -68,14 +70,14 @@ private:
     void deleteVm();
     void newNetwork();
     void chooseTopology();
-    void startNetwork(QString id);
+    void startNetwork(QString id, bool test = false); /* and open the test window */
     void stopNetwork();
     void deleteNetwork();
     void editNetwork();
     void saveCopy();
     QByteArray networkText(const QString &id) const;
     QString saveDesign(const QString &id, const Design &design, const Design &before);
-    void testNetwork();
+    void testNetwork(const QString &device = QString());
     void plugIn(QString network, QString iface, QString vm);
     QString placeText(const mcf_vm &vm) const;
     void checkComputer(bool quietly);
@@ -91,9 +93,11 @@ private:
     QString networkFolder;
     QString chooseNext; /* a network to select once it is listed */
     bool editNext = false; /* and to edit then */
+    QString testNext; /* a network to test once it is on */
     bool reading = false;
     int changes = 0; /* counts every start and end of an entry in busy */
 
+    QPointer<EchoDialog> tester; /* stays open beside this window */
     QTabWidget *tabs;
     NetworkPage *networkPage;
     QToolBar *bar;

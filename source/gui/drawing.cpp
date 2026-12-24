@@ -71,6 +71,30 @@ void Drawing::paint(QPainter &p, const QPalette &colors) const
     }
 }
 
+void Drawing::spread(QList<Line> &lines)
+{
+    QList<bool> done(lines.size(), false);
+    for (int i = 0; i < lines.size(); i++) {
+        QList<int> same;
+        for (int k = i; k < lines.size(); k++)
+            if (!done[k] && ((lines[k].from == lines[i].from && lines[k].to == lines[i].to) ||
+                             (lines[k].from == lines[i].to && lines[k].to == lines[i].from)))
+                same.append(k);
+        if (same.size() < 2)
+            continue;
+        /* Far enough apart for their notes: side by side, or above each other. */
+        bool beside = qAbs(lines[i].to.y() - lines[i].from.y()) >= BoxHeight;
+        double gaps = double(same.size()) - 1, gap = beside ? qMin(90.0, 140 / gaps) : qMin(20.0, 50 / gaps);
+        for (int n = 0; n < same.size(); n++) {
+            double off = (n - gaps / 2) * gap;
+            QPointF move = beside ? QPointF(off, 0) : QPointF(0, off);
+            lines[same[n]].from += move;
+            lines[same[n]].to += move;
+            done[same[n]] = true;
+        }
+    }
+}
+
 /* Puts what is below a device there, side by side, and the device above their
  * middle. Returns its column. */
 static double place(int device, int depth, const QMap<int, QList<int>> &below, double *columns, QList<QPointF> *at)

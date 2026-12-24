@@ -373,7 +373,10 @@ static void test_backbone(void)
 /* A ping from an echo host. Returns the round trip in microseconds, or -1. */
 static int64_t probe(const char *from, uint32_t to, int ttl, mcf_probe *result)
 {
-    mcf_fabric_probe(f, mcf_topology_find(t, from), to, ttl, now * MS);
+    int device = 0;
+    while (device < t->device_count - 1 && strcmp(t->devices[device].name, from) != 0)
+        device++;
+    mcf_fabric_probe(f, device, to, ttl, now * MS);
     for (int i = 0; i < 100 && mcf_fabric_probe_result(f).state == MCF_PROBE_WAITING; i++) {
         mcf_fabric_run(f, (now += 100) * MS);
         mcf_fabric_tick(f, now * MS);
@@ -442,6 +445,13 @@ static void test_routing(const char *folder, uint8_t *end)
     probe("echo1", 0x0A000163, 64, &r); /* the same on its own network */
     CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 1 && r.from == 0x0A00010A);
 
+    /* Routers can ping too, using the address of the side that leads there. */
+    CHECK(probe("r1", 0x0A00030A, 64, &r) == 0 && r.state == MCF_PROBE_REPLY);
+    CHECK(hop("r1", 0x0A00030A, 1, 0x0A000D02) && hop("r1", 0x0A00030A, 2, 0x0A00030A));
+    CHECK(hop("r1", 0x0A000101, 64, 0x0A000101)); /* itself */
+    probe("r1", 0x0A000901, 64, &r);
+    CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 0);
+
     /* By hops the direct link is used, however slow; by latency, the faster way. */
 #define SLOW "r1.a|r2.a|delay=50ms\nr1.b|r3.a|delay=10ms\nr2.b|r3.b|delay=10ms\n"
     lab(TRIANGLE("routing=hops", "", SLOW));
@@ -489,6 +499,25 @@ static void test_routing(const char *folder, uint8_t *end)
     send(CLIENT, p, ip(p, CLIENT, mac, MCF_TCP, 0x0A000180, 0xC0A80001, 443, 40));
     CHECK(internet_count == 2 && last[CLIENT].data[34] == 3 && last[CLIENT].data[35] == 13);
 
+    /* A router pings the internet, through another or by itself. */
+    static const char *const askers[2] = {"r1", "r3"};
+    for (int i = 0; i < 2; i++) {
+        int device = 0;
+        while (strcmp(t->devices[device].name, askers[i]) != 0)
+            device++;
+        clear();
+        mcf_fabric_probe(f, device, 0x01010101, 64, now * MS);
+        CHECK(internet_count == 1 && internet.data[34] == 8);
+        n = internet.length;
+        memcpy(p, internet.data, n);
+        mcf_put16(p + 34, 0);
+        mcf_put16(p + 36, 0);
+        mcf_put16(p + 36, mcf_checksum(mcf_sum(0, p + 34, n - 34)));
+        mcf_ip_header(p, everyone, everyone, MCF_ICMP, 0x01010101, mcf_get32(internet.data + 26), n - 34);
+        mcf_fabric_from_internet(f, internet.iface, p, n, now * MS);
+        CHECK(mcf_fabric_probe_result(f).state == MCF_PROBE_REPLY && mcf_fabric_probe_result(f).from == 0x01010101);
+    }
+
     /* A VM uses an echo host: ping, and traceroute with UDP or TCP. */
     mac = t->ifaces[mcf_topology_find(t, "e1")].mac;
     clear();
@@ -516,7 +545,7 @@ static void test_routing(const char *folder, uint8_t *end)
     memcpy(gateway[1], mac, 6);
     for (int i = 0; end && i < 200000; i++) {
         if (i % 50 == 0)
-            mcf_fabric_probe(f, mcf_topology_find(t, "e1"), 0x0A000180, 64, now * MS);
+            mcf_fabric_probe(f, i % 100 ? t->ifaces[mcf_topology_find(t, "e1")].device : 0, 0x0A000180, 64, now * MS);
         n = ip(p, CLIENT, mac, MCF_ICMP, 0x0A000180, 0x0A00010A, 0, 8 + (size_t)rand() % 60);
         static const uint8_t types[] = {0, 3, 8, 11};
         p[34] = types[rand() % 4];

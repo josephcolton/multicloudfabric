@@ -17,12 +17,15 @@
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QToolButton>
 #include <QTemporaryDir>
 #include <QtTest>
 
 #include "gui/echo_dialog.h"
 #include "gui/main_window.h"
 #include "gui/network_editor.h"
+#include "gui/network_map.h"
+#include "gui/network_page.h"
 #include "gui/new_network_dialog.h"
 #include "gui/new_vm_dialog.h"
 
@@ -427,8 +430,12 @@ private slots:
 
         /* The settings of a router. A field takes effect when it is left. */
         QTest::mouseClick(canvas, Qt::LeftButton, {}, router);
-        QTRY_VERIFY(w.findChild<QLineEdit *>("address-int1"));
+        QTRY_VERIFY(w.findChild<QToolButton *>("box-int1") && w.findChild<QToolButton *>("box-int2"));
+        QVERIFY(!find<QLineEdit>(w, "address-int1")->isVisible()); /* in a box that is closed */
+        QTest::mouseClick(find<QToolButton>(w, "box-int1"), Qt::LeftButton);
         auto *address = find<QLineEdit>(w, "address-int1");
+        QVERIFY(address->isVisible() && !find<QLineEdit>(w, "address-int2")->isVisible());
+        QVERIFY(find<QToolButton>(w, "box-int1")->text().contains("Switch 1"));
         QCOMPARE(address->text(), "192.168.0.1/24");
         QVERIFY(find<QCheckBox>(w, "dhcp-int1")->isChecked() && !find<QCheckBox>(w, "internet")->isChecked());
         address->setFocus();
@@ -438,6 +445,8 @@ private slots:
         QVERIFY(w.isVisible());
         QTRY_VERIFY(find<QLineEdit>(w, "address-int1") != address);
         QCOMPARE(find<QLineEdit>(w, "address-int1")->text(), "10.7.0.1/24");
+        QVERIFY(find<QLineEdit>(w, "address-int1")->isVisible()); /* the box stays open */
+        picture(w, "editor-router");
         QTest::mouseClick(find<QCheckBox>(w, "internet"), Qt::LeftButton, {}, QPoint(8, 8));
         QTest::mouseClick(canvas, Qt::LeftButton, {}, echo);
         QTRY_VERIFY(w.findChild<QLineEdit *>("address-int1"));
@@ -451,6 +460,38 @@ private slots:
         QTRY_COMPARE(find<QDoubleSpinBox>(w, "delay")->value(), 50.0);
         find<QDoubleSpinBox>(w, "loss")->setValue(1.5);
         picture(w, "editor-link");
+
+        /* Two links between the same devices are apart, and each can be removed:
+         * from its box, from its own settings, or with the Delete key, also while
+         * linking. */
+        auto routerLinks = [&] { return w.findChildren<QToolButton *>(QRegularExpression("^box-")).size(); };
+        for (int way = 0; way < 3; way++) {
+            QTest::mouseClick(link, Qt::LeftButton);
+            drag(router, other);
+            drag(other, other); /* chooses nothing */
+            if (way == 0) {
+                QTest::mouseClick(link, Qt::LeftButton);
+                QTest::mouseClick(canvas, Qt::LeftButton, {}, other);
+                QTRY_COMPARE(routerLinks(), 2);
+                picture(w, "editor-double");
+                auto *unlink = w.findChildren<QPushButton *>(QRegularExpression("^unlink-")).last();
+                QTest::mouseClick(find<QToolButton>(w, "box-int2"), Qt::LeftButton);
+                QTest::mouseClick(unlink, Qt::LeftButton);
+            } else {
+                QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(410, 70)); /* the lower one */
+                QVERIFY(canvas->selected());
+                if (way == 1) {
+                    QTRY_VERIFY(w.findChild<QPushButton *>("unlink"));
+                    QTest::mouseClick(find<QPushButton>(w, "unlink"), Qt::LeftButton);
+                    QTRY_VERIFY(!canvas->selected());
+                } else {
+                    QTest::keyClick(canvas, Qt::Key_Delete);
+                }
+                QTest::mouseClick(link, Qt::LeftButton);
+            }
+            QTest::mouseClick(canvas, Qt::LeftButton, {}, other);
+            QTRY_COMPARE(routerLinks(), 1);
+        }
 
         /* The network's own settings. */
         QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(600, 400));
@@ -499,7 +540,7 @@ private slots:
         QVERIFY(said.contains("Save the changes") && w.isVisible());
         answer(QMessageBox::Save, &said);
         press("close");
-        QVERIFY(!w.isVisible() && saves == 2 && !last.text().contains("echo1"));
+        QVERIFY(!w.isVisible() && saves == 2 && !last.text().contains("echo1") && !w.startWanted());
     }
 
     void library()
@@ -772,19 +813,29 @@ private slots:
         w.openNetwork(EXAMPLES "/three-routers.topology");
         QTRY_COMPARE_WITH_TIMEOUT(list->count(), 3, 10000);
         QTRY_VERIFY(list->currentRow() == 2 && find<QAction>(w, "startNet")->isEnabled());
-        QVERIFY(!hosts->isVisible() && !find<QAction>(w, "testNet")->isEnabled());
-        find<QAction>(w, "startNet")->trigger();
-        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "testNet")->isEnabled(), 15000);
+        QVERIFY(!hosts->isVisible());
         QVERIFY(find<QLabel>(w, "networkAdvice")->text().contains("Test"));
-        picture(w, "three-routers");
-        QTimer::singleShot(300, [this] {
-            auto *d = qobject_cast<EchoDialog *>(QApplication::activeModalWidget());
-            if (!d)
-                qFatal("the window did not open");
+        /* The editor saves, starts the network and opens the test window. */
+        bool tested = false, done = false;
+        edit([this](NetworkEditor &e) {
+            auto *start = find<QPushButton>(e, "start");
+            QVERIFY(start->text().contains("test") && start->isEnabled());
+            QTest::mouseClick(find<QPushButton>(e, "addHost"), Qt::LeftButton);
+            QTest::mouseClick(start, Qt::LeftButton);
+        });
+        auto *wait = new QTimer(qApp);
+        QObject::connect(wait, &QTimer::timeout, [&, wait] {
+            auto *d = w.findChild<EchoDialog *>();
+            if (!d || !d->isVisible())
+                return;
+            wait->stop();
+            wait->deleteLater();
+            tested = true;
             auto *result = find<QPlainTextEdit>(*d, "result");
             auto *ping = find<QPushButton>(*d, "ping");
             auto *to = find<QComboBox>(*d, "to");
-            QCOMPARE(find<QComboBox>(*d, "from")->count(), 3);
+            QCOMPARE(find<QComboBox>(*d, "from")->count(), 6); /* and the routers */
+            QCOMPARE(find<QComboBox>(*d, "from")->currentText(), "Echo Host 1");
             QCOMPARE(to->currentText(), "Echo Host 2 (10.0.2.10)");
             QTest::mouseClick(ping, Qt::LeftButton);
             QTRY_VERIFY_WITH_TIMEOUT(ping->isEnabled(), 10000);
@@ -798,9 +849,58 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(ping->isEnabled(), 10000);
             QVERIFY(result->toPlainText().contains("no way to that network"));
             d->reject();
+            done = true;
         });
-        find<QAction>(w, "testNet")->trigger();
-        find<QAction>(w, "stopNet")->trigger();
+        wait->start(50);
+        find<QAction>(w, "editNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(tested && done, 40000);
+        picture(w, "three-routers");
+        /* Clicking a device on the map does the same, from that device. */
+        QTRY_VERIFY(!w.findChild<EchoDialog *>());
+        auto *map = find<NetworkMap>(w, "map");
+        auto click = [&](const char *name) {
+            const NetInfo *net = w.findChild<NetworkPage *>()->selected();
+            const QList<QPointF> at = placeDevices(*net->topology);
+            QRectF all = Drawing::boxAt(at[0]);
+            for (const QPointF &p : at)
+                all |= Drawing::boxAt(p);
+            QPoint corner(qMax(0, (map->width() - map->sizeHint().width()) / 2), qMax(0, (map->height() - map->sizeHint().height()) / 2));
+            for (int i = 0; i < at.size(); i++)
+                if (!strcmp(net->topology->devices[i].name, name))
+                    QTest::mouseClick(map, Qt::LeftButton, {}, corner + (at[i] - all.topLeft()).toPoint() +
+                                                               QPoint(Drawing::Margin, Drawing::Margin));
+        };
+        click("s1"); /* there is nothing to test at a switch */
+        QVERIFY(!w.findChild<EchoDialog *>());
+        click("echo3");
+        auto *tester = w.findChild<EchoDialog *>();
+        QVERIFY(tester && find<QComboBox>(*tester, "from")->currentText() == "Echo Host 3");
+        click("r1"); /* the same window */
+        QCOMPARE(w.findChildren<EchoDialog *>().size(), 1);
+        QCOMPARE(find<QComboBox>(*tester, "from")->currentText(), "Router 1");
+        QTest::mouseClick(find<QPushButton>(*tester, "ping"), Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>(*tester, "ping")->isEnabled(), 10000);
+        QCOMPARE(find<QPlainTextEdit>(*tester, "result")->toPlainText().count("Reply from 10.0.2.10"), 4);
+        picture(*tester, "echo-router");
+        click("host1");
+        QCOMPARE(find<QComboBox>(*tester, "to")->currentText(), "Host 1");
+        /* Editing a network that is on turns it off first. */
+        edited = false;
+        QTimer::singleShot(0, [&] { answer(QMessageBox::Yes, &said); });
+        auto *again = new QTimer(qApp);
+        QObject::connect(again, &QTimer::timeout, [&, again] {
+            if (auto *e = qobject_cast<NetworkEditor *>(QApplication::activeModalWidget())) {
+                again->stop();
+                again->deleteLater();
+                edited = true;
+                e->reject();
+            }
+        });
+        again->start(50);
+        QTRY_VERIFY(find<QAction>(w, "editNet")->isEnabled());
+        find<QAction>(w, "editNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(edited, 15000);
+        QVERIFY(said.contains("only be changed while it is off") && !mcf_lab_running(&manager, "three-routers"));
         QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "deleteNet")->isEnabled(), 15000);
 
         for (int left = 2; left >= 0; left--) {

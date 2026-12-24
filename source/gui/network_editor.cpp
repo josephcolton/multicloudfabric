@@ -5,6 +5,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QContextMenuEvent>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QDrag>
@@ -12,6 +13,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -22,6 +24,7 @@
 #include <QShortcut>
 #include <QSplitter>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "gui/drawing.h"
@@ -118,15 +121,42 @@ int NetworkCanvas::deviceAt(const QPoint &at) const
 
 int NetworkCanvas::linkAt(const QPoint &at) const
 {
-    for (const Design::Link &link : design.links) {
-        QPointF a = design.find(link.end[0].device)->at, way = design.find(link.end[1].device)->at - a, p = at - a;
+    const QList<Drawing::Line> all = lines();
+    for (int i = 0; i < all.size(); i++) {
+        QPointF a = all[i].from, way = all[i].to - a, p = at - a;
         double length = QPointF::dotProduct(way, way);
         double along = length > 0 ? qBound(0.0, QPointF::dotProduct(p, way) / length, 1.0) : 0;
         QPointF off = p - along * way;
         if (std::hypot(off.x(), off.y()) <= NEAR_LINK)
-            return link.id;
+            return design.links[i].id;
     }
     return 0;
+}
+
+QList<Drawing::Line> NetworkCanvas::lines() const
+{
+    QList<Drawing::Line> all;
+    for (const Design::Link &link : design.links) {
+        Drawing::Line line;
+        QString address[2];
+        for (int k = 0; k < 2; k++) {
+            const Design::Device *d = design.find(link.end[k].device);
+            (k ? line.to : line.from) = placeOf(*d);
+            if (const Design::Iface *i = design.iface(link.end[k]); i && d->type == MCF_ROUTER)
+                address[k] = i->address;
+        }
+        line.note = linkNote(address[0], address[1]);
+        line.chosen = link.id == chosen || marked.contains(link.id);
+        all.append(line);
+    }
+    Drawing::spread(all);
+    return all;
+}
+
+void NetworkCanvas::highlight(const QList<int> &links)
+{
+    marked = links;
+    update();
 }
 
 void NetworkCanvas::paintEvent(QPaintEvent *)
@@ -148,19 +178,7 @@ void NetworkCanvas::paintEvent(QPaintEvent *)
             box.lines[1] = vms.value(d.id, tr("Virtual machine"));
         picture.boxes.append(box);
     }
-    for (const Design::Link &link : design.links) {
-        Drawing::Line line;
-        QString address[2];
-        for (int k = 0; k < 2; k++) {
-            const Design::Device *d = design.find(link.end[k].device);
-            (k ? line.to : line.from) = placeOf(*d);
-            if (const Design::Iface *i = design.iface(link.end[k]); i && d->type == MCF_ROUTER)
-                address[k] = i->address;
-        }
-        line.note = linkNote(address[0], address[1]);
-        line.chosen = link.id == chosen;
-        picture.lines.append(line);
-    }
+    picture.lines = lines();
     if (linkFrom) {
         Drawing::Line line;
         line.from = design.find(linkFrom)->at;
@@ -188,6 +206,8 @@ void NetworkCanvas::mousePressEvent(QMouseEvent *event)
             emit linkWanted(from, device);
         } else {
             linkFrom = device;
+            if (!device) /* links and the network can still be chosen */
+                select(linkAt(mouse));
         }
         update();
         return;
@@ -247,6 +267,14 @@ void NetworkCanvas::keyPressEvent(QKeyEvent *event)
         emit moved(chosen, snap(d->at + by));
     else
         QWidget::keyPressEvent(event);
+}
+
+void NetworkCanvas::contextMenuEvent(QContextMenuEvent *event)
+{
+    int device = deviceAt(event->pos());
+    select(device ? device : linkAt(event->pos()));
+    if (chosen)
+        emit menuWanted(event->globalPos());
 }
 
 void NetworkCanvas::dragEnterEvent(QDragEnterEvent *event)
@@ -341,7 +369,7 @@ NetworkEditor::NetworkEditor(const QString &network, const Design &d, const QMap
     linkButton = button(tr("&Link"), "link", tr("Drag from one device to another, or press one and then the other"),
                         [this] { canvas->setLinking(linkButton->isChecked()); note.clear(); refresh(); });
     linkButton->setCheckable(true);
-    deleteButton = button(tr("&Delete"), "remove", tr("Remove the chosen device or link"), [this] { remove(); });
+    deleteButton = button(tr("&Delete"), "remove", tr("Remove the chosen device or link"), [this] { remove(canvas->selected()); });
     undoButton = button(tr("&Undo"), "undo", tr("Ctrl+Z"), [this] { step(done, undone); });
     redoButton = button(tr("&Redo"), "redo", tr("Ctrl+Y"), [this] { step(undone, done); });
     for (QPushButton *b : {linkButton, deleteButton, undoButton, redoButton})
@@ -371,10 +399,13 @@ NetworkEditor::NetworkEditor(const QString &network, const Design &d, const QMap
     message->setWordWrap(true);
     message->setMinimumHeight(fontMetrics().lineSpacing() * 2);
     saveButton = button(tr("&Save"), "save", tr("Ctrl+S"), [this] { saveNow(); });
+    startButton = button(QString(), "start", tr("Save, close the editor, and turn the network on"),
+                         [this] { saveAndStart(); });
     auto *close = button(tr("&Close"), "close", QString(), [this] { reject(); });
     auto *bottom = new QHBoxLayout;
     bottom->addWidget(message, 1);
     bottom->addWidget(saveButton);
+    bottom->addWidget(startButton);
     bottom->addWidget(close);
     auto *layout = new QVBoxLayout(this);
     layout->addLayout(tools);
@@ -393,7 +424,15 @@ NetworkEditor::NetworkEditor(const QString &network, const Design &d, const QMap
         if (type == MCF_ROUTER || type == MCF_SWITCH || type == MCF_HOST || type == MCF_ECHO)
             add(mcf_device_type(type), at);
     });
-    connect(canvas, &NetworkCanvas::deleteWanted, this, &NetworkEditor::remove);
+    connect(canvas, &NetworkCanvas::deleteWanted, this, [this] { remove(canvas->selected()); });
+    connect(canvas, &NetworkCanvas::menuWanted, this, [this](const QPoint &at) {
+        int chosen = canvas->selected();
+        auto *menu = new QMenu(this);
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        menu->addAction(design.findLink(chosen) ? tr("Remove this link") : tr("Delete this device"), this,
+                        [this, chosen] { remove(chosen); });
+        menu->popup(at);
+    });
     resize(1040, 700);
     refresh();
     canvas->setFocus();
@@ -441,6 +480,10 @@ void NetworkEditor::refresh()
     message->setStyleSheet(note.isEmpty() && problem.isEmpty() ? QString() :
                            "background: #fff3cd; color: #4d3800; padding: 4px;");
     saveButton->setEnabled(changed && problem.isEmpty());
+    bool echo = std::any_of(design.devices.cbegin(), design.devices.cend(),
+                            [](const Design::Device &d) { return d.type == MCF_ECHO; });
+    startButton->setText(echo ? tr("Save, start and &test") : tr("Save and sta&rt"));
+    startButton->setEnabled(problem.isEmpty() && !design.devices.isEmpty());
     undoButton->setEnabled(!done.isEmpty());
     redoButton->setEnabled(!undone.isEmpty());
     deleteButton->setEnabled(canvas->selected());
@@ -477,10 +520,18 @@ void NetworkEditor::link(int a, int b)
         say(problem);
 }
 
-void NetworkEditor::remove()
+void NetworkEditor::remove(int id)
 {
-    if (int chosen = canvas->selected())
-        change([chosen](Design &d) { d.remove(chosen); });
+    if (id)
+        change([id](Design &d) { d.remove(id); });
+}
+
+void NetworkEditor::saveAndStart()
+{
+    if (!saveNow())
+        return;
+    starting = true;
+    accept();
 }
 
 bool NetworkEditor::saveNow()
@@ -547,6 +598,51 @@ static QLabel *heading(const QString &text)
     return label;
 }
 
+/* A box with a title that shows or hides what is in it when pressed. */
+class Section : public QFrame {
+public:
+    Section(const QString &title, const QString &name, bool open)
+    {
+        setObjectName("section");
+        setStyleSheet("#section { border: 1px solid palette(mid); border-radius: 6px; background: palette(base); }");
+        header = new QToolButton;
+        header->setObjectName(name);
+        header->setText(title);
+        header->setCheckable(true);
+        header->setAutoRaise(true);
+        header->setStyleSheet("QToolButton { border: none; border-radius: 4px; padding: 5px; text-align: left; }"
+                              "QToolButton:hover { background: palette(midlight); }"
+                              "QToolButton:checked { background: palette(highlight); color: palette(highlighted-text); }"
+                              "QToolButton:focus { border: 1px solid palette(highlight); }");
+        header->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        header->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        QFont bold = header->font();
+        bold.setBold(true);
+        header->setFont(bold);
+        body = new QWidget;
+        form = new QFormLayout(body);
+        form->setContentsMargins(10, 2, 10, 10);
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(2, 2, 2, 2);
+        layout->setSpacing(0);
+        layout->addWidget(header);
+        layout->addWidget(body);
+        connect(header, &QToolButton::toggled, this, [this](bool on) { show(on); });
+        header->setChecked(open);
+        show(open);
+    }
+    QToolButton *header;
+    QFormLayout *form;
+
+private:
+    void show(bool on)
+    {
+        header->setArrowType(on ? Qt::DownArrow : Qt::RightArrow);
+        body->setVisible(on);
+    }
+    QWidget *body;
+};
+
 static QLabel *hint(const QString &text)
 {
     auto *label = new QLabel(text);
@@ -569,11 +665,23 @@ void NetworkEditor::showPanel()
         old->deleteLater();
     }
     panel->setWidget(now);
+    markOpen();
     for (QLineEdit *field : now->findChildren<QLineEdit *>()) /* also those inside number fields */
         connect(field, &QLineEdit::textEdited, this, [this] { saveButton->setEnabled(true); });
     if (!focused.isEmpty())
         if (auto *same = now->findChild<QWidget *>(focused))
             same->setFocus();
+}
+
+/* Shows in the drawing which links are open in the panel. */
+void NetworkEditor::markOpen()
+{
+    QList<int> links;
+    const QList<QToolButton *> headers = panel->widget()->findChildren<QToolButton *>();
+    for (const QToolButton *header : headers)
+        if (header->isChecked())
+            links.append(header->property("link").toInt());
+    canvas->highlight(links);
 }
 
 QWidget *NetworkEditor::networkPanel()
@@ -594,7 +702,8 @@ QWidget *NetworkEditor::networkPanel()
     connect(routing, &QComboBox::activated, this, [this](int i) { change([i](Design &d) { d.byLatency = i == 1; }); });
     form->addRow(tr("Best way:"), routing);
     layout->addWidget(hint(tr("Choose a device or link in the drawing to see its settings.\n\nTo connect devices, press "
-                              "Link and drag from one to another. They get addresses by themselves.")));
+                              "Link and drag from one to another. They get addresses by themselves.\n\nTo remove a link, right-click it, or click it "
+                              "and press Delete.")));
     layout->addStretch();
     return w;
 }
@@ -625,23 +734,51 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
         });
         form->addRow(QString(), internet);
     }
-    for (const Design::Iface &i : d.ifaces) {
-        const Design::End end{device, i.name};
-        const Design::Device *other = nullptr;
-        for (const Design::Link &link : std::as_const(design.links))
-            for (int k = 0; k < 2; k++)
-                if (link.end[k] == end)
-                    other = design.find(link.end[!k].device);
-        QString to = other ? tr("Link to %1").arg(other->label) : tr("Not linked");
-        if (i.nat)
-            continue;
-        layout->addWidget(heading(d.type == MCF_ROUTER ? tr("%1: %2").arg(i.name, to) : to));
-        auto *more = new QFormLayout;
-        layout->addLayout(more);
+    /* One box for each interface, or for a switch each link. */
+    struct Row { Design::End end; const Design::Link *link; };
+    QList<Row> rows;
+    for (const Design::Iface &i : d.ifaces)
+        if (!i.nat)
+            rows.append({{device, i.name}, nullptr});
+    for (const Design::Link &link : std::as_const(design.links))
+        for (const Design::End &end : link.end) {
+            if (end.device != device)
+                continue;
+            bool found = false;
+            for (Row &row : rows)
+                if (d.type != MCF_SWITCH && row.end == end) {
+                    row.link = &link;
+                    found = true;
+                }
+            if (!found)
+                rows.append({end, &link});
+        }
+    if (d.type == MCF_ROUTER || d.type == MCF_SWITCH) {
+        layout->addWidget(heading(d.type == MCF_ROUTER ? tr("Interfaces") : tr("Links")));
+        if (rows.isEmpty())
+            layout->addWidget(hint(tr("None yet. Press Link and drag from here to another device.")));
+    }
+    for (const Row &row : std::as_const(rows)) {
+        const Design::Iface *i = design.iface(row.end);
+        const Design::End end = row.end;
+        const int link = row.link ? row.link->id : 0;
+        const Design::Device *other =
+            row.link ? design.find(row.link->end[row.link->end[0].device == device].device) : nullptr;
+        QString to = other ? tr("to %1").arg(other->label.isEmpty() ? other->name : other->label) : tr("not linked");
+        QString key = QString("%1/%2").arg(device).arg(i ? i->name : QString::number(link));
+        QString address = i ? i->address.section('/', 0, 0) : QString();
+        auto *box = new Section(i ? tr("%1 %2").arg(i->name, to) + (address.isEmpty() ? "" : "  -  " + address) : tr("Link %1").arg(to),
+                                i ? "box-" + i->name : "box-" + other->name, opened.value(key, rows.size() == 1));
+        box->header->setProperty("link", link);
+        connect(box->header, &QToolButton::toggled, this, [=, this](bool on) {
+            opened[key] = on;
+            markOpen();
+        });
+        layout->addWidget(box);
         if (d.type == MCF_ROUTER || d.type == MCF_ECHO) {
             bool router = d.type == MCF_ROUTER;
-            more->addRow(tr("Address:"), textField(i.address, qPrintable("address-" + i.name), addressText_, 18,
-                                                   [=, this](const QString &text) {
+            box->form->addRow(tr("Address:"), textField(i->address, qPrintable("address-" + i->name), addressText_, 18,
+                                                        [=, this](const QString &text) {
                 change([&](Design &x) {
                     if (router)
                         x.setAddress(end, text);
@@ -652,20 +789,37 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
         }
         if (d.type == MCF_ROUTER) {
             auto *dhcp = new QCheckBox(tr("Give out addresses (DHCP)"));
-            dhcp->setObjectName("dhcp-" + i.name);
-            dhcp->setChecked(i.dhcp);
+            dhcp->setObjectName("dhcp-" + i->name);
+            dhcp->setChecked(i->dhcp);
             connect(dhcp, &QCheckBox::clicked, this, [=, this](bool on) { change([=](Design &x) { x.setDhcp(end, on); }); });
-            more->addRow(QString(), dhcp);
+            box->form->addRow(dhcp);
         }
         if (d.type == MCF_HOST) {
             bool served = design.dhcpFor(end);
-            auto *reserved = textField(i.reserved, "reserved", addressText_, 15, [=, this](const QString &text) {
+            auto *reserved = textField(i->reserved, "reserved", addressText_, 15, [=, this](const QString &text) {
                 change([&](Design &x) { x.iface(end)->reserved = text; });
             });
             reserved->setEnabled(served);
             reserved->setPlaceholderText(served ? tr("any") : tr("needs a router with DHCP"));
-            more->addRow(tr("Reserved address:"), reserved);
+            box->form->addRow(tr("Reserved address:"), reserved);
         }
+        if (!link)
+            continue;
+        if (!row.link->settings.isEmpty())
+            box->form->addRow(hint(row.link->settings.join(", ")));
+        auto *settings = new QPushButton(tr("Delay and loss..."));
+        settings->setObjectName("settings-" + QString::number(link));
+        settings->setAutoDefault(false);
+        /* Later, because these replace the panel that the buttons are in. */
+        connect(settings, &QPushButton::clicked, this, [=, this] { canvas->select(link); }, Qt::QueuedConnection);
+        auto *unlink = new QPushButton(tr("Remove this link"));
+        unlink->setObjectName("unlink-" + QString::number(link));
+        unlink->setAutoDefault(false);
+        connect(unlink, &QPushButton::clicked, this, [=, this] { remove(link); }, Qt::QueuedConnection);
+        auto *buttons = new QHBoxLayout;
+        buttons->addWidget(settings);
+        buttons->addWidget(unlink);
+        box->form->addRow(buttons);
     }
 
     /* The same as the Link tool, for those who do not use a mouse. */
@@ -734,6 +888,12 @@ QWidget *NetworkEditor::linkPanel(const Design::Link &link)
         form->addRow(s.title, box);
     }
     layout->addWidget(hint(tr("These apply in each direction, so a ping takes twice the delay.")));
+    auto *unlink = new QPushButton(tr("Remove this link"));
+    unlink->setObjectName("unlink");
+    unlink->setAutoDefault(false);
+    connect(unlink, &QPushButton::clicked, this, [=, this] { remove(id); }, Qt::QueuedConnection);
+    layout->addSpacing(8);
+    layout->addWidget(unlink, 0, Qt::AlignLeft);
     layout->addStretch();
     return w;
 }

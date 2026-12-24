@@ -33,7 +33,7 @@ int mcf_lab_load(mcf_vm_manager *m, const char *id, mcf_topology *t);
 /* Sends a request to a running network, passing on each line of the answer. */
 int mcf_lab_request(mcf_vm_manager *m, const char *id, const char *request, mcf_lab_line line,
                     void *context);
-/* Pings from an echo host in a running network, or finds the way like
+/* Pings from an echo host or router in a running network, or finds the way like
  * traceroute. 'to' is an address or a device. Passes on each line of the result,
  * until 'line' returns 0. Returns 1 if the target answered. */
 typedef int (*mcf_lab_result)(void *context, const char *line);

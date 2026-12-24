@@ -256,7 +256,7 @@ static void say_status(void)
 
 static void end_visit(void);
 
-/* --- Pings from an echo host ------------------------------------------------- */
+/* --- Pings from a device ----------------------------------------------------- */
 
 /* Finds the address of a device or interface, or reads one. Returns 0 if there
  * is none. */
@@ -280,14 +280,18 @@ static uint32_t find_address(const char *name)
 static const char *start_probe(const char *from, const char *to, const char *ttl)
 {
     int i = mcf_topology_find(topology, from), hops = atoi(ttl);
+    int device = i < 0 ? -1 : topology->ifaces[i].device;
     uint32_t dest = find_address(to);
-    if (i < 0 || topology->devices[topology->ifaces[i].device].type != MCF_ECHO)
-        return "only an echo host can send pings, and there is none of that name";
+    for (int d = 0; d < topology->device_count; d++)
+        if (!strcmp(topology->devices[d].name, from))
+            device = d;
+    if (device < 0 || (topology->devices[device].type != MCF_ECHO && topology->devices[device].type != MCF_ROUTER))
+        return "only an echo host or a router can send pings, and there is none of that name";
     if (!dest)
         return "that is not an address, or a device whose address is known";
     if (hops < 1 || hops > 64)
         return "the time to live must be from 1 to 64";
-    mcf_fabric_probe(fabric, i, dest, hops, mcf_clock_ns());
+    mcf_fabric_probe(fabric, device, dest, hops, mcf_clock_ns());
     probing = 1;
     return NULL;
 }

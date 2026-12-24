@@ -1,12 +1,17 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "gui/network_map.h"
 
+#include <QHelpEvent>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QToolTip>
 
 NetworkMap::NetworkMap(QWidget *parent) : QWidget(parent)
 {
     setAccessibleName(tr("Map of the network"));
-    setAccessibleDescription(tr("The table below lists the same hosts and connections."));
+    setAccessibleDescription(tr("The table below lists the same hosts and connections. Test, in the toolbar, does the "
+                                "same as pressing a device."));
+    setMouseTracking(true);
 }
 
 void NetworkMap::setNetwork(const NetInfo &now, const QMap<QString, QString> &at)
@@ -47,6 +52,47 @@ void NetworkMap::arrange()
     }
     setMinimumSize(size);
     updateGeometry();
+}
+
+QPoint NetworkMap::corner() const
+{
+    return {qMax(0, (width() - size.width()) / 2), qMax(0, (height() - size.height()) / 2)};
+}
+
+int NetworkMap::deviceAt(const QPoint &at) const
+{
+    if (!net.running || !net.topology || !canTest(*net.topology))
+        return -1;
+    for (int d = int(spots.size()) - 1; d >= 0; d--)
+        if (Drawing::boxAt(spots[d]).contains(at - corner()))
+            return canPing(net.topology->devices[d]) || net.topology->devices[d].type == MCF_HOST ? d : -1;
+    return -1;
+}
+
+bool NetworkMap::event(QEvent *event)
+{
+    if (event->type() != QEvent::ToolTip)
+        return QWidget::event(event);
+    auto *help = static_cast<QHelpEvent *>(event);
+    int d = deviceAt(help->pos());
+    if (d < 0)
+        QToolTip::hideText();
+    else
+        QToolTip::showText(help->globalPos(), canPing(net.topology->devices[d]) ? tr("Click to ping from here") :
+                                                                                  tr("Click to ping it"), this);
+    return true;
+}
+
+void NetworkMap::mouseMoveEvent(QMouseEvent *event)
+{
+    setCursor(deviceAt(event->position().toPoint()) >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+}
+
+void NetworkMap::mouseReleaseEvent(QMouseEvent *event)
+{
+    int d = event->button() == Qt::LeftButton ? deviceAt(event->position().toPoint()) : -1;
+    if (d >= 0)
+        emit deviceClicked(QString::fromUtf8(net.topology->devices[d].name));
 }
 
 void NetworkMap::paintEvent(QPaintEvent *)
@@ -115,8 +161,10 @@ void NetworkMap::paintEvent(QPaintEvent *)
         d.lines.append(line);
     }
 
+    Drawing::spread(d.lines);
+
     QPainter p(this);
-    p.translate(qMax(0, (width() - size.width()) / 2), qMax(0, (height() - size.height()) / 2));
+    p.translate(corner());
     d.paint(p, palette());
     if (internet) {
         QRectF at(0, 0, Drawing::BoxWidth * 0.75, Drawing::BoxHeight * 0.65);

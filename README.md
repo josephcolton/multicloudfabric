@@ -37,12 +37,14 @@ MCFabric keeps its own copy of a topology file. After changing the file in a tex
 
 ## Draw a network
 
-Press **New network** and choose **An empty drawing**, or choose a network that is off and press **Edit**.
+Press **New network** and choose **An empty drawing**, or choose a network and press **Edit**. Editing a network that is on turns it off first.
 
 1. Drag routers, switches, hosts and echo hosts to the drawing. A host is a place for a virtual machine.
 2. Press **Link**, then drag from one device to another. Press **Link** again when you are done.
 3. Click a device or link to change its settings, such as a router's internet access, or a link's delay. Click an empty place for the network's own settings, such as how routers choose the best way.
-4. Press **Save**, close the editor, and start the network.
+4. Press **Save and start**. If the drawing has echo hosts, this button is **Save, start and test**, and opens the window for [pinging from one](#test-a-network-without-virtual-machines).
+
+To remove a link, right-click it, or click it and press **Delete**. The panel on the right also lists the links of a device, each in a box that opens.
 
 Devices get addresses as they are linked. Changing a router's address moves everything on that network along. **Undo** takes back any change.
 
@@ -52,8 +54,8 @@ Devices get addresses as they are linked. Changing a router's address moves ever
 
 An **echo host** is a simulated machine that answers ping and traceroute. [three-routers.topology](docs/examples/three-routers.topology) has three routers, each linked to the other two, with a switch and an echo host on each. The installer puts it in the `MCFabric` folder in your documents.
 
-1. Open it on the **Networks** tab and press **Start**.
-2. Press **Test**, choose two echo hosts, and press **Ping** or **Trace the way**.
+1. Open it on the **Networks** tab and press **Test**, which also starts the network if it is off.
+2. Click a router or echo host on the map to test from there, or choose both ends in the window. Then press **Ping** or **Trace the way**.
 
 Routers find the way to every network themselves. `routing=` in the topology file chooses between the fewest routers (`hops`, the default) and the least delay (`latency`). The routes are worked out when the network starts. See [Routing](docs/topology_format.md#routing).
 
