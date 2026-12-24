@@ -1,0 +1,92 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#pragma once
+
+#include <QByteArray>
+#include <QList>
+#include <QMap>
+#include <QPoint>
+#include <QString>
+
+extern "C" {
+#include "topology/topology.h"
+}
+
+/*
+ * A network being drawn. It can be copied, which is how changes are undone. It
+ * gives devices addresses that fit as they are linked, and is saved as a
+ * topology file. Backbones cannot be drawn.
+ */
+class Design {
+public:
+    struct Iface {
+        QString name;
+        QString address; /* like 192.168.0.1/24; hosts have none */
+        QString range, mac, gateway;
+        QString reserved; /* of a host: the address that DHCP keeps for it */
+        bool dhcp = false, nat = false;
+    };
+    struct Device {
+        int id = 0;
+        mcf_device_type type = MCF_HOST;
+        QString name, label;
+        QPoint at; /* its middle */
+        QList<Iface> ifaces; /* a switch has none here, since its ports are made as needed */
+    };
+    struct End {
+        int device = 0;
+        QString iface; /* empty for a switch */
+        bool operator==(const End &other) const { return device == other.device && iface == other.iface; }
+    };
+    struct Link {
+        int id = 0;
+        End end[2];
+        QStringList settings; /* as in the file, such as "delay=5ms" */
+    };
+
+    QString title;
+    bool byLatency = false;
+    QList<Device> devices;
+    QList<Link> links;
+
+    /* Can this topology be drawn? */
+    static bool canRead(const mcf_topology &t);
+    /* Reads the text of a topology file that has no mistakes. */
+    static Design read(const QString &text, const mcf_topology &t);
+    QByteArray text() const;
+    QString problem() const; /* why it cannot be used, or empty */
+
+    Device *find(int id);
+    const Device *find(int id) const;
+    Iface *iface(const End &end);
+    const Iface *iface(const End &end) const;
+    const Link *findLink(int id) const;
+    /* The router that gives a host its address, or null. */
+    const Iface *dhcpFor(const End &host) const;
+
+    int add(mcf_device_type type, const QPoint &at);
+    void remove(int id); /* a device or a link */
+    /* Links two devices. Returns why that is not possible, or nothing. */
+    QString connect(int a, int b);
+    /* Changes a router's address, and moves the others on its network along. */
+    void setAddress(const End &router, const QString &address);
+    void setDhcp(const End &router, bool on);
+    void setInternet(int router, bool on);
+    /* One link setting, such as "loss" and "1%". An empty value removes it. */
+    void setLink(int id, const QString &name, const QString &value);
+
+    /* Where the hosts of 'before' are now: old to new interface names, only for
+     * those that changed. The new name is empty if the host is gone. */
+    QMap<QString, QString> moves(const Design &before) const;
+
+private:
+    QList<End> lan(const End &from, QList<int> *switches = nullptr) const;
+    QString freeSubnet(int prefix) const;
+    void settle(const End &reference);
+    void removeLink(const Link &link);
+    void separate();
+
+    int next = 1; /* for ids, shared by devices and links */
+};
+
+/* What a new device of this type is called, such as "Router". */
+QString typeName(mcf_device_type type);

@@ -714,6 +714,25 @@ static int add_device(parser *p, mcf_device_type type, const char *name, const c
     return d;
 }
 
+/* Where a device is drawn. This has no effect on the network. */
+static int parse_layout(parser *p, char **field, int count)
+{
+    int d = find_device(p->t, field[0]);
+    char *end[2] = {NULL, NULL};
+    long at[2] = {-1, -1};
+    if (d < 0)
+        return fail(p, "there is no device '%s'", field[0]);
+    for (int i = 0; count == 3 && i < 2; i++)
+        at[i] = strtol(field[i + 1], &end[i], 10);
+    for (int i = 0; i < 2; i++)
+        if (!end[i] || end[i] == field[i + 1] || *end[i] || at[i] < 0 || at[i] > 100000)
+            return fail(p, "write a place like r1|300|120, with whole numbers");
+    p->t->devices[d].placed = 1;
+    p->t->devices[d].x = (int)at[0];
+    p->t->devices[d].y = (int)at[1];
+    return 1;
+}
+
 /* Links and reservations can name devices that come later in the file, so
  * the first pass reads devices, the second links and metrics, and the third
  * reservations and paths. */
@@ -737,7 +756,8 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
         for (int i = 0; i < KINDS; i++)
             if (!strcmp(section, kinds[i]))
                 return 1;
-        if (strcmp(section, "global") != 0 && strcmp(section, "links") != 0)
+        if (strcmp(section, "global") != 0 && strcmp(section, "links") != 0 &&
+            strcmp(section, "layout") != 0)
             return fail(p, "there is no section called '%s'", section);
         return 1;
     }
@@ -767,6 +787,8 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
     }
     if (!strcmp(section, "links"))
         return pass != 1 || parse_link(p, field, count);
+    if (!strcmp(section, "layout"))
+        return pass != 1 || parse_layout(p, field, count);
 
     for (int i = 0; i < KINDS; i++)
         if (!strcmp(section, kinds[i]))

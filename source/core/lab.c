@@ -178,6 +178,16 @@ static void remove_socket(const char *name, void *context)
         mcf_remove_file(path);
 }
 
+/* Puts a new.topology that is complete in place of the one before. */
+static int use_new_topology(mcf_vm_manager *m, const char *id)
+{
+    char path[MCF_PATH], final[MCF_PATH];
+    if (!lab_path(m, final, id, "active.topology") || !lab_path(m, path, id, "new.topology"))
+        return 0;
+    int ok = (!mcf_exists(final) || mcf_remove_file(final)) && mcf_rename(path, final);
+    return ok || mcf_vm_fail(m, "cannot write %s", final);
+}
+
 /* Copies a topology for a network to run from. The metrics files it uses are
  * copied too, and the copy refers to those. */
 static int copy_topology(mcf_vm_manager *m, const char *file, const char *id, const mcf_topology *t)
@@ -189,8 +199,7 @@ static int copy_topology(mcf_vm_manager *m, const char *file, const char *id, co
         ok = lab_path(m, path, id, name) &&
              (mcf_copy_file(t->metrics[i], path) || mcf_vm_fail(m, "cannot copy %s", t->metrics[i]));
     }
-    char final[MCF_PATH];
-    if (!ok || !lab_path(m, final, id, "active.topology") || !lab_path(m, path, id, "new.topology"))
+    if (!ok || !lab_path(m, path, id, "new.topology"))
         return 0;
     FILE *in = fopen(file, "rb"), *out = fopen(path, "wb");
     while (in && out && fgets(line, sizeof line, in)) {
@@ -206,10 +215,7 @@ static int copy_topology(mcf_vm_manager *m, const char *file, const char *id, co
         fclose(in);
     if (out)
         ok = fclose(out) == 0 && ok;
-    if (ok && mcf_exists(final))
-        ok = mcf_remove_file(final);
-    ok = ok && mcf_rename(path, final);
-    return ok || mcf_vm_fail(m, "cannot write %s", path);
+    return ok ? use_new_topology(m, id) : mcf_vm_fail(m, "cannot write %s", path);
 }
 
 /* Prevents two programs from changing a network at once, or changing it while
@@ -231,21 +237,53 @@ static mcf_lock *lock_lab(mcf_vm_manager *m, const char *id)
     return lock;
 }
 
-int mcf_lab_open(mcf_vm_manager *m, const char *file, char id[MCF_NAME])
+/* Makes a network's folder and locks it, so that its topology can be replaced. */
+static mcf_lock *prepare_lab(mcf_vm_manager *m, const char *id)
 {
     char folder[MCF_PATH], path[MCF_PATH];
-    mcf_topology *t = malloc(sizeof *t);
     mcf_lock *lock = NULL;
-    int ok = t && mcf_lab_id(m, file, id) &&
-             (mcf_topology_load(t, file) || mcf_vm_fail(m, "%s: %s", file, t->error)) &&
-             lab_path(m, folder, id, "") && lab_path(m, path, id, "control.sock");
+    int ok = lab_path(m, folder, id, "") && lab_path(m, path, id, "control.sock");
     if (ok && strlen(path) > 100)
         ok = mcf_vm_fail(m, "the path %s is too long; use a shorter home folder", path);
     ok = ok && ((mcf_path(path, "%s/networks", m->home) && mcf_make_dirs(path)) ||
                 mcf_vm_fail(m, "cannot create %s", path)) &&
          (lock = lock_lab(m, id)) != NULL &&
-         (mcf_make_dirs(folder) || mcf_vm_fail(m, "cannot create %s", folder)) &&
-         copy_topology(m, file, id, t);
+         (mcf_make_dirs(folder) || mcf_vm_fail(m, "cannot create %s", folder));
+    if (!ok && lock) {
+        mcf_lock_release(lock);
+        lock = NULL;
+    }
+    return lock;
+}
+
+int mcf_lab_open(mcf_vm_manager *m, const char *file, char id[MCF_NAME])
+{
+    mcf_topology *t = malloc(sizeof *t);
+    mcf_lock *lock = NULL;
+    int ok = t && mcf_lab_id(m, file, id) &&
+             (mcf_topology_load(t, file) || mcf_vm_fail(m, "%s: %s", file, t->error)) &&
+             (lock = prepare_lab(m, id)) != NULL && copy_topology(m, file, id, t);
+    mcf_lock_release(lock);
+    free(t);
+    return ok;
+}
+
+int mcf_lab_save(mcf_vm_manager *m, const char *id, const char *text)
+{
+    char path[MCF_PATH];
+    mcf_topology *t = malloc(sizeof *t);
+    mcf_lock *lock = NULL;
+    FILE *out = NULL;
+    int ok = t && mcf_valid_name(m, id) && (mcf_topology_parse(t, text) || mcf_vm_fail(m, "%s", t->error)) &&
+             (!t->metrics_count || mcf_vm_fail(m, "a network with a metrics file cannot be saved here")) &&
+             (lock = prepare_lab(m, id)) != NULL && lab_path(m, path, id, "new.topology");
+    if (ok) {
+        out = fopen(path, "wb");
+        ok = out && fputs(text, out) >= 0;
+        if (out)
+            ok = fclose(out) == 0 && ok;
+        ok = ok ? use_new_topology(m, id) : mcf_vm_fail(m, "cannot write %s", path);
+    }
     mcf_lock_release(lock);
     free(t);
     return ok;

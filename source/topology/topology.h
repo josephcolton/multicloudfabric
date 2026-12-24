@@ -19,6 +19,7 @@ typedef enum { MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_REGION, MCF_E
 typedef struct {
     mcf_device_type type;
     char name[MCF_DEVICE_NAME], label[81];
+    int placed, x, y; /* where its middle is drawn, if the file says */
 } mcf_device;
 
 typedef struct {

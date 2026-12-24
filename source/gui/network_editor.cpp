@@ -1,0 +1,739 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "gui/network_editor.h"
+
+#include <cmath>
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QDrag>
+#include <QFormLayout>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QMimeData>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPushButton>
+#include <QRegularExpressionValidator>
+#include <QScrollArea>
+#include <QShortcut>
+#include <QSplitter>
+#include <QTimer>
+#include <QVBoxLayout>
+
+#include "gui/drawing.h"
+#include "gui/networks.h"
+
+enum { GRID = 10, NEAR_LINK = 7, UNDO_STEPS = 200 };
+
+const char *const NetworkCanvas::mime = "application/x-mcfabric-device";
+
+/* --- The drawing ---------------------------------------------------------------- */
+
+NetworkCanvas::NetworkCanvas(const Design &d, QWidget *parent) : QWidget(parent), design(d)
+{
+    setObjectName("canvas");
+    setAccessibleName(tr("Drawing of the network"));
+    setAccessibleDescription(tr("Arrow keys move the chosen device, and Delete removes it."));
+    setFocusPolicy(Qt::StrongFocus);
+    setAcceptDrops(true);
+    setMouseTracking(true);
+}
+
+/* Keeps a device on the drawing, and in line with others. */
+static QPoint snap(const QPoint &p)
+{
+    auto fit = [](int x, int least) { return qBound(least, (x + GRID / 2) / GRID * GRID, 20000); };
+    return {fit(p.x(), Drawing::BoxWidth / 2 + GRID / 2 + 7), fit(p.y(), Drawing::BoxHeight / 2 + GRID)};
+}
+
+QPoint NetworkCanvas::placeOf(const Design::Device &d) const
+{
+    return d.id == dragging && wasMoved ? dragTo : d.at;
+}
+
+QSize NetworkCanvas::sizeHint() const
+{
+    QSize size(400, 300);
+    for (const Design::Device &d : design.devices)
+        size = size.expandedTo(QSize(placeOf(d).x() + Drawing::BoxWidth / 2 + Drawing::Margin,
+                                     placeOf(d).y() + Drawing::BoxHeight / 2 + 40));
+    return size;
+}
+
+void NetworkCanvas::refresh()
+{
+    if (chosen && !design.find(chosen) && !design.findLink(chosen))
+        select(0);
+    if (dragging && !design.find(dragging))
+        dragging = 0;
+    if (linkFrom && !design.find(linkFrom))
+        linkFrom = 0;
+    setMinimumSize(sizeHint());
+    updateGeometry();
+    update();
+}
+
+void NetworkCanvas::select(int id)
+{
+    if (id == chosen)
+        return;
+    chosen = id;
+    update();
+    emit selectionChanged();
+}
+
+void NetworkCanvas::setLinking(bool on)
+{
+    linking = on;
+    linkFrom = 0;
+    setCursor(on ? Qt::CrossCursor : Qt::ArrowCursor);
+    update();
+}
+
+QPoint NetworkCanvas::freeSpot() const
+{
+    for (int row = 0;; row++)
+        for (int column = 0; column < 4; column++) {
+            QPoint at = snap({Drawing::Margin + Drawing::ColumnWidth * column + Drawing::ColumnWidth / 2,
+                              Drawing::Margin + Drawing::RowHeight * row + Drawing::BoxHeight / 2});
+            bool used = false;
+            for (const Design::Device &d : design.devices)
+                used = used || (qAbs(d.at.x() - at.x()) < Drawing::BoxWidth && qAbs(d.at.y() - at.y()) < Drawing::BoxHeight);
+            if (!used)
+                return at;
+        }
+}
+
+int NetworkCanvas::deviceAt(const QPoint &at) const
+{
+    for (int i = int(design.devices.size()) - 1; i >= 0; i--) /* the last is drawn on top */
+        if (Drawing::boxAt(design.devices[i].at).contains(at))
+            return design.devices[i].id;
+    return 0;
+}
+
+int NetworkCanvas::linkAt(const QPoint &at) const
+{
+    for (const Design::Link &link : design.links) {
+        QPointF a = design.find(link.end[0].device)->at, way = design.find(link.end[1].device)->at - a, p = at - a;
+        double length = QPointF::dotProduct(way, way);
+        double along = length > 0 ? qBound(0.0, QPointF::dotProduct(p, way) / length, 1.0) : 0;
+        QPointF off = p - along * way;
+        if (std::hypot(off.x(), off.y()) <= NEAR_LINK)
+            return link.id;
+    }
+    return 0;
+}
+
+void NetworkCanvas::paintEvent(QPaintEvent *)
+{
+    Drawing picture;
+    for (const Design::Device &d : design.devices) {
+        Drawing::Box box;
+        box.middle = placeOf(d);
+        box.type = d.type;
+        box.chosen = d.id == chosen || d.id == linkFrom;
+        box.lines = {d.label.isEmpty() ? d.name : d.label, typeName(d.type)};
+        for (const Design::Iface &i : d.ifaces) {
+            if (d.type == MCF_ECHO)
+                box.lines.append(i.address.section('/', 0, 0));
+            if (i.nat)
+                box.lines.append(tr("Internet"));
+        }
+        if (d.type == MCF_HOST)
+            box.lines[1] = vms.value(d.id, tr("Virtual machine"));
+        picture.boxes.append(box);
+    }
+    for (const Design::Link &link : design.links) {
+        Drawing::Line line;
+        QString address[2];
+        for (int k = 0; k < 2; k++) {
+            const Design::Device *d = design.find(link.end[k].device);
+            (k ? line.to : line.from) = placeOf(*d);
+            if (const Design::Iface *i = design.iface(link.end[k]); i && d->type == MCF_ROUTER)
+                address[k] = i->address;
+        }
+        line.note = linkNote(address[0], address[1]);
+        line.chosen = link.id == chosen;
+        picture.lines.append(line);
+    }
+    if (linkFrom) {
+        Drawing::Line line;
+        line.from = design.find(linkFrom)->at;
+        line.to = mouse;
+        line.dashed = true;
+        picture.lines.append(line);
+    }
+    QPainter p(this);
+    p.fillRect(rect(), palette().window());
+    if (design.devices.isEmpty())
+        p.drawText(rect(), Qt::AlignCenter, tr("Drag devices here from above."));
+    picture.paint(p, palette());
+}
+
+void NetworkCanvas::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() != Qt::LeftButton)
+        return;
+    mouse = event->position().toPoint();
+    int device = deviceAt(mouse);
+    if (linking) {
+        if (device && linkFrom && linkFrom != device) { /* the second of two clicks */
+            int from = linkFrom;
+            linkFrom = 0;
+            emit linkWanted(from, device);
+        } else {
+            linkFrom = device;
+        }
+        update();
+        return;
+    }
+    select(device ? device : linkAt(mouse));
+    if (device) {
+        dragging = device;
+        wasMoved = false;
+        grabbed = mouse - design.find(device)->at;
+    }
+}
+
+void NetworkCanvas::mouseMoveEvent(QMouseEvent *event)
+{
+    QPoint before = mouse;
+    mouse = event->position().toPoint();
+    if (linkFrom)
+        update();
+    if (!dragging || mouse == before)
+        return;
+    QPoint to = snap(mouse - grabbed);
+    if (!wasMoved && (mouse - grabbed - design.find(dragging)->at).manhattanLength() < QApplication::startDragDistance())
+        return;
+    wasMoved = true;
+    dragTo = to;
+    setMinimumSize(sizeHint());
+    update();
+}
+
+void NetworkCanvas::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (event->button() != Qt::LeftButton)
+        return;
+    if (linkFrom) { /* dragged from one device to another */
+        int from = linkFrom, to = deviceAt(event->position().toPoint());
+        if (to != from)
+            linkFrom = 0;
+        update();
+        if (to && to != from)
+            emit linkWanted(from, to);
+        return;
+    }
+    int device = dragging;
+    dragging = 0;
+    if (device && wasMoved)
+        emit moved(device, dragTo);
+}
+
+void NetworkCanvas::keyPressEvent(QKeyEvent *event)
+{
+    const Design::Device *d = design.find(chosen);
+    QPoint by = event->key() == Qt::Key_Left ? QPoint(-GRID, 0) : event->key() == Qt::Key_Right ? QPoint(GRID, 0) :
+                event->key() == Qt::Key_Up ? QPoint(0, -GRID) : event->key() == Qt::Key_Down ? QPoint(0, GRID) : QPoint();
+    if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace)
+        emit deleteWanted();
+    else if (d && !by.isNull() && !dragging)
+        emit moved(chosen, snap(d->at + by));
+    else
+        QWidget::keyPressEvent(event);
+}
+
+void NetworkCanvas::dragEnterEvent(QDragEnterEvent *event)
+{
+    if (event->mimeData()->hasFormat(mime))
+        event->acceptProposedAction();
+}
+
+void NetworkCanvas::dropEvent(QDropEvent *event)
+{
+    event->acceptProposedAction();
+    emit deviceDropped(event->mimeData()->data(mime).toInt(), snap(event->position().toPoint()));
+}
+
+/* --- The window -------------------------------------------------------------------- */
+
+/* Adds a device when pressed, or where it is dragged to. */
+class DeviceButton : public QPushButton {
+public:
+    DeviceButton(mcf_device_type t, const QString &text) : QPushButton(text), type(t) { setAutoDefault(false); }
+
+protected:
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        start = event->position().toPoint();
+        QPushButton::mousePressEvent(event);
+    }
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (!(event->buttons() & Qt::LeftButton) ||
+            (event->position().toPoint() - start).manhattanLength() < QApplication::startDragDistance())
+            return;
+        Drawing picture;
+        Drawing::Box box;
+        box.middle = QPointF(Drawing::BoxWidth / 2.0 + 2, Drawing::BoxHeight / 2.0 + 2);
+        box.type = type;
+        box.lines = {typeName(type)};
+        picture.boxes.append(box);
+        QPixmap pixmap(Drawing::BoxWidth + 4, Drawing::BoxHeight + 4);
+        pixmap.fill(Qt::transparent);
+        QPainter p(&pixmap);
+        picture.paint(p, palette());
+        p.end();
+        auto *data = new QMimeData;
+        data->setData(NetworkCanvas::mime, QByteArray::number(int(type)));
+        auto *drag = new QDrag(this);
+        drag->setMimeData(data);
+        drag->setPixmap(pixmap);
+        drag->setHotSpot(box.middle.toPoint());
+        setDown(false);
+        drag->exec(Qt::CopyAction);
+    }
+
+private:
+    mcf_device_type type;
+    QPoint start;
+};
+
+NetworkEditor::NetworkEditor(const QString &network, const Design &d, const QMap<QString, QString> &vms, Save how,
+                             QWidget *parent)
+    : QDialog(parent), save(std::move(how)), id(network), design(d), saved(d)
+{
+    setWindowFlag(Qt::WindowMaximizeButtonHint);
+    canvas = new NetworkCanvas(design);
+    QMap<int, QString> byDevice;
+    for (const Design::Device &x : std::as_const(design.devices))
+        for (const Design::Iface &i : x.ifaces)
+            if (QString vm = vms.value(x.name + "." + i.name); !vm.isEmpty())
+                byDevice[x.id] = vm;
+    canvas->setVms(byDevice);
+
+    auto button = [this](const QString &text, const char *name, const QString &tip, auto method) {
+        auto *b = new QPushButton(text);
+        b->setObjectName(name);
+        b->setToolTip(tip);
+        b->setAutoDefault(false); /* or Enter in a field would press it */
+        connect(b, &QPushButton::clicked, this, method);
+        return b;
+    };
+    auto *tools = new QHBoxLayout;
+    for (auto [type, name] : {std::pair(MCF_ROUTER, "addRouter"), {MCF_SWITCH, "addSwitch"},
+                              {MCF_HOST, "addHost"}, {MCF_ECHO, "addEcho"}}) {
+        auto *b = new DeviceButton(type, typeName(type));
+        b->setObjectName(name);
+        b->setToolTip(type == MCF_HOST ? tr("A place for a virtual machine. Drag it to the drawing, or press it.") :
+                      type == MCF_ECHO ? tr("Answers ping and traceroute, without a virtual machine. Drag it to the "
+                                            "drawing, or press it.") : tr("Drag it to the drawing, or press it."));
+        connect(b, &QPushButton::clicked, this, [this, type] { add(type, canvas->freeSpot()); });
+        tools->addWidget(b);
+    }
+    tools->addSpacing(16);
+    linkButton = button(tr("&Link"), "link", tr("Drag from one device to another, or press one and then the other"),
+                        [this] { canvas->setLinking(linkButton->isChecked()); note.clear(); refresh(); });
+    linkButton->setCheckable(true);
+    deleteButton = button(tr("&Delete"), "remove", tr("Remove the chosen device or link"), [this] { remove(); });
+    undoButton = button(tr("&Undo"), "undo", tr("Ctrl+Z"), [this] { step(done, undone); });
+    redoButton = button(tr("&Redo"), "redo", tr("Ctrl+Y"), [this] { step(undone, done); });
+    for (QPushButton *b : {linkButton, deleteButton, undoButton, redoButton})
+        tools->addWidget(b);
+    tools->addStretch();
+    new QShortcut(QKeySequence::Undo, this, [this] { finishTyping(); step(done, undone); });
+    new QShortcut(QKeySequence("Ctrl+Y"), this, [this] { finishTyping(); step(undone, done); });
+    new QShortcut(QKeySequence::Save, this, [this] { saveNow(); });
+
+    scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(canvas);
+    panel = new QScrollArea;
+    panel->setWidgetResizable(true);
+    panel->setFrameShape(QFrame::NoFrame);
+    panel->setMinimumWidth(290);
+    auto *both = new QSplitter;
+    both->addWidget(scroll);
+    both->addWidget(panel);
+    both->setStretchFactor(0, 1);
+    both->setStretchFactor(1, 0);
+    both->setChildrenCollapsible(false);
+    both->setSizes({700, 300});
+
+    message = new QLabel;
+    message->setObjectName("editorMessage");
+    message->setWordWrap(true);
+    message->setMinimumHeight(fontMetrics().lineSpacing() * 2);
+    saveButton = button(tr("&Save"), "save", tr("Ctrl+S"), [this] { saveNow(); });
+    auto *close = button(tr("&Close"), "close", QString(), [this] { reject(); });
+    auto *bottom = new QHBoxLayout;
+    bottom->addWidget(message, 1);
+    bottom->addWidget(saveButton);
+    bottom->addWidget(close);
+    auto *layout = new QVBoxLayout(this);
+    layout->addLayout(tools);
+    layout->addWidget(both, 1);
+    layout->addLayout(bottom);
+
+    connect(canvas, &NetworkCanvas::selectionChanged, this, [this] {
+        deleteButton->setEnabled(canvas->selected());
+        showPanel();
+    });
+    connect(canvas, &NetworkCanvas::moved, this, [this](int device, const QPoint &to) {
+        change([=](Design &x) { x.find(device)->at = to; });
+    });
+    connect(canvas, &NetworkCanvas::linkWanted, this, &NetworkEditor::link);
+    connect(canvas, &NetworkCanvas::deviceDropped, this, [this](int type, const QPoint &at) {
+        if (type == MCF_ROUTER || type == MCF_SWITCH || type == MCF_HOST || type == MCF_ECHO)
+            add(mcf_device_type(type), at);
+    });
+    connect(canvas, &NetworkCanvas::deleteWanted, this, &NetworkEditor::remove);
+    resize(1040, 700);
+    refresh();
+    canvas->setFocus();
+}
+
+/* A field takes effect when it loses the focus. */
+void NetworkEditor::finishTyping()
+{
+    if (QWidget *field = focusWidget(); field && panel->isAncestorOf(field))
+        canvas->setFocus();
+}
+
+void NetworkEditor::change(const std::function<void(Design &)> &how)
+{
+    Design before = design;
+    how(design);
+    if (design.text() == before.text())
+        return;
+    done.append(before);
+    if (done.size() > UNDO_STEPS)
+        done.removeFirst();
+    undone.clear();
+    note.clear();
+    refresh();
+}
+
+void NetworkEditor::step(QList<Design> &from, QList<Design> &to)
+{
+    if (from.isEmpty())
+        return;
+    to.append(design);
+    design = from.takeLast();
+    note.clear();
+    refresh();
+}
+
+void NetworkEditor::refresh()
+{
+    bool changed = design.text() != saved.text();
+    QString problem = design.problem();
+    canvas->refresh();
+    message->setText(!note.isEmpty() ? note : !problem.isEmpty() ? problem :
+                     linkButton->isChecked() ? tr("Drag from one device to another. Press Link again when you are done.") :
+                     changed ? tr("Not saved yet.") : QString());
+    message->setStyleSheet(note.isEmpty() && problem.isEmpty() ? QString() :
+                           "background: #fff3cd; color: #4d3800; padding: 4px;");
+    saveButton->setEnabled(changed && problem.isEmpty());
+    undoButton->setEnabled(!done.isEmpty());
+    redoButton->setEnabled(!undone.isEmpty());
+    deleteButton->setEnabled(canvas->selected());
+    setWindowTitle(tr("%1%2 - Network editor").arg(id, changed ? "*" : ""));
+    /* Later, because this may have been called by a field in the panel. */
+    if (!panelWaiting) {
+        panelWaiting = true;
+        QTimer::singleShot(0, this, [this] {
+            panelWaiting = false;
+            showPanel();
+        });
+    }
+}
+
+void NetworkEditor::say(const QString &text)
+{
+    note = text;
+    refresh();
+}
+
+void NetworkEditor::add(mcf_device_type type, const QPoint &at)
+{
+    int device = 0;
+    change([&](Design &d) { device = d.add(type, at); });
+    canvas->select(device);
+    scroll->ensureVisible(at.x(), at.y(), Drawing::BoxWidth, Drawing::BoxHeight);
+}
+
+void NetworkEditor::link(int a, int b)
+{
+    QString problem;
+    change([&](Design &d) { problem = d.connect(a, b); });
+    if (!problem.isEmpty())
+        say(problem);
+}
+
+void NetworkEditor::remove()
+{
+    if (int chosen = canvas->selected())
+        change([chosen](Design &d) { d.remove(chosen); });
+}
+
+bool NetworkEditor::saveNow()
+{
+    finishTyping();
+    if (design.text() == saved.text())
+        return true;
+    QString problem = design.problem();
+    if (problem.isEmpty())
+        problem = save(design, saved);
+    if (problem.isEmpty())
+        saved = design;
+    say(problem);
+    return problem.isEmpty();
+}
+
+/* Escape ends linking first, and only then closes the window. */
+void NetworkEditor::keyPressEvent(QKeyEvent *event)
+{
+    if (event->key() == Qt::Key_Escape && linkButton->isChecked())
+        linkButton->click();
+    else
+        QDialog::keyPressEvent(event);
+}
+
+void NetworkEditor::reject()
+{
+    finishTyping();
+    if (design.text() != saved.text()) {
+        auto answer = QMessageBox::question(this, tr("Save the changes?"), tr("Save the changes to %1?").arg(id),
+            QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+        if (answer == QMessageBox::Cancel || (answer == QMessageBox::Save && !saveNow()))
+            return;
+    }
+    QDialog::reject();
+}
+
+/* --- The panel: settings of what is chosen --------------------------------------------- */
+
+/* A field that calls 'then' with its text once that was changed. */
+static QLineEdit *textField(const QString &text, const char *name, const char *allowed, int most,
+                            std::function<void(const QString &)> then)
+{
+    auto *field = new QLineEdit(text);
+    field->setObjectName(name);
+    field->setMaxLength(most);
+    field->setValidator(new QRegularExpressionValidator(QRegularExpression(allowed), field));
+    QObject::connect(field, &QLineEdit::editingFinished, field, [field, then, text] {
+        if (field->text().trimmed() != text)
+            then(field->text().trimmed());
+    });
+    return field;
+}
+
+static const char *const anyText = "[^|#\\r\\n]*", *const addressText_ = "[0-9./]*", *const nameText = "[A-Za-z0-9._-]*";
+
+static QLabel *heading(const QString &text)
+{
+    auto *label = new QLabel(text);
+    QFont big = label->font();
+    big.setPointSizeF(big.pointSizeF() * 1.2);
+    big.setBold(true);
+    label->setFont(big);
+    return label;
+}
+
+static QLabel *hint(const QString &text)
+{
+    auto *label = new QLabel(text);
+    label->setWordWrap(true);
+    return label;
+}
+
+void NetworkEditor::showPanel()
+{
+    /* Made anew each time, keeping the focus where it was. */
+    QWidget *old = panel->widget(), *focus = focusWidget();
+    QString focused = focus && old && old->isAncestorOf(focus) ? focus->objectName() : QString();
+    int at = canvas->selected();
+    const Design::Device *device = design.find(at);
+    const Design::Link *link = design.findLink(at);
+    QWidget *now = device ? devicePanel(*device) : link ? linkPanel(*link) : networkPanel();
+    if (old) { /* a list may be calling this, so it goes later */
+        panel->takeWidget();
+        old->hide();
+        old->deleteLater();
+    }
+    panel->setWidget(now);
+    for (QLineEdit *field : now->findChildren<QLineEdit *>()) /* also those inside number fields */
+        connect(field, &QLineEdit::textEdited, this, [this] { saveButton->setEnabled(true); });
+    if (!focused.isEmpty())
+        if (auto *same = now->findChild<QWidget *>(focused))
+            same->setFocus();
+}
+
+QWidget *NetworkEditor::networkPanel()
+{
+    auto *w = new QWidget;
+    auto *layout = new QVBoxLayout(w);
+    auto *form = new QFormLayout;
+    layout->addWidget(heading(tr("Network")));
+    layout->addLayout(form);
+    form->addRow(tr("Title:"), textField(design.title, "title", anyText, 60, [this](const QString &text) {
+        change([&](Design &d) { d.title = text; });
+    }));
+    auto *routing = new QComboBox;
+    routing->setObjectName("routing");
+    routing->addItems({tr("Fewest routers"), tr("Least delay")});
+    routing->setCurrentIndex(design.byLatency);
+    routing->setToolTip(tr("How routers choose the way when there are several"));
+    connect(routing, &QComboBox::activated, this, [this](int i) { change([i](Design &d) { d.byLatency = i == 1; }); });
+    form->addRow(tr("Best way:"), routing);
+    layout->addWidget(hint(tr("Choose a device or link in the drawing to see its settings.\n\nTo connect devices, press "
+                              "Link and drag from one to another. They get addresses by themselves.")));
+    layout->addStretch();
+    return w;
+}
+
+QWidget *NetworkEditor::devicePanel(const Design::Device &d)
+{
+    auto *w = new QWidget;
+    auto *layout = new QVBoxLayout(w);
+    auto *form = new QFormLayout;
+    const int device = d.id;
+    layout->addWidget(heading(typeName(d.type)));
+    layout->addLayout(form);
+    form->addRow(tr("Label:"), textField(d.label, "label", anyText, 60, [=, this](const QString &text) {
+        change([&](Design &x) { x.find(device)->label = text; });
+    }));
+    auto *name = textField(d.name, "name", nameText, MCF_DEVICE_NAME - 1, [=, this](const QString &text) {
+        change([&](Design &x) { x.find(device)->name = text; });
+    });
+    name->setToolTip(tr("A short name without spaces, used in the file and by mcfabric-cli"));
+    form->addRow(tr("Name:"), name);
+
+    if (d.type == MCF_ROUTER) {
+        auto *internet = new QCheckBox(tr("Connected to the internet"));
+        internet->setObjectName("internet");
+        internet->setChecked(std::any_of(d.ifaces.cbegin(), d.ifaces.cend(), [](const Design::Iface &i) { return i.nat; }));
+        connect(internet, &QCheckBox::clicked, this, [=, this](bool on) {
+            change([=](Design &x) { x.setInternet(device, on); });
+        });
+        form->addRow(QString(), internet);
+    }
+    for (const Design::Iface &i : d.ifaces) {
+        const Design::End end{device, i.name};
+        const Design::Device *other = nullptr;
+        for (const Design::Link &link : std::as_const(design.links))
+            for (int k = 0; k < 2; k++)
+                if (link.end[k] == end)
+                    other = design.find(link.end[!k].device);
+        QString to = other ? tr("Link to %1").arg(other->label) : tr("Not linked");
+        if (i.nat)
+            continue;
+        layout->addWidget(heading(d.type == MCF_ROUTER ? tr("%1: %2").arg(i.name, to) : to));
+        auto *more = new QFormLayout;
+        layout->addLayout(more);
+        if (d.type == MCF_ROUTER || d.type == MCF_ECHO) {
+            bool router = d.type == MCF_ROUTER;
+            more->addRow(tr("Address:"), textField(i.address, qPrintable("address-" + i.name), addressText_, 18,
+                                                   [=, this](const QString &text) {
+                change([&](Design &x) {
+                    if (router)
+                        x.setAddress(end, text);
+                    else
+                        x.iface(end)->address = text;
+                });
+            }));
+        }
+        if (d.type == MCF_ROUTER) {
+            auto *dhcp = new QCheckBox(tr("Give out addresses (DHCP)"));
+            dhcp->setObjectName("dhcp-" + i.name);
+            dhcp->setChecked(i.dhcp);
+            connect(dhcp, &QCheckBox::clicked, this, [=, this](bool on) { change([=](Design &x) { x.setDhcp(end, on); }); });
+            more->addRow(QString(), dhcp);
+        }
+        if (d.type == MCF_HOST) {
+            bool served = design.dhcpFor(end);
+            auto *reserved = textField(i.reserved, "reserved", addressText_, 15, [=, this](const QString &text) {
+                change([&](Design &x) { x.iface(end)->reserved = text; });
+            });
+            reserved->setEnabled(served);
+            reserved->setPlaceholderText(served ? tr("any") : tr("needs a router with DHCP"));
+            more->addRow(tr("Reserved address:"), reserved);
+        }
+    }
+
+    /* The same as the Link tool, for those who do not use a mouse. */
+    auto *others = new QComboBox;
+    others->setObjectName("linkTo");
+    others->addItem(tr("Choose a device..."));
+    for (const Design::Device &x : std::as_const(design.devices))
+        if (x.id != device)
+            others->addItem(x.label.isEmpty() ? x.name : x.label, x.id);
+    connect(others, &QComboBox::activated, this, [=, this](int i) {
+        if (i > 0)
+            link(device, others->itemData(i).toInt());
+    });
+    auto *last = new QFormLayout;
+    last->addRow(tr("Link it to:"), others);
+    layout->addSpacing(12);
+    layout->addLayout(last);
+    if (d.type == MCF_HOST)
+        layout->addWidget(hint(tr("Choose its virtual machine in the main window, after saving.")));
+    layout->addStretch();
+    return w;
+}
+
+/* Shows 50 rather than 50.000. */
+class NumberField : public QDoubleSpinBox {
+public:
+    QString textFromValue(double value) const override
+    {
+        return locale().toString(value, 'f', QLocale::FloatingPointShortest);
+    }
+};
+
+QWidget *NetworkEditor::linkPanel(const Design::Link &link)
+{
+    mcf_link_settings now{};
+    for (const QString &setting : link.settings)
+        mcf_settings_apply(&now, setting.toUtf8().constData());
+    auto *w = new QWidget;
+    auto *layout = new QVBoxLayout(w);
+    auto *form = new QFormLayout;
+    layout->addWidget(heading(tr("Link")));
+    layout->addWidget(hint(tr("%1 to %2").arg(design.find(link.end[0].device)->label, design.find(link.end[1].device)->label)));
+    layout->addLayout(form);
+    struct Setting { const char *name; QString title, unit, suffix, none; double value, most; int decimals; };
+    const Setting settings[] = {
+        {"delay", tr("Delay:"), "ms", tr(" ms"), tr("none"), double(now.delay_us) / 1000, 60000, 3},
+        {"jitter", tr("Jitter:"), "ms", tr(" ms"), tr("none"), double(now.jitter_us) / 1000, 60000, 3},
+        {"loss", tr("Loss:"), "%", tr(" %"), tr("none"), now.loss * 100, 100, 3},
+        {"bandwidth", tr("Bandwidth:"), "mbps", tr(" Mbps"), tr("unlimited"), double(now.bandwidth_bps) / 1e6, 100000, 3}};
+    const int id = link.id;
+    for (const Setting &s : settings) {
+        auto *box = new NumberField;
+        box->setObjectName(s.name);
+        box->setRange(0, s.most);
+        box->setDecimals(s.decimals);
+        box->setStepType(QAbstractSpinBox::AdaptiveDecimalStepType);
+        box->setSpecialValueText(s.none);
+        box->setSuffix(s.suffix);
+        box->setKeyboardTracking(false);
+        box->setValue(s.value);
+        connect(box, &QDoubleSpinBox::valueChanged, this, [=, this, name = QString(s.name), unit = s.unit](double value) {
+            change([&](Design &d) {
+                d.setLink(id, name, value > 0 ? QString::number(value, 'f', QLocale::FloatingPointShortest) + unit : QString());
+            });
+        });
+        form->addRow(s.title, box);
+    }
+    layout->addWidget(hint(tr("These apply in each direction, so a ping takes twice the delay.")));
+    layout->addStretch();
+    return w;
+}

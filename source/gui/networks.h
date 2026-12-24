@@ -34,6 +34,8 @@ QString ifaceName(const mcf_topology &t, int iface);
 QList<int> hostIfaces(const mcf_topology &t);
 /* An address as text, such as "10.0.0.1". */
 QString addressText(uint32_t ip);
+/* Reads an address such as "10.0.0.1/24", or without the prefix if that is null. */
+bool readAddress(const QString &text, quint32 *ip, int *prefix);
 bool hasEchoHosts(const mcf_topology &t);
 /* What to call a host: its label, and its interface if it has several. */
 QString hostTitle(const mcf_topology &t, int iface);

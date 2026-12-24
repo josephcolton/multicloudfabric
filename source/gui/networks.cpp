@@ -84,6 +84,24 @@ QString addressText(uint32_t ip)
     return QString::fromUtf8(text);
 }
 
+bool readAddress(const QString &text, quint32 *ip, int *prefix)
+{
+    QStringList parts = text.split('/'), bytes = parts[0].split('.');
+    bool ok = parts.size() == (prefix ? 2 : 1) && bytes.size() == 4;
+    *ip = 0;
+    for (const QString &byte : std::as_const(bytes)) {
+        bool number = false;
+        uint value = byte.toUInt(&number);
+        ok = ok && number && byte.size() <= 3 && byte[0].isDigit() && value < 256;
+        *ip = *ip << 8 | (value & 255);
+    }
+    if (ok && prefix) {
+        *prefix = parts[1].toInt(&ok);
+        ok = ok && *prefix >= 8 && *prefix <= 30;
+    }
+    return ok;
+}
+
 bool hasEchoHosts(const mcf_topology &t)
 {
     return std::any_of(t.devices, t.devices + t.device_count,

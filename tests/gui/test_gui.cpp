@@ -22,6 +22,7 @@
 
 #include "gui/echo_dialog.h"
 #include "gui/main_window.h"
+#include "gui/network_editor.h"
 #include "gui/new_network_dialog.h"
 #include "gui/new_vm_dialog.h"
 
@@ -119,8 +120,7 @@ private slots:
 
     void newNetworkForm()
     {
-        QTemporaryDir folder;
-        NewNetworkDialog d(manager, {"taken"}, folder.path());
+        NewNetworkDialog d(manager, {"taken"});
         d.show();
         auto *name = find<QLineEdit>(d, "name");
         auto *address = find<QLineEdit>(d, "address");
@@ -141,13 +141,8 @@ private slots:
         QVERIFY(refused("lowercase"));
         name->setText("taken");
         QVERIFY(refused("already a network"));
-        QFile old(folder.filePath("old.topology"));
-        QVERIFY(old.open(QIODevice::WriteOnly));
-        old.close();
-        name->setText("old");
-        QVERIFY(refused("already a file"));
         name->setText("my-lan");
-        QVERIFY(create->isEnabled() && message->text().contains("my-lan.topology"));
+        QVERIFY(create->isEnabled() && d.network() == "my-lan" && !d.draw());
         QVERIFY(range->text().contains("192.168.0.128") && range->text().contains("192.168.0.254"));
 
         /* Mistakes, including text that has a meaning in the file. */
@@ -201,6 +196,310 @@ private slots:
         QVERIFY2(mcf_topology_parse(t.data(), d.topology().constData()), t->error);
         QVERIFY(mcf_topology_find(t.data(), "r1.int1") < 0 && t->reservation_count == 0);
         QVERIFY(!t->ifaces[mcf_topology_find(t.data(), "r1.int2")].dhcp);
+
+        /* An empty drawing needs only a name. */
+        address->setText("nonsense");
+        QVERIFY(!create->isEnabled());
+        find<QRadioButton>(d, "empty")->setChecked(true);
+        QVERIFY(create->isEnabled() && d.draw() && !address->isEnabled());
+        QVERIFY(mcf_topology_parse(t.data(), d.topology().constData()) && !t->device_count);
+    }
+
+    /* What the topology reader says about a design, which must also survive
+     * being saved and read again. */
+    static QString check(const Design &d, mcf_topology *t)
+    {
+        if (!mcf_topology_parse(t, d.text().constData()))
+            return QString("%1\n%2").arg(t->error, QString::fromUtf8(d.text()));
+        QByteArray again = Design::read(QString::fromUtf8(d.text()), *t).text();
+        return again == d.text() ? QString() : "it changed:\n" + QString::fromUtf8(d.text() + "\nto\n" + again);
+    }
+
+    void design()
+    {
+        auto t = QSharedPointer<mcf_topology>::create();
+        Design d;
+        auto ip = [&](int device, int n = 0) { return d.find(device)->ifaces.value(n).address; };
+        int r1 = d.add(MCF_ROUTER, {100, 100}), s1 = d.add(MCF_SWITCH, {100, 200});
+        int e1 = d.add(MCF_ECHO, {100, 300}), h1 = d.add(MCF_HOST, {300, 300}), r2 = d.add(MCF_ROUTER, {300, 100});
+        QCOMPARE(d.find(r2)->name, "r2");
+        QCOMPARE(d.find(e1)->label, "Echo Host 1");
+        for (auto [a, b] : {std::pair(r1, s1), {s1, e1}, {h1, s1}, {r1, r2}})
+            QCOMPARE(d.connect(a, b), QString());
+        QCOMPARE(ip(r1), "192.168.0.1/24");
+        QCOMPARE(ip(e1), "192.168.0.10/24");
+        QCOMPARE(ip(r1, 1), "10.0.0.1/30");
+        QCOMPARE(ip(r2), "10.0.0.2/30");
+        QVERIFY(d.find(r1)->ifaces[0].dhcp && !d.find(r1)->ifaces[1].dhcp && !d.find(r2)->ifaces[0].dhcp);
+        QCOMPARE(check(d, t.data()), QString());
+
+        /* What cannot be linked, which changes nothing. */
+        QByteArray before = d.text();
+        QVERIFY(d.connect(s1, s1).contains("two different"));
+        QVERIFY(d.connect(e1, r2).contains("already has a link"));
+        QVERIFY(d.connect(r1, s1).contains("loop"));
+        QCOMPARE(d.text(), before);
+
+        /* An echo host linked before its router, whose subnet is already in use. */
+        int s2 = d.add(MCF_SWITCH, {300, 200}), e2 = d.add(MCF_ECHO, {500, 300});
+        QCOMPARE(d.connect(s2, e2) + d.connect(s2, r2), QString());
+        QCOMPARE(ip(r2, 1), "192.168.1.1/24");
+        QCOMPARE(ip(e2), "192.168.1.10/24");
+
+        /* Changing the router's address takes the others along. */
+        d.iface({h1, "int1"})->reserved = "192.168.0.20";
+        d.setAddress({r1, "int1"}, "172.16.5.1/24");
+        QCOMPARE(ip(e1), "172.16.5.10/24");
+        QCOMPARE(d.iface({h1, "int1"})->reserved, "172.16.5.20");
+        QCOMPARE(check(d, t.data()), QString());
+        QCOMPARE(t->reservation_count, 1);
+        d.iface({e1, "int1"})->address = "172.16.9.9/24";
+        QVERIFY(d.problem().contains("same subnet") && !d.problem().contains("line"));
+        d.iface({e1, "int1"})->address = "172.16.5.10|nat";
+        QVERIFY(d.problem().contains("needs an address"));
+        d.iface({e1, "int1"})->address = "172.16.5.10/24";
+
+        /* Joining two networks leaves one subnet and one DHCP server. */
+        QCOMPARE(d.connect(s1, s2), QString());
+        QCOMPARE(check(d, t.data()), QString());
+        QVERIFY(ip(e2).startsWith("172.16.5.") && ip(r2, 1).startsWith("172.16.5."));
+
+        /* A copy is not affected by later changes. */
+        Design copy = d;
+        d.setInternet(r1, true);
+        d.setAddress({r1, "int1"}, "10.1.1.1/24");
+        QVERIFY(copy.text() != d.text() && !copy.text().contains("nat") && copy.text().contains("172.16.5.1/24"));
+        /* Removing a device removes its links, and its routers' interfaces to it. */
+        d.remove(s1);
+        QCOMPARE(d.find(r1)->ifaces.size(), 2); /* to r2, and the internet */
+        d.find(h1)->name = "web";
+        d.remove(e1);
+        QCOMPARE(d.moves(copy), (QMap<QString, QString>{{"host1.int1", "web.int1"}}));
+        d.remove(h1);
+        QCOMPARE(d.moves(copy), (QMap<QString, QString>{{"host1.int1", ""}}));
+
+        /* Splitting a network with two routers gives each part its own subnet. */
+        Design split;
+        int left = split.add(MCF_ROUTER, {}), joint = split.add(MCF_SWITCH, {}), right = split.add(MCF_ROUTER, {}),
+            second = split.add(MCF_SWITCH, {}), friendly = split.add(MCF_ECHO, {});
+        for (auto [a, b] : {std::pair(left, joint), {joint, second}, {second, right}, {second, friendly}})
+            QCOMPARE(split.connect(a, b), QString());
+        QVERIFY(split.find(right)->ifaces[0].address == "192.168.0.2/24" && !split.find(right)->ifaces[0].dhcp);
+        QVERIFY(split.connect(left, second).contains("loop"));
+        split.remove(split.links[1].id);
+        QCOMPARE(split.find(right)->ifaces[0].address, "192.168.1.1/24");
+        QCOMPARE(split.find(friendly)->ifaces[0].address, "192.168.1.10/24");
+        QVERIFY(split.find(left)->ifaces[0].dhcp && split.find(right)->ifaces[0].dhcp);
+        QCOMPARE(check(split, t.data()), QString());
+
+        /* The examples keep their meaning. */
+        for (const char *name : {"small-lan", "small-network", "three-routers"}) {
+            QFile file(QString(EXAMPLES "/%1.topology").arg(name));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QByteArray text = file.readAll();
+            QVERIFY(mcf_topology_parse(t.data(), text.constData()));
+            Design example = Design::read(QString::fromUtf8(text), *t);
+            auto u = QSharedPointer<mcf_topology>::create();
+            QCOMPARE(check(example, u.data()), QString());
+            QVERIFY(t->device_count == u->device_count && t->link_count == u->link_count &&
+                    t->reservation_count == u->reservation_count && !strcmp(t->name, u->name));
+            for (int i = 0; i < t->iface_count; i++) {
+                const mcf_iface &x = t->ifaces[i];
+                if (mcf_is_switch(t.data(), x.device))
+                    continue; /* its ports may get other numbers */
+                int k = mcf_topology_find(u.data(), ifaceName(*t, i).toUtf8().constData());
+                QVERIFY(k >= 0);
+                const mcf_iface &y = u->ifaces[k];
+                QVERIFY(x.address == y.address && x.mask == y.mask && x.first == y.first && x.last == y.last &&
+                        x.dhcp == y.dhcp && x.nat == y.nat && x.gateway == y.gateway && !memcmp(x.mac, y.mac, 6));
+            }
+        }
+        /* Settings that the editor does not show are kept. */
+        QByteArray rare = "[global]\nversion=1\nname=X\n[routers]\nr1|R\n-iface|a|address=10.0.0.1/24|dhcp=server|"
+            "range=10.0.0.50-10.0.0.60|mac=02:00:00:00:00:07\n[echo-hosts]\ne|E\n-iface|x|address=10.0.0.9/24|"
+            "gateway=10.0.0.8\n[links]\nr1.a|e.x|rtt=10ms|queue=300ms|bandwidth=5mbps\n";
+        QVERIFY(mcf_topology_parse(t.data(), rare.constData()));
+        Design kept = Design::read(rare, *t);
+        for (const char *part : {"range=10.0.0.50-10.0.0.60", "mac=02:00:00:00:00:07", "gateway=10.0.0.8",
+                                 "|rtt=10ms|queue=300ms|bandwidth=5mbps"})
+            QVERIFY(kept.text().contains(part));
+        kept.setLink(kept.links[0].id, "delay", "7ms");
+        QVERIFY(kept.text().contains("|queue=300ms|bandwidth=5mbps|delay=7ms\n"));
+
+        /* Whatever is drawn, in any order, it is a network that works. */
+        const int ROUNDS = qEnvironmentVariableIsSet("MCF_ROUNDS") ? qEnvironmentVariableIntValue("MCF_ROUNDS") : 60;
+        QRandomGenerator random(5);
+        for (int round = 0; round < ROUNDS; round++) {
+            Design x;
+            for (int step = 0; step < 60; step++) {
+                auto any = [&] { return x.devices[random.bounded(int(x.devices.size()))].id; };
+                int what = x.devices.size() < 3 ? 0 : random.bounded(20);
+                if (what < 5) {
+                    static const mcf_device_type types[] = {MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_ECHO};
+                    x.add(types[random.bounded(4)], {int(random.bounded(900)), int(random.bounded(900))});
+                } else if (what < 15) {
+                    x.connect(any(), any());
+                } else if (what == 15) {
+                    x.remove(any());
+                } else if (what == 16 && !x.links.isEmpty()) {
+                    x.remove(x.links[random.bounded(int(x.links.size()))].id);
+                } else {
+                    int id = any();
+                    const Design::Device *device = std::as_const(x).find(id);
+                    if (device->type != MCF_ROUTER || device->ifaces.isEmpty())
+                        continue;
+                    Design::Iface i = device->ifaces[random.bounded(int(device->ifaces.size()))];
+                    if (what == 17)
+                        x.setInternet(id, random.bounded(2));
+                    else if (!i.nat && what == 18)
+                        x.setDhcp({id, i.name}, random.bounded(2));
+                    else if (!i.nat) /* a new subnet for each, big enough for all */
+                        x.setAddress({id, i.name}, QString("10.%1.%2.%3/24").arg(100 + round % 100).arg(step).arg(1 + random.bounded(254)));
+                }
+                QString wrong = check(x, t.data());
+                if (!wrong.isEmpty())
+                    qWarning("round %d, step %d, action %d", round, step, what);
+                QCOMPARE(wrong, QString());
+            }
+        }
+    }
+
+    void editor()
+    {
+        QString said;
+        Design last;
+        int saves = 0;
+        QString refusal;
+        NetworkEditor w("my-net", Design(), {}, [&](const Design &d, const Design &) {
+            saves += refusal.isEmpty();
+            last = d;
+            return refusal;
+        });
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        auto *canvas = find<NetworkCanvas>(w, "canvas");
+        auto *save = find<QPushButton>(w, "save");
+        auto *link = find<QPushButton>(w, "link");
+        auto *message = find<QLabel>(w, "editorMessage");
+        auto press = [&](const char *name) { QTest::mouseClick(find<QPushButton>(w, name), Qt::LeftButton); };
+        auto drag = [&](QPoint from, QPoint to) {
+            QTest::mousePress(canvas, Qt::LeftButton, {}, from);
+            QTest::mouseMove(canvas, (from + to) / 2);
+            QTest::mouseMove(canvas, to);
+            QTest::mouseRelease(canvas, Qt::LeftButton, {}, to);
+        };
+        auto drop = [&](mcf_device_type type, QPoint at) {
+            QMimeData data;
+            data.setData(NetworkCanvas::mime, QByteArray::number(int(type)));
+            QDragEnterEvent enter(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(canvas, &enter);
+            QVERIFY(enter.isAccepted());
+            QDropEvent event(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(canvas, &event);
+        };
+        QVERIFY(!save->isEnabled());
+
+        /* Draw a small network: devices, then links between them. */
+        const QPoint router(300, 60), other(520, 60), sw(300, 180), echo(200, 300), host(400, 300);
+        drop(MCF_ROUTER, router);
+        drop(MCF_ROUTER, other);
+        drop(MCF_SWITCH, sw);
+        drop(MCF_ECHO, echo);
+        press("addHost"); /* it finds its own place */
+        QVERIFY(save->isEnabled() && canvas->selected());
+        QCOMPARE(find<QLineEdit>(w, "name")->text(), "host1");
+        QTest::keyClick(canvas, Qt::Key_Right); /* and moves with the keyboard */
+        press("undo");
+        QPoint placed = canvas->freeSpot();
+        press("undo"); /* the host itself */
+        QVERIFY(canvas->freeSpot() != placed && !canvas->selected());
+        press("redo");
+        QCOMPARE(canvas->freeSpot(), placed);
+        QTest::mouseClick(link, Qt::LeftButton);
+        drag(router, sw);
+        drag(sw, echo);
+        QTest::mouseClick(canvas, Qt::LeftButton, {}, router); /* two clicks do the same */
+        QTest::mouseClick(canvas, Qt::LeftButton, {}, other);
+        drag(sw, router);
+        QVERIFY(message->text().contains("loop"));
+        QTest::keyClick(&w, Qt::Key_Escape); /* ends linking, and does not close */
+        QVERIFY(!link->isChecked() && w.isVisible());
+
+        /* The settings of a router. A field takes effect when it is left. */
+        QTest::mouseClick(canvas, Qt::LeftButton, {}, router);
+        QTRY_VERIFY(w.findChild<QLineEdit *>("address-int1"));
+        auto *address = find<QLineEdit>(w, "address-int1");
+        QCOMPARE(address->text(), "192.168.0.1/24");
+        QVERIFY(find<QCheckBox>(w, "dhcp-int1")->isChecked() && !find<QCheckBox>(w, "internet")->isChecked());
+        address->setFocus();
+        address->selectAll();
+        QTest::keyClicks(address, "10.7.0.1/24|x"); /* the last two are not accepted */
+        QTest::keyClick(address, Qt::Key_Return);
+        QVERIFY(w.isVisible());
+        QTRY_VERIFY(find<QLineEdit>(w, "address-int1") != address);
+        QCOMPARE(find<QLineEdit>(w, "address-int1")->text(), "10.7.0.1/24");
+        QTest::mouseClick(find<QCheckBox>(w, "internet"), Qt::LeftButton, {}, QPoint(8, 8));
+        QTest::mouseClick(canvas, Qt::LeftButton, {}, echo);
+        QTRY_VERIFY(w.findChild<QLineEdit *>("address-int1"));
+        QCOMPARE(find<QLineEdit>(w, "address-int1")->text(), "10.7.0.10/24");
+        picture(w, "editor");
+
+        /* The settings of a link, chosen by a click on its line. */
+        QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(410, 60));
+        QTRY_VERIFY(w.findChild<QDoubleSpinBox *>("delay"));
+        find<QDoubleSpinBox>(w, "delay")->setValue(50);
+        QTRY_COMPARE(find<QDoubleSpinBox>(w, "delay")->value(), 50.0);
+        find<QDoubleSpinBox>(w, "loss")->setValue(1.5);
+        picture(w, "editor-link");
+
+        /* The network's own settings. */
+        QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(600, 400));
+        QTRY_VERIFY(w.findChild<QComboBox *>("routing"));
+        find<QComboBox>(w, "routing")->setCurrentIndex(1);
+        emit find<QComboBox>(w, "routing")->activated(1);
+
+        /* Dragging moves a device, as one step. */
+        drag(sw, sw + QPoint(60, 40));
+        QTest::mouseClick(canvas, Qt::LeftButton, {}, sw + QPoint(60, 40));
+        QVERIFY(canvas->selected());
+
+        /* Saving, also with what is still being typed. */
+        refusal = "no space";
+        press("save");
+        QVERIFY(message->text().contains("no space") && save->isEnabled() && !saves);
+        refusal.clear();
+        auto *label = find<QLineEdit>(w, "label");
+        label->setFocus();
+        label->selectAll();
+        QTest::keyClicks(label, "Lab Switch");
+        QTest::keySequence(&w, QKeySequence::Save);
+        QVERIFY(saves == 1 && !save->isEnabled());
+        QByteArray text = last.text();
+        for (const char *part : {"s1|Lab Switch\n", "|nat\n", "routing=latency\n", "address=10.7.0.1/24|dhcp=server",
+                                 "|delay=50ms|loss=1.5%\n", "s1|360|220\n", "host1|"})
+            QVERIFY2(text.contains(part), text.constData());
+
+        /* A mistake prevents saving, and is explained. */
+        QTRY_VERIFY(find<QLineEdit>(w, "name")->text() == "s1");
+        auto *name = find<QLineEdit>(w, "name");
+        name->setFocus();
+        name->selectAll();
+        QTest::keyClicks(name, "r1");
+        QTest::mouseClick(canvas, Qt::LeftButton, {}, other); /* leaving the field applies it */
+        QTRY_VERIFY(message->text().contains("already a device") && !save->isEnabled());
+        press("undo");
+        QVERIFY(message->text().isEmpty() && !save->isEnabled()); /* as it was saved */
+
+        /* Closing asks about changes. */
+        QTest::mouseClick(canvas, Qt::LeftButton, {}, echo);
+        QTest::keyClick(canvas, Qt::Key_Delete);
+        QVERIFY(!canvas->selected() && save->isEnabled());
+        answer(QMessageBox::Cancel, &said);
+        press("close");
+        QVERIFY(said.contains("Save the changes") && w.isVisible());
+        answer(QMessageBox::Save, &said);
+        press("close");
+        QVERIFY(!w.isVisible() && saves == 2 && !last.text().contains("echo1"));
     }
 
     void library()
@@ -314,7 +613,6 @@ private slots:
         picture(w, "no-networks");
 
         /* The form creates a network, which can be started and removed. */
-        w.saveNetworksIn(home.filePath("documents/MCFabric"));
         QTimer::singleShot(300, [this] {
             auto *d = qobject_cast<NewNetworkDialog *>(QApplication::activeModalWidget());
             if (!d)
@@ -325,8 +623,6 @@ private slots:
         QTest::mouseClick(find<QPushButton>(w, "createFirst"), Qt::LeftButton);
         QTRY_COMPARE(list->count(), 1);
         QTRY_VERIFY(list->item(0)->text() == "my-lan\nOff" && hosts->rowCount() == 2);
-        QString made = home.filePath("documents/MCFabric/my-lan.topology");
-        QVERIFY(QFile::exists(made));
         QTRY_VERIFY(find<QAction>(w, "startNet")->isEnabled());
         find<QAction>(w, "startNet")->trigger();
         QTRY_COMPARE_WITH_TIMEOUT(list->item(0)->text(), "my-lan\nRunning", 15000);
@@ -335,18 +631,74 @@ private slots:
         answer(QMessageBox::Yes, &said);
         find<QAction>(w, "deleteNet")->trigger();
         QTRY_COMPARE_WITH_TIMEOUT(list->count(), 0, 5000);
-        QVERIFY(QFile::exists(made));
-
-        /* An existing file is never replaced, and a failure leaves none behind. */
         answer(QMessageBox::Ok, &said);
-        w.createNetwork(made, "other");
-        QTRY_VERIFY(said.contains("cannot create"));
-        QVERIFY(QFileInfo(made).size() > 5);
-        said.clear();
-        answer(QMessageBox::Ok, &said);
-        w.createNetwork(home.filePath("documents/MCFabric/broken.topology"), "nonsense\n");
+        w.createNetwork("broken", "nonsense\n", false);
         QTRY_VERIFY(said.contains("line 1"));
-        QVERIFY(!QFile::exists(home.filePath("documents/MCFabric/broken.topology")));
+        QVERIFY(!QFile::exists(home.filePath("networks/broken/active.topology")));
+
+        /* An empty drawing opens the editor. Hosts keep their VMs when renamed. */
+        auto edit = [this](std::function<void(NetworkEditor &)> what) {
+            QTimer::singleShot(300, [what] {
+                auto *e = qobject_cast<NetworkEditor *>(QApplication::activeModalWidget());
+                if (!e)
+                    qFatal("the editor did not open");
+                what(*e);
+                e->reject();
+            });
+        };
+        auto type = [this](NetworkEditor &e, const char *field, const char *text) {
+            auto *f = find<QLineEdit>(e, field);
+            f->setFocus();
+            f->selectAll();
+            QTest::keyClicks(f, text);
+            QTest::mouseClick(find<QPushButton>(e, "save"), Qt::LeftButton);
+        };
+        bool edited = false;
+        QTimer::singleShot(300, [&] {
+            auto *d = qobject_cast<NewNetworkDialog *>(QApplication::activeModalWidget());
+            if (!d)
+                qFatal("the form did not open");
+            find<QLineEdit>(*d, "name")->setText("drawn");
+            find<QRadioButton>(*d, "empty")->setChecked(true);
+            auto *wait = new QTimer(qApp); /* for the editor, which opens by itself */
+            QObject::connect(wait, &QTimer::timeout, [&, wait] {
+                auto *e = qobject_cast<NetworkEditor *>(QApplication::activeModalWidget());
+                if (!e)
+                    return;
+                wait->deleteLater();
+                wait->stop();
+                QTest::mouseClick(find<QPushButton>(*e, "addHost"), Qt::LeftButton);
+                QTest::mouseClick(find<QPushButton>(*e, "addHost"), Qt::LeftButton);
+                QTest::mouseClick(find<QPushButton>(*e, "save"), Qt::LeftButton);
+                edited = true;
+                e->reject();
+            });
+            wait->start(50);
+            QTest::mouseClick(find<QPushButton>(*d, "create"), Qt::LeftButton);
+        });
+        find<QAction>(w, "newNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(edited, 10000);
+        QTRY_VERIFY(hosts->rowCount() == 2 && find<QAction>(w, "editNet")->isEnabled());
+        QVERIFY(mcf_lab_attach(&manager, "drawn", "host2", "web1"));
+        QTRY_VERIFY(w.findChild<QComboBox *>("host2.int1") && find<QComboBox>(w, "host2.int1")->currentText() == "web1");
+        edit([&](NetworkEditor &e) {
+            auto *canvas = find<NetworkCanvas>(e, "canvas");
+            canvas->select(2);
+            type(e, "name", "web");
+        });
+        find<QAction>(w, "editNet")->trigger();
+        QCOMPARE(netOf("web1"), "drawn/web.int1");
+        edit([&](NetworkEditor &e) {
+            find<NetworkCanvas>(e, "canvas")->select(2);
+            QTest::mouseClick(find<QPushButton>(e, "remove"), Qt::LeftButton);
+            QTest::mouseClick(find<QPushButton>(e, "save"), Qt::LeftButton);
+        });
+        find<QAction>(w, "editNet")->trigger();
+        QCOMPARE(netOf("web1"), "nat");
+        QTRY_VERIFY(hosts->rowCount() == 1 && find<QAction>(w, "deleteNet")->isEnabled());
+        answer(QMessageBox::Yes, &said);
+        find<QAction>(w, "deleteNet")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(list->count(), 0, 5000);
 
         /* A mistake in the file is explained, with its line. */
         QFile bad(home.filePath("bad.topology"));

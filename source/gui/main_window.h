@@ -17,6 +17,7 @@ class QStackedWidget;
 class QTableWidget;
 class QTabWidget;
 class QToolBar;
+class Design;
 class NetworkPage;
 
 /* The virtual machines and networks, and what can be done with them. */
@@ -32,10 +33,8 @@ public:
     void selectVm(const QString &name);
     /* Adds a network from a topology file, replacing a stopped one of that name. */
     void openNetwork(const QString &file);
-    /* Writes a new topology file, and adds its network. */
-    void createNetwork(const QString &file, const QByteArray &topology);
-    /* Where new topology files go, instead of the user's documents. */
-    void saveNetworksIn(const QString &folder) { networkFolder = folder; }
+    /* Adds a network, given the text of a topology file, and may open the editor. */
+    void createNetwork(const QString &name, const QByteArray &topology, bool edit);
     /* Keeps VMs in another folder from now on. Returns what went wrong, if anything. */
     QString useFolder(const QString &folder);
 
@@ -72,6 +71,10 @@ private:
     void startNetwork(QString id);
     void stopNetwork();
     void deleteNetwork();
+    void editNetwork();
+    void saveCopy();
+    QByteArray networkText(const QString &id) const;
+    QString saveDesign(const QString &id, const Design &design, const Design &before);
     void testNetwork();
     void plugIn(QString network, QString iface, QString vm);
     QString placeText(const mcf_vm &vm) const;
@@ -87,6 +90,7 @@ private:
     QTimer timer, repeat;
     QString networkFolder;
     QString chooseNext; /* a network to select once it is listed */
+    bool editNext = false; /* and to edit then */
     bool reading = false;
     int changes = 0; /* counts every start and end of an entry in busy */
 
@@ -99,5 +103,6 @@ private:
     QPushButton *installed;
     QAction *newAction, *startAction, *shutDownAction, *powerOffAction, *settingsAction,
             *ejectAction, *imageAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction, *testNetAction,
+            *editNetAction, *copyNetAction,
             *startNetAction, *stopNetAction, *deleteNetAction;
 };

@@ -75,8 +75,11 @@ if(MCF_GUI)
   set(CMAKE_AUTOMOC ON)
   find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Concurrent Test)
   add_library(mcfabric-ui STATIC
+    source/gui/design.cpp
+    source/gui/drawing.cpp
     source/gui/echo_dialog.cpp
     source/gui/main_window.cpp
+    source/gui/network_editor.cpp
     source/gui/network_map.cpp
     source/gui/network_page.cpp
     source/gui/networks.cpp
@@ -84,7 +87,9 @@ if(MCF_GUI)
     source/gui/new_vm_dialog.cpp
     source/gui/vms.cpp)
   target_link_libraries(mcfabric-ui PUBLIC mcfabric Qt6::Widgets Qt6::Concurrent)
-  target_compile_options(mcfabric-ui PRIVATE -Wall -Wextra -Werror)
+  # A newer Qt may deprecate what an older one still needs, so that is only a warning.
+  set(gui_warnings -Wall -Wextra -Werror -Wno-error=deprecated-declarations)
+  target_compile_options(mcfabric-ui PRIVATE ${gui_warnings})
   target_compile_definitions(mcfabric-ui PRIVATE MCF_VERSION="${PROJECT_VERSION}")
   add_executable(mcfabric-gui WIN32 source/gui/main.cpp)
   set_target_properties(mcfabric-gui PROPERTIES OUTPUT_NAME mcfabric)
@@ -96,7 +101,7 @@ if(MCF_GUI)
   set_tests_properties(gui PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
   foreach(program mcfabric-gui test-gui)
     target_link_libraries(${program} PRIVATE mcfabric-ui)
-    target_compile_options(${program} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Werror>)
+    target_compile_options(${program} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${gui_warnings}>")
     if(WIN32)
       if(program STREQUAL "mcfabric-gui")
         configure_file(packaging/windows/mcfabric.rc.in mcfabric.rc @ONLY)

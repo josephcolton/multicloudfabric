@@ -102,6 +102,12 @@ int main(int argc, char **argv)
     CHECK(mcf_topology_parse(t, E("|address=10.0.0.9/24|gateway=10.0.0.8")) && t->ifaces[2].gateway == 0x0A000008);
     CHECK(mcf_topology_parse(t, G "routing=latency\n") && t->by_latency);
     CHECK(mcf_topology_parse(t, G "routing=hops\n") && !t->by_latency);
+    CHECK(mcf_topology_parse(t, G "[layout]\na|300|120\n" H) && t->devices[0].placed && t->devices[0].x == 300 &&
+          t->devices[0].y == 120 && !t->devices[1].placed);
+    bad(G H "[layout]\nz|1|1\n", "no device 'z'");
+    bad(G H "[layout]\na|1\n", "write a place");
+    bad(G H "[layout]\na|1|-1\n", "write a place");
+    bad(G H "[layout]\na|1|2x\n", "write a place");
     bad(G "routing=fast\n", "line 3: 'fast' is not a way");
     bad(E(""), "needs an address");
     bad(E("|dhcp=server"), "not a setting for an echo host");

@@ -1,0 +1,141 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "gui/drawing.h"
+
+#include <algorithm>
+
+#include <QMap>
+#include <QPalette>
+
+#include "gui/networks.h"
+
+QRectF Drawing::boxAt(const QPointF &middle)
+{
+    return {middle.x() - BoxWidth / 2.0, middle.y() - BoxHeight / 2.0, BoxWidth, BoxHeight};
+}
+
+static QColor edge(mcf_device_type type)
+{
+    return type == MCF_ROUTER || type == MCF_BACKBONE ? QColor("#2b6cb0") :
+           type == MCF_HOST ? QColor("#7a7a7a") : type == MCF_ECHO ? QColor("#7b3fa0") : QColor("#8a5a00");
+}
+
+/* How much of the way to the other end is inside a box, from 0 to 1. */
+static double inside(const QPointF &way)
+{
+    double x = qAbs(way.x()), y = qAbs(way.y());
+    return qMin(1.0, qMin(x > 0 ? Drawing::BoxWidth / 2.0 / x : 1, y > 0 ? Drawing::BoxHeight / 2.0 / y : 1));
+}
+
+void Drawing::paint(QPainter &p, const QPalette &colors) const
+{
+    p.setRenderHint(QPainter::Antialiasing);
+    const QColor idle = colors.color(QPalette::PlaceholderText), text = colors.color(QPalette::Text),
+                 chosen = colors.color(QPalette::Highlight);
+    for (const Line &line : lines) {
+        p.setPen(line.chosen ? QPen(chosen, 4) : line.on ? QPen(QColor("#2e9e4f"), 2) :
+                 QPen(idle, 1.5, line.dashed ? Qt::DashLine : Qt::SolidLine));
+        p.drawLine(line.from, line.to);
+    }
+    for (const Line &line : lines) {
+        if (line.note.isEmpty())
+            continue;
+        /* In the middle of the part between the boxes, or below that if they
+         * are side by side, where there is no room. */
+        QPointF way = line.to - line.from, middle = (line.from + line.to) / 2;
+        double width = p.fontMetrics().horizontalAdvance(line.note) + 10;
+        if (qAbs(way.y()) < BoxHeight && qAbs(way.x()) * (1 - 2 * inside(way)) < width)
+            middle.ry() += BoxHeight / 2.0 + 14;
+        QRectF at(0, 0, width, p.fontMetrics().height());
+        at.moveCenter(middle);
+        p.fillRect(at, colors.window()); /* so that the line does not cross it */
+        p.setPen(text);
+        p.drawText(at, Qt::AlignCenter, line.note);
+    }
+    const QFont plain = p.font();
+    QFont bold = plain;
+    bold.setBold(true);
+    for (const Box &b : boxes) {
+        QRectF box = boxAt(b.middle);
+        bool host = b.type == MCF_HOST, square = host || b.type == MCF_ECHO;
+        p.setPen(b.chosen ? QPen(chosen, 4) : QPen(b.on ? QColor("#2e9e4f") : edge(b.type), host && !b.on ? 1.5 : 2.5));
+        p.setBrush(colors.base());
+        p.drawRoundedRect(box, square ? 3 : 14, square ? 3 : 14);
+        p.setPen(text);
+        double height = p.fontMetrics().height(), y = b.middle.y() - height * b.lines.size() / 2;
+        for (int i = 0; i < b.lines.size(); i++, y += height) {
+            p.setFont(i ? plain : bold);
+            QRectF at(box.left() + 6, y, box.width() - 12, height);
+            p.drawText(at, Qt::AlignCenter, p.fontMetrics().elidedText(b.lines[i], Qt::ElideRight, int(at.width())));
+        }
+        p.setFont(plain);
+    }
+}
+
+/* Puts what is below a device there, side by side, and the device above their
+ * middle. Returns its column. */
+static double place(int device, int depth, const QMap<int, QList<int>> &below, double *columns, QList<QPointF> *at)
+{
+    double first = -1, last = -1;
+    for (int other : below.value(device)) {
+        last = place(other, depth + 1, below, columns, at);
+        if (first < 0)
+            first = last;
+    }
+    double column = first < 0 ? (*columns)++ : (first + last) / 2;
+    (*at)[device] = QPointF(Drawing::Margin + (column + 0.5) * Drawing::ColumnWidth,
+                            Drawing::Margin + depth * Drawing::RowHeight + Drawing::BoxHeight / 2.0);
+    return column;
+}
+
+QList<QPointF> placeDevices(const mcf_topology &t)
+{
+    QList<QPointF> at(t.device_count);
+    bool all = true;
+    for (int d = 0; d < t.device_count; d++) {
+        at[d] = QPointF(t.devices[d].x, t.devices[d].y);
+        all = all && t.devices[d].placed;
+    }
+    if (all)
+        return at;
+    QList<int> roots;
+    for (int i = 0; i < t.iface_count; i++)
+        if (t.ifaces[i].nat && !roots.contains(t.ifaces[i].device))
+            roots.append(t.ifaces[i].device);
+    for (int wanted = 0; wanted < 3; wanted++) /* routers, then switches, then the rest */
+        for (int d = 0; d < t.device_count; d++)
+            if (wanted == 0 ? mcf_is_router(&t, d) : wanted == 1 ? mcf_is_switch(&t, d) : 1)
+                roots.append(d);
+    /* Below each device goes what is linked to it and is not nearer to the
+     * top already, so routers in a ring end up next to each other. */
+    QList<bool> found(t.device_count, false);
+    double columns = 0;
+    for (int root : std::as_const(roots)) {
+        if (found[root])
+            continue;
+        QMap<int, QList<int>> below;
+        QList<int> queue{root};
+        found[root] = true;
+        while (!queue.isEmpty()) {
+            int device = queue.takeFirst();
+            for (int i = 0; i < t.iface_count; i++) {
+                int peer = t.ifaces[i].device == device ? mcf_topology_peer(&t, i) : -1;
+                if (peer < 0 || found[t.ifaces[peer].device])
+                    continue;
+                found[t.ifaces[peer].device] = true;
+                below[device].append(t.ifaces[peer].device);
+                queue.append(t.ifaces[peer].device);
+            }
+        }
+        place(root, 0, below, &columns, &at);
+    }
+    return at;
+}
+
+QString linkNote(const QString &one, const QString &other)
+{
+    quint32 ip;
+    int prefix;
+    if (one.isEmpty() || other.isEmpty() || !readAddress(one, &ip, &prefix))
+        return one.isEmpty() ? other : one;
+    return QString("%1/%2").arg(addressText(ip & (~0u << (32 - prefix)))).arg(prefix);
+}
