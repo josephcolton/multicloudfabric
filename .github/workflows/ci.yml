@@ -23,14 +23,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc g++ libc6-dev cmake ninja-build \
-            python3 libslirp-dev qt6-base-dev qemu-utils
+            python3 libslirp-dev qt6-base-dev qemu-system-x86 qemu-utils
       - name: Build
         run: |
           cmake --preset linux
           cmake --build --preset linux
       - name: Test
         run: |
-          qemu-img --version # without it, the test of the graphical program is skipped
+          qemu-img --version # the test of the graphical program needs both of these
+          qemu-system-x86_64 --version
           ctest --preset linux -j 4
 
   windows:
@@ -52,7 +53,7 @@ jobs:
             mingw-w64-ucrt-x86_64-python
             mingw-w64-ucrt-x86_64-libslirp
             mingw-w64-ucrt-x86_64-qt6-base
-            mingw-w64-ucrt-x86_64-qemu-image-util
+            mingw-w64-ucrt-x86_64-qemu
       # The mingw preset names folders of the development computer.
       - name: Build
         run: |
@@ -60,5 +61,6 @@ jobs:
           cmake --build build/ci
       - name: Test
         run: |
-          qemu-img --version # without it, the test of the graphical program is skipped
+          qemu-img --version # the test of the graphical program needs both of these
+          qemu-system-x86_64 --version
           ctest --test-dir build/ci --output-on-failure -j 4
