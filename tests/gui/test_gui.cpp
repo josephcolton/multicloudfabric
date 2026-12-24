@@ -92,29 +92,46 @@ private slots:
 
     void newVmForm()
     {
-        NewVmDialog d(manager, {"taken"});
+        NewVmDialog d(manager, {"taken"}, {{"lan, as Server", "lan/server.int1", false}});
+        auto *note = find<QLabel>(d, "nameNote");
+        auto *use = find<QPushButton>(d, "useName");
         auto *name = find<QLineEdit>(d, "name");
         auto *installer = find<QLineEdit>(d, "installer");
         auto *create = find<QPushButton>(d, "create");
         auto *message = find<QLabel>(d, "message");
         auto *memory = find<QDoubleSpinBox>(d, "memory");
         QVERIFY(!create->isEnabled() && message->text().contains("name"));
+        QVERIFY(name->styleSheet().isEmpty() && note->text().isEmpty()); /* not red before anything is typed */
         QTest::keyClicks(name, "My Server");
-        QVERIFY(!create->isEnabled() && message->text().contains("lowercase"));
-        name->clear();
-        QTest::keyClicks(name, "taken");
-        QVERIFY(!create->isEnabled() && message->text().contains("already"));
+        QVERIFY(!create->isEnabled() && message->text().contains("red") && name->styleSheet().contains("color"));
+        QCOMPARE(note->text(), "No capital letters. No spaces.");
+        d.show();
+        picture(d, "new-red");
+        QCOMPARE(use->text(), "Use my-server");
+        QTest::mouseClick(use, Qt::LeftButton);
+        QVERIFY(name->text() == "my-server" && name->styleSheet().isEmpty() && !use->isVisible());
+        for (auto [bad, good] : {std::pair("web_1", "web-1"), {"-a-", "a"}, {"con", "con-2"}, {"taken", "taken-2"},
+                                 {"Taken", "taken-2"}, {"\u00e9", ""}, {"a", nullptr}}) {
+            name->setText(QString::fromUtf8(bad));
+            QVERIFY(note->text().isEmpty() == !good && use->isVisible() == (good && *good));
+            if (good && *good)
+                QCOMPARE(use->text(), QString("Use %1").arg(good));
+        }
         name->clear();
         QTest::keyClicks(name, "server1");
         QVERIFY(!create->isEnabled() && message->text().contains("ISO"));
         QTest::keyClicks(installer, "no-such-file.iso");
-        QVERIFY(!create->isEnabled() && message->text().contains("no such file"));
+        QVERIFY(!create->isEnabled() && message->text().contains("no such file") && !installer->styleSheet().isEmpty());
         QCOMPARE(memory->value(), 4.0);
         d.setInstaller(iso);
-        QVERIFY(create->isEnabled() && message->text().isEmpty());
+        QVERIFY(create->isEnabled() && message->text().isEmpty() && installer->styleSheet().isEmpty());
         QCOMPARE(memory->value(), 2.0); /* a server needs less */
         mcf_vm vm = d.settings();
         QCOMPARE(QString(vm.name), "server1");
+        QCOMPARE(QString(vm.net), "");
+        find<QComboBox>(d, "network")->setCurrentIndex(1);
+        QCOMPARE(QString(d.settings().net), "lan/server.int1");
+        QVERIFY(find<QLabel>(d, "networkNote")->text().contains("no internet"));
         QCOMPARE(QString(vm.iso), iso);
         QCOMPARE(vm.memory, 2048u);
         QCOMPARE(vm.cpus, 2u);
@@ -145,9 +162,9 @@ private slots:
         };
         QVERIFY(refused("name"));
         name->setText("My LAN");
-        QVERIFY(refused("lowercase"));
+        QVERIFY(refused("red") && find<QPushButton>(d, "useName")->text() == "Use my-lan");
         name->setText("taken");
-        QVERIFY(refused("already a network"));
+        QVERIFY(refused("red") && find<QLabel>(d, "nameNote")->text().contains("already used"));
         name->setText("my-lan");
         QVERIFY(create->isEnabled() && d.network() == "my-lan" && !d.draw());
         QVERIFY(range->text().contains("192.168.0.128") && range->text().contains("192.168.0.254"));
@@ -155,14 +172,14 @@ private slots:
         /* Mistakes, including text that has a meaning in the file. */
         for (const char *bad : {"", "192.168.0.1", "192.168.0.300/24", "192.168.0.1/24|nat", "10.0.0.1/24#"}) {
             address->setText(bad);
-            QVERIFY(refused("like 192.168.0.1/24"));
+            QVERIFY(refused("like 192.168.0.1/24") && !address->styleSheet().isEmpty());
         }
         address->setText("192.168.0.0/24");
         QVERIFY(refused("network or broadcast") && !message->text().contains("line "));
         address->setText("192.168.0.1/24");
         for (const char *bad : {"a|b", "a#b", "[links]", "-iface", "a b", "a.b"}) {
             host(0, 0)->setText(bad);
-            QVERIFY(refused("can only have letters"));
+            QVERIFY(refused("can only have letters") && !host(0, 0)->styleSheet().isEmpty() && address->styleSheet().isEmpty());
         }
         host(0, 0)->setText("Server"); /* the same, except for its case */
         QVERIFY(refused("already a device"));
@@ -788,6 +805,36 @@ private slots:
         choose("client.int1", "desktop1");
         QTRY_COMPARE(netOf("desktop1"), "small-network/client.int1");
         QCOMPARE(netOf("web1"), "nat");
+
+        /* A new VM can be put at a free host from the beginning. */
+        QTRY_VERIFY(box("client.int1")->currentText() == "desktop1");
+        QTimer::singleShot(300, [this] {
+            auto *d = qobject_cast<NewVmDialog *>(QApplication::activeModalWidget());
+            if (!d)
+                qFatal("the form did not open");
+            auto *network = find<QComboBox>(*d, "network");
+            QCOMPARE(network->count(), 3); /* the internet, and two free hosts */
+            find<QLineEdit>(*d, "name")->setText("web2");
+            d->setInstaller(iso);
+            find<QCheckBox>(*d, "start")->setChecked(false);
+            network->setCurrentIndex(network->findText("small-network, as Server Machine"));
+            QCoreApplication::processEvents();
+            auto *note = find<QLabel>(*d, "networkNote");
+            if (note->width() < 300 || note->height() < note->heightForWidth(note->width()))
+                qFatal("the note about the network is cut off");
+            picture(*d, "new-in-network");
+            QTest::mouseClick(find<QPushButton>(*d, "create"), Qt::LeftButton);
+        });
+        find<QAction>(w, "new")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(netOf("web2"), "small-network/server.int1", 10000);
+        QTRY_VERIFY(box("server.int1")->currentText() == "web2" && box("server.int1")->isEnabled());
+        mcf_vm same{};
+        qstrcpy(same.name, "web3");
+        qstrcpy(same.iso, iso.toUtf8().constData());
+        qstrcpy(same.net, "small-network/server.int1");
+        QVERIFY(!mcf_vm_create(&manager, &same, 5, nullptr) && QString(manager.message).contains("already there"));
+        QVERIFY(mcf_vm_delete(&manager, "web2"));
+        QTRY_COMPARE_WITH_TIMEOUT(vms->rowCount(), 2, 5000);
         QTRY_VERIFY(box("client.int1")->currentText() == "desktop1" && box("client.int1")->isEnabled());
         choose("client.int1", "(none)");
         QTRY_COMPARE(netOf("desktop1"), "nat");

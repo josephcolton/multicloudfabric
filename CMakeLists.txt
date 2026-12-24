@@ -79,6 +79,7 @@ if(MCF_GUI)
     source/gui/drawing.cpp
     source/gui/echo_dialog.cpp
     source/gui/main_window.cpp
+    source/gui/name_field.cpp
     source/gui/network_editor.cpp
     source/gui/network_map.cpp
     source/gui/network_page.cpp

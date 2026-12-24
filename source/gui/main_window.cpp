@@ -566,7 +566,20 @@ void MainWindow::newVm()
     QStringList names = busy.keys();
     for (const VmInfo &vm : std::as_const(vms))
         names.append(vm.name);
-    NewVmDialog dialog(manager, names, this);
+    QList<VmPlace> places;
+    for (const NetInfo &net : std::as_const(networks)) {
+        if (!net.topology)
+            continue;
+        const mcf_topology &t = *net.topology;
+        bool internet = std::any_of(t.ifaces, t.ifaces + t.iface_count, [](const mcf_iface &x) { return x.nat; });
+        for (int iface : hostIfaces(t)) {
+            QString place = net.id + "/" + ifaceName(t, iface);
+            if (std::none_of(vms.cbegin(), vms.cend(), [&](const VmInfo &vm) {
+                    return vm.error.isEmpty() && place == QString::fromUtf8(vm.settings.net); }))
+                places.append({tr("%1, as %2").arg(net.id, hostTitle(t, iface)), place, internet});
+        }
+    }
+    NewVmDialog dialog(manager, names, places, this);
     if (dialog.exec() == QDialog::Accepted)
         createVm(dialog.settings(), dialog.diskGb(), dialog.password(), dialog.startNow());
 }
@@ -578,7 +591,8 @@ void MainWindow::createVm(const mcf_vm &settings, unsigned diskGb, const QByteAr
     VmInfo vm;
     vm.name = name;
     vm.settings = settings;
-    qstrncpy(vm.settings.net, "nat", sizeof vm.settings.net);
+    if (!vm.settings.net[0])
+        qstrncpy(vm.settings.net, "nat", sizeof vm.settings.net);
     QList<VmInfo> more = vms;
     more.append(vm);
     display(more);

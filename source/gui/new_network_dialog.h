@@ -14,6 +14,7 @@ class QLineEdit;
 class QPushButton;
 class QRadioButton;
 class QTableWidget;
+class NameField;
 
 /* Asks for a small network: hosts on one switch, and a router. It only makes
  * the text of a topology file, and writes nothing itself. */
@@ -31,13 +32,14 @@ public:
 private:
     void update();
     QString problem(); /* why it cannot be created yet */
-    QString settingsProblem();
+    QString settingsProblem(QLineEdit **wrongField);
     QLineEdit *cell(int row, int column) const;
 
     mcf_vm_manager manager;
     QStringList taken;
     QSharedPointer<mcf_topology> parsed; /* large, so it is kept between checks */
-    QLineEdit *name, *address;
+    NameField *name;
+    QLineEdit *address;
     QCheckBox *dhcp, *internet;
     QLabel *range, *message;
     QTableWidget *hosts;
