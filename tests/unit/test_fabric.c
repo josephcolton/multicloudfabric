@@ -12,6 +12,7 @@
 #include "check.h"
 #include "network/fabric.h"
 #include "network/packet.h"
+#include "network/routing.h"
 
 enum { DNS = 0xC0000203, CLIENT = 0, SERVER, OTHER, HOSTS, MS = 1000000 };
 
@@ -467,6 +468,16 @@ static void test_routing(const char *folder, uint8_t *end)
     /* With equal delays, the fewest routers win. */
     lab(TRIANGLE("routing=latency", "", "r1.a|r2.a|delay=20ms\nr1.b|r3.a|delay=10ms\nr2.b|r3.b|delay=10ms\n"));
     CHECK(hop("e1", 0x0A000201, 2, 0x0A000201));
+    /* By throughput, the narrowest link on the way counts, and not the delay. */
+    lab(TRIANGLE("routing=throughput", "", "r1.a|r2.a|bandwidth=10mbps\nr1.b|r3.a|delay=50ms|bandwidth=50mbps\nr2.b|r3.b\n"));
+    CHECK(hop("e1", 0x0A000201, 2, 0x0A000D02) && hop("e1", 0x0A000201, 3, 0x0A000201));
+    lab(TRIANGLE("routing=throughput", "", "r1.a|r2.a|bandwidth=10mbps\nr1.b|r3.a|bandwidth=5mbps\nr2.b|r3.b\n"));
+    CHECK(hop("e1", 0x0A000201, 2, 0x0A000201));
+    /* Between equals, and without any limits, the fewest routers win. */
+    lab(TRIANGLE("routing=throughput", "", "r1.a|r2.a|bandwidth=10mbps\nr1.b|r3.a|bandwidth=10mbps\nr2.b|r3.b\n"));
+    CHECK(hop("e1", 0x0A000201, 2, 0x0A000201));
+    lab(TRIANGLE("routing=throughput", "", "r1.a|r2.a|delay=50ms\nr1.b|r3.a\nr2.b|r3.b\n"));
+    CHECK(hop("e1", 0x0A000201, 2, 0x0A000201));
     /* Without the link between them, the third router is used. */
     lab(TRIANGLE("routing=hops", "", "r1.b|r3.a\nr2.b|r3.b\n"));
     CHECK(hop("e1", 0x0A000201, 2, 0x0A000D02) && hop("e1", 0x0A000201, 3, 0x0A000201));
@@ -561,6 +572,101 @@ static void test_routing(const char *folder, uint8_t *end)
     hostile(end);
 }
 
+/* In random networks, following the routes always arrives, by a way as good as
+ * the best one, which is found here by trying every router in between. */
+static void test_random_routes(void)
+{
+    enum { MOST = 9 };
+    static const char *const bandwidths[] = {"unlimited", "10mbps", "20mbps", "50mbps"};
+    static char text[16384];
+    unsigned seed = 1;
+#define RANDOM(n) ((int)((seed = seed * 1103515245u + 12345u) >> 16 & 0x7FFF) % (n))
+    for (int round = 0; round < 600; round++) {
+        int n = 2 + RANDOM(MOST - 1), links = RANDOM(2 * n + 1), a[2 * MOST], b[2 * MOST];
+        size_t size = 0;
+#define ADD(...) size += (size_t)snprintf(text + size, sizeof text - size, __VA_ARGS__)
+        for (int k = 0; k < links; k++) {
+            a[k] = RANDOM(n);
+            b[k] = (a[k] + 1 + RANDOM(n - 1)) % n;
+        }
+        ADD("[global]\nversion=1\nrouting=%s\n[routers]\n", mcf_routing_names[round % MCF_ROUTINGS]);
+        for (int i = 0; i < n; i++) {
+            ADD("r%d|R\n-iface|lan|address=10.1.%d.1/24\n", i, i);
+            for (int k = 0; k < links; k++)
+                if (a[k] == i || b[k] == i)
+                    ADD("-iface|p%d|address=10.2.%d.%d/30\n", k, k, a[k] == i ? 1 : 2);
+        }
+        ADD("[echo-hosts]\n");
+        for (int i = 0; i < n; i++)
+            ADD("e%d|E\n-iface|int1|address=10.1.%d.10/24\n", i, i);
+        ADD("[links]\n");
+        for (int i = 0; i < n; i++)
+            ADD("r%d.lan|e%d.int1\n", i, i);
+        for (int k = 0; k < links; k++)
+            ADD("r%d.p%d|r%d.p%d|delay=%dms|bandwidth=%s\n", a[k], k, b[k], k, RANDOM(4) * 5, bandwidths[RANDOM(4)]);
+#undef ADD
+        int ok = mcf_topology_parse(t, text);
+        CHECK(ok);
+        if (!ok) {
+            fprintf(stderr, "%s\n", t->error);
+            return;
+        }
+        uint64_t hops[MOST][MOST], delay[MOST][MOST], width[MOST][MOST];
+        for (int i = 0; i < n; i++)
+            for (int j = 0; j < n; j++) {
+                hops[i][j] = delay[i][j] = i == j ? 0 : UINT32_MAX;
+                width[i][j] = i == j ? UINT64_MAX : 0;
+            }
+#define BEST(x, y, less) do { uint64_t new_ = (y); if (less) (x) = new_; } while (0)
+        for (int k = 0; k < links; k++) {
+            const mcf_link_settings *s = &t->links[n + k].settings;
+            for (int way = 0; way < 2; way++) {
+                int i = way ? a[k] : b[k], j = way ? b[k] : a[k];
+                hops[i][j] = 1;
+                BEST(delay[i][j], s->delay_us, new_ < delay[i][j]);
+                BEST(width[i][j], s->bandwidth_bps ? s->bandwidth_bps : UINT64_MAX, new_ > width[i][j]);
+            }
+        }
+        for (int k = 0; k < n; k++)
+            for (int i = 0; i < n; i++)
+                for (int j = 0; j < n; j++) {
+                    BEST(hops[i][j], hops[i][k] + hops[k][j], new_ < hops[i][j]);
+                    BEST(delay[i][j], delay[i][k] + delay[k][j], new_ < delay[i][j]);
+                    BEST(width[i][j], width[i][k] < width[k][j] ? width[i][k] : width[k][j], new_ > width[i][j]);
+                }
+#undef BEST
+        mcf_routing *routes = mcf_routing_new(t);
+        CHECK(routes);
+        for (int i = 0; routes && i < n; i++)
+            for (int j = 0; j < n; j++) {
+                uint32_t ip = 0x0A01000A + (uint32_t)j * 256;
+                uint64_t took = 0, waited = 0, narrowest = UINT64_MAX;
+                int at = i; /* routers are the first devices */
+                mcf_route way = mcf_routing_find(routes, at, ip);
+                while (way.iface >= 0 && way.via != ip && took <= MOST) {
+                    const mcf_link_settings *s = &t->links[t->ifaces[way.iface].link].settings;
+                    int peer = mcf_topology_peer(t, way.iface);
+                    CHECK(t->ifaces[way.iface].device == at && t->ifaces[peer].address == way.via);
+                    took++;
+                    waited += s->delay_us;
+                    if (s->bandwidth_bps && s->bandwidth_bps < narrowest)
+                        narrowest = s->bandwidth_bps;
+                    at = t->ifaces[peer].device;
+                    way = mcf_routing_find(routes, at, ip);
+                }
+                if (!width[i][j]) {
+                    CHECK(way.iface < 0 && !took);
+                    continue;
+                }
+                CHECK(way.via == ip && at == j && took < (uint64_t)n);
+                CHECK(t->routing == MCF_BY_HOPS ? took == hops[i][j] :
+                      t->routing == MCF_BY_LATENCY ? waited == delay[i][j] : narrowest == width[i][j]);
+            }
+        mcf_routing_free(routes);
+    }
+#undef RANDOM
+}
+
 int main(int argc, char **argv)
 {
     char path[1024];
@@ -570,6 +676,7 @@ int main(int argc, char **argv)
     t = malloc(sizeof *t);
     if (argc < 2 || !t)
         return 2;
+    test_random_routes();
     snprintf(path, sizeof path, "%s/small-network.topology", argv[1]);
     CHECK(mcf_topology_load(t, path));
     ifaces[CLIENT] = mcf_topology_find(t, "client");

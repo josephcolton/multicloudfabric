@@ -44,7 +44,7 @@ public:
     };
 
     QString title;
-    bool byLatency = false;
+    mcf_routing_mode routing = MCF_BY_HOPS;
     QList<Device> devices;
     QList<Link> links;
 

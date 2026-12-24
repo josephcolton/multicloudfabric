@@ -23,7 +23,7 @@ A topology file describes devices and how they are connected. It is plain text, 
 |---|---|
 | `version=1` | Format version. Required. |
 | `name=` | Display name. |
-| `routing=hops` or `routing=latency` | How connected routers choose the way, for the whole network. Default: `hops`. See [Routing](#routing). |
+| `routing=hops`, `routing=latency` or `routing=throughput` | How connected routers choose the way, for the whole network. Default: `hops`. See [Routing](#routing). |
 
 ### `[routers]`, `[switches]`, `[hosts]`
 
@@ -136,8 +136,9 @@ Routers can be linked to each other, directly or through a switch. Each end need
 
 - With `routing=hops`, packets take the way with the fewest routers.
 - With `routing=latency`, they take the way with the least total `delay`. Jitter, bandwidth and loss do not count. Between ways with equal delay, the one with the fewest routers is used.
+- With `routing=throughput`, they take the way whose slowest link has the most `bandwidth`. A link without a bandwidth limit is faster than any with one. Delay, jitter and loss do not count, and neither does how busy a link is. Between equals, the one with the fewest routers is used.
 - If ways are equal in every respect, one is chosen, and always the same one.
-- The routes are worked out when the network starts. Changing a link's delay while it runs, or taking the link down, does not change them. To try a network without a link, stop it, remove the link from the file, and start it again.
+- The routes are worked out when the network starts. Changing a link's delay or bandwidth while it runs, or taking the link down, does not change them. To try a network without a link, stop it, remove the link from the file, and start it again.
 - If several routers have `nat`, each uses its own, and other routers use the nearest one, by the same rule.
 - A router that can reach the internet through another one also gives out its own address as the DNS server. The queries it forwards do not cross the lab's links, so their delays do not apply to DNS.
 

@@ -500,8 +500,16 @@ private slots:
         /* The network's own settings. */
         QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(600, 400));
         QTRY_VERIFY(w.findChild<QComboBox *>("routing"));
-        find<QComboBox>(w, "routing")->setCurrentIndex(1);
-        emit find<QComboBox>(w, "routing")->activated(1);
+        for (int way : {2, 1}) { /* throughput, then latency */
+            auto *routing = find<QComboBox>(w, "routing");
+            QCOMPARE(routing->count(), 3);
+            routing->setCurrentIndex(way);
+            emit routing->activated(way);
+            QTRY_VERIFY(w.findChild<QComboBox *>("routing") != routing);
+            QTRY_COMPARE(find<QComboBox>(w, "routing")->currentIndex(), way);
+        }
+        for (const char *name : {"addRouter", "addSwitch", "addHost", "addEcho", "link"})
+            QVERIFY(!find<QPushButton>(w, name)->icon().pixmap(28, 28).isNull());
 
         /* Dragging moves a device, as one step. */
         drag(sw, sw + QPoint(60, 40));

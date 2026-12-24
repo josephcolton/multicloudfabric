@@ -2,21 +2,39 @@
 #include "network/routing.h"
 
 #include <stdlib.h>
+#include <string.h>
 
-/* A cost is a delay in microseconds times HOP, plus the number of hops. By hop
- * count the delay is left out. By latency, hops only decide between equals. */
+/* How good a way is. By throughput the widest is best, which is as wide as its
+ * narrowest link. The cost decides between equals, and otherwise alone: a delay
+ * in microseconds times HOP if it counts, plus the number of hops. */
 enum { HOP = 1024 };
-#define NO_WAY UINT64_MAX
-
-typedef struct { uint64_t cost; mcf_route way; } path;
+#define UNLIMITED UINT64_MAX
+typedef struct { uint64_t width, cost; } quality; /* a width of 0 is no way */
+typedef struct { quality q; mcf_route way; int exit; } path;
 
 struct mcf_routing {
     const mcf_topology *t;
-    int count, *number;  /* routers, and each device's row below, or -1 */
-    path *between;       /* [from][to], of routers */
-    path *to_lan;        /* [from][lan], where a LAN is known by mcf_iface.lan */
-    int exits[MCF_MAX_DEVICES]; /* by row */
+    int count, *number; /* routers, and each device's row below, or -1 */
+    path *next;         /* [from][to], of routers that share a LAN */
+    path *best;         /* [to][from], where 'to' is a LAN as in mcf_iface.lan, or the internet */
 };
+
+static int better(quality a, quality b)
+{
+    return a.width != b.width ? a.width > b.width : a.width && a.cost < b.cost;
+}
+
+static quality join(quality a, quality b)
+{
+    return (quality){a.width < b.width ? a.width : b.width, a.cost + b.cost};
+}
+
+static quality of_link(const mcf_topology *t, int link)
+{
+    const mcf_link_settings *s = &t->links[link].settings;
+    return (quality){t->routing == MCF_BY_THROUGHPUT && s->bandwidth_bps ? s->bandwidth_bps : UNLIMITED,
+                     t->routing == MCF_BY_LATENCY ? s->delay_us * HOP : 0};
+}
 
 static int usable(const mcf_topology *t, int i)
 {
@@ -24,23 +42,23 @@ static int usable(const mcf_topology *t, int i)
     return x->address && x->link >= 0 && t->devices[x->device].type == MCF_ROUTER;
 }
 
-/* The one-way delay from an interface to all others on its LAN. A LAN has no
- * loops, so there is only one way to each. */
-static void delays(const mcf_topology *t, int from, uint64_t *delay, int *todo)
+/* The way from an interface to all others on its LAN. A LAN has no loops, so
+ * there is only one to each. */
+static void cross_lan(const mcf_topology *t, int from, quality *q, int *todo)
 {
     int count = 1;
     todo[0] = from;
-    delay[from] = 0;
+    q[from] = (quality){UNLIMITED, 0};
     while (count) {
         int out = todo[--count], in = mcf_topology_peer(t, out);
         if (in < 0)
             continue;
-        delay[in] = delay[out] + t->links[t->ifaces[out].link].settings.delay_us;
+        q[in] = join(q[out], of_link(t, t->ifaces[out].link));
         if (!mcf_is_switch(t, t->ifaces[in].device))
             continue;
         for (int i = 0; i < t->iface_count; i++)
             if (i != in && t->ifaces[i].device == t->ifaces[in].device) {
-                delay[i] = delay[in];
+                q[i] = q[in];
                 todo[count++] = i;
             }
     }
@@ -50,27 +68,49 @@ static int connect_neighbors(mcf_routing *r)
 {
     const mcf_topology *t = r->t;
     size_t n = (size_t)t->iface_count + 1;
-    uint64_t *delay = calloc(n, sizeof *delay);
+    quality *q = calloc(n, sizeof *q);
     int *todo = calloc(n, sizeof *todo);
-    for (int i = 0; delay && todo && i < t->iface_count; i++) {
+    for (int i = 0; q && todo && i < t->iface_count; i++) {
         if (!usable(t, i))
             continue;
-        if (t->by_latency)
-            delays(t, i, delay, todo);
+        cross_lan(t, i, q, todo);
         for (int k = 0; k < t->iface_count; k++) {
             const mcf_iface *a = &t->ifaces[i], *b = &t->ifaces[k];
             if (!usable(t, k) || a->lan != b->lan || a->device == b->device)
                 continue;
-            path *p = &r->between[r->number[a->device] * r->count + r->number[b->device]];
-            uint64_t cost = delay[k] * HOP + 1;
-            if (cost < p->cost)
-                *p = (path){cost, {i, b->address}};
+            path *p = &r->next[r->number[a->device] * r->count + r->number[b->device]];
+            quality hop = join(q[k], (quality){UNLIMITED, 1});
+            if (better(hop, p->q))
+                *p = (path){hop, {i, b->address}, -1};
         }
     }
-    int ok = delay && todo;
-    free(delay);
+    int ok = q && todo;
+    free(q);
     free(todo);
     return ok;
+}
+
+/* Dijkstra's algorithm, backwards from one destination: 'best' begins with the
+ * routers that are there already. Each router uses the way of the next one, so
+ * no two can send a packet back and forth. */
+static void spread(const mcf_routing *r, path *best, char *done)
+{
+    memset(done, 0, (size_t)r->count);
+    for (;;) {
+        int at = -1;
+        for (int i = 0; i < r->count; i++)
+            if (!done[i] && best[i].q.width && (at < 0 || better(best[i].q, best[at].q)))
+                at = i;
+        if (at < 0)
+            return;
+        done[at] = 1;
+        for (int i = 0; i < r->count; i++) {
+            const path *hop = &r->next[i * r->count + at];
+            quality q = join(hop->q, best[at].q);
+            if (!done[i] && better(q, best[i].q))
+                best[i] = (path){q, hop->way, best[at].exit};
+        }
+    }
 }
 
 mcf_routing *mcf_routing_new(const mcf_topology *t)
@@ -82,57 +122,35 @@ mcf_routing *mcf_routing_new(const mcf_topology *t)
     r->number = calloc((size_t)t->device_count + 1, sizeof *r->number);
     for (int d = 0; r->number && d < t->device_count; d++)
         r->number[d] = t->devices[d].type == MCF_ROUTER ? r->count++ : -1;
-    int n = r->count;
-    size_t cells = (size_t)n * (size_t)n, lans = (size_t)n * (size_t)t->iface_count;
-    r->between = malloc((cells + 1) * sizeof *r->between);
-    r->to_lan = malloc((lans + 1) * sizeof *r->to_lan);
-    if (!r->number || !r->between || !r->to_lan)
-        goto fail;
-    for (size_t i = 0; i < cells; i++)
-        r->between[i] = (path){NO_WAY, {-1, 0}};
-    for (size_t i = 0; i < lans; i++)
-        r->to_lan[i] = (path){NO_WAY, {-1, 0}};
-    for (int a = 0; a < n; a++)
-        r->between[a * n + a].cost = 0;
-    if (!connect_neighbors(r))
-        goto fail;
-
-    /* Floyd-Warshall: allow one more router along the way each time. */
-    for (int k = 0; k < n; k++)
-        for (int a = 0; a < n; a++) {
-            const path *first = &r->between[a * n + k];
-            for (int b = 0; first->cost != NO_WAY && b < n; b++) {
-                const path *rest = &r->between[k * n + b];
-                path *p = &r->between[a * n + b];
-                if (rest->cost != NO_WAY && first->cost + rest->cost < p->cost)
-                    *p = (path){first->cost + rest->cost, first->way};
-            }
-        }
-    for (int a = 0; a < n; a++) {
-        uint64_t nearest = NO_WAY;
-        r->exits[a] = -1;
-        for (int i = 0; i < t->iface_count; i++) {
-            const mcf_iface *x = &t->ifaces[i];
-            if (r->number[x->device] < 0)
-                continue;
-            const path *p = &r->between[a * n + r->number[x->device]];
-            if (x->nat && p->cost < nearest) {
-                nearest = p->cost;
-                r->exits[a] = x->device;
-            }
-            if (!usable(t, i) || p->cost == NO_WAY)
-                continue;
-            /* The router's own link to the LAN counts too. */
-            uint64_t cost = p->cost + (t->by_latency ? t->links[x->link].settings.delay_us * HOP : 0);
-            path *lan = &r->to_lan[a * t->iface_count + x->lan];
-            if (cost < lan->cost)
-                *lan = (path){cost, p->way};
-        }
+    size_t n = (size_t)r->count;
+    char *done = malloc(n + 1);
+    r->next = calloc(n * n + 1, sizeof *r->next);
+    r->best = calloc(((size_t)t->iface_count + 1) * n + 1, sizeof *r->best);
+    if (!r->number || !done || !r->next || !r->best || !connect_neighbors(r)) {
+        free(done);
+        mcf_routing_free(r);
+        return NULL;
     }
+    for (size_t i = 0; i < ((size_t)t->iface_count + 1) * n; i++)
+        r->best[i] = (path){{0, 0}, {-1, 0}, -1};
+    path *internet = &r->best[(size_t)t->iface_count * n];
+    for (int i = 0; i < t->iface_count; i++) {
+        const mcf_iface *x = &t->ifaces[i];
+        int row = r->number[x->device];
+        if (row >= 0 && x->nat)
+            internet[row] = (path){{UNLIMITED, 0}, {-1, 0}, x->device};
+        if (!usable(t, i))
+            continue;
+        /* The router's own link to the LAN counts too. */
+        path *p = &r->best[(size_t)x->lan * n + (size_t)row];
+        quality q = of_link(t, x->link);
+        if (better(q, p->q))
+            *p = (path){q, {-1, 0}, -1};
+    }
+    for (int lan = 0; lan <= t->iface_count; lan++)
+        spread(r, &r->best[(size_t)lan * n], done);
+    free(done);
     return r;
-fail:
-    mcf_routing_free(r);
-    return NULL;
 }
 
 void mcf_routing_free(mcf_routing *r)
@@ -140,8 +158,8 @@ void mcf_routing_free(mcf_routing *r)
     if (!r)
         return;
     free(r->number);
-    free(r->between);
-    free(r->to_lan);
+    free(r->next);
+    free(r->best);
     free(r);
 }
 
@@ -165,13 +183,15 @@ mcf_route mcf_routing_find(const mcf_routing *r, int device, uint32_t ip)
                 return (mcf_route){i, t->ifaces[i].gateway};
         return none;
     }
-    return lan < 0 || r->number[device] < 0 ? none : r->to_lan[r->number[device] * t->iface_count + lan].way;
+    return lan < 0 || r->number[device] < 0 ? none : r->best[lan * r->count + r->number[device]].way;
 }
 
 int mcf_routing_exit(const mcf_routing *r, int device, mcf_route *way)
 {
-    int row = r->number[device], out = row < 0 ? -1 : r->exits[row];
-    if (out >= 0)
-        *way = r->between[row * r->count + r->number[out]].way;
-    return out;
+    if (r->number[device] < 0)
+        return -1;
+    const path *p = &r->best[r->t->iface_count * r->count + r->number[device]];
+    if (p->exit >= 0)
+        *way = p->way;
+    return p->exit;
 }

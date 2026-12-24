@@ -9,6 +9,8 @@
 
 #include "common/sha256.h"
 
+const char *const mcf_routing_names[MCF_ROUTINGS] = {"hops", "latency", "throughput"};
+
 enum { MAX_FIELDS = 16, MAX_DELAY_US = 60000000 };
 
 typedef struct {
@@ -778,10 +780,13 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
             return 1;
         }
         if (count == 1 && !strncmp(field[0], "routing=", 8)) {
-            t->by_latency = !strcmp(field[0] + 8, "latency");
-            return t->by_latency || !strcmp(field[0] + 8, "hops") ||
-                   fail(p, "'%s' is not a way to choose routes; write routing=hops or routing=latency",
-                        field[0] + 8);
+            for (int i = 0; i < MCF_ROUTINGS; i++)
+                if (!strcmp(field[0] + 8, mcf_routing_names[i])) {
+                    t->routing = (mcf_routing_mode)i;
+                    return 1;
+                }
+            return fail(p, "'%s' is not a way to choose routes; write routing=hops, routing=latency "
+                        "or routing=throughput", field[0] + 8);
         }
         return fail(p, "'%s' is not a global setting", field[0]);
     }
