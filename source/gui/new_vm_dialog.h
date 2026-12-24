@@ -13,12 +13,20 @@ class QLineEdit;
 class QPushButton;
 class QRadioButton;
 class QSpinBox;
+class NameField;
+
+/* A free place for a VM in a network. */
+struct VmPlace {
+    QString title, net; /* net is as in mcf_vm */
+    bool internet;      /* can it be reached from there? */
+};
 
 /* Asks for a new VM's settings. It creates nothing itself. */
 class NewVmDialog : public QDialog {
     Q_OBJECT
 public:
-    NewVmDialog(const mcf_vm_manager &manager, const QStringList &taken, QWidget *parent = nullptr);
+    NewVmDialog(const mcf_vm_manager &manager, const QStringList &taken, const QList<VmPlace> &places,
+                QWidget *parent = nullptr);
 
     mcf_vm settings() const;
     unsigned diskGb() const;
@@ -34,12 +42,14 @@ private:
     mcf_vm_manager manager;
     QStringList taken;
     bool memoryChosen = false;
-    QLineEdit *name, *installer, *passwordEdit;
+    QList<VmPlace> places;
+    NameField *name;
+    QLineEdit *installer, *passwordEdit;
     QRadioButton *fromInstaller, *fromImage;
     QPushButton *browseButton, *create;
-    QComboBox *image;
+    QComboBox *image, *network;
     QDoubleSpinBox *memory;
     QSpinBox *cpus, *disk;
     QCheckBox *start;
-    QLabel *passwordLabel, *message;
+    QLabel *passwordLabel, *networkNote, *message;
 };

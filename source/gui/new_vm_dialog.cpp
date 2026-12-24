@@ -21,17 +21,17 @@
 #include <QThread>
 #include <QVBoxLayout>
 
-NewVmDialog::NewVmDialog(const mcf_vm_manager &m, const QStringList &names, QWidget *parent)
-    : QDialog(parent), manager(m), taken(names)
+#include "gui/name_field.h"
+
+NewVmDialog::NewVmDialog(const mcf_vm_manager &m, const QStringList &names, const QList<VmPlace> &free,
+                         QWidget *parent)
+    : QDialog(parent), manager(m), taken(names), places(free)
 {
     setWindowTitle(tr("New virtual machine"));
     auto *form = new QFormLayout;
     form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
 
-    name = new QLineEdit;
-    name->setObjectName("name");
-    name->setPlaceholderText(tr("for example: server1"));
-    name->setMaxLength(MCF_NAME - 1);
+    name = new NameField(manager, taken, tr("for example: server1"));
     form->addRow(tr("&Name:"), name);
 
     fromInstaller = new QRadioButton(tr("&Install from an ISO file"));
@@ -68,6 +68,21 @@ NewVmDialog::NewVmDialog(const mcf_vm_manager &m, const QStringList &names, QWid
         form->setRowVisible(image, false);
         form->setRowVisible(passwordEdit, false);
     }
+
+    network = new QComboBox;
+    network->setObjectName("network");
+    network->addItem(tr("Only the internet"));
+    for (const VmPlace &place : std::as_const(places))
+        network->addItem(place.title);
+    network->setToolTip(tr("Where its network cable goes. You can change this later, while it is off."));
+    form->addRow(tr("Ne&twork:"), network);
+    networkNote = new QLabel;
+    networkNote->setObjectName("networkNote");
+    networkNote->setWordWrap(true);
+    networkNote->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred); /* the whole width */
+    networkNote->setMinimumHeight(fontMetrics().lineSpacing() * 2); /* so that nothing moves */
+    networkNote->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    form->addRow(QString(), networkNote);
 
     memory = new QDoubleSpinBox;
     memory->setObjectName("memory");
@@ -115,8 +130,9 @@ NewVmDialog::NewVmDialog(const mcf_vm_manager &m, const QStringList &names, QWid
     create->setDefault(true);
 
     connect(browseButton, &QPushButton::clicked, this, &NewVmDialog::browse);
-    connect(name, &QLineEdit::textChanged, this, &NewVmDialog::update);
+    connect(name, &NameField::changed, this, &NewVmDialog::update);
     connect(installer, &QLineEdit::textChanged, this, &NewVmDialog::update);
+    connect(network, &QComboBox::currentIndexChanged, this, &NewVmDialog::update);
     connect(fromInstaller, &QRadioButton::toggled, this, &NewVmDialog::update);
     connect(memory, &QDoubleSpinBox::valueChanged, this, [this] { memoryChosen = true; });
     update();
@@ -154,6 +170,13 @@ void NewVmDialog::update()
         QSignalBlocker block(memory);
         memory->setValue(QFileInfo(installer->text()).fileName().contains("server", Qt::CaseInsensitive) ? 2 : 4);
     }
+    int place = network->currentIndex() - 1;
+    networkNote->setText(place < 0 ? places.isEmpty() ? tr("To put it in a network, make the network first.") : QString() :
+                         !places[place].internet ? tr("This network has no internet, so nothing can be downloaded during "
+                                                      "the installation.") :
+                                                   tr("If the network is off, MCFabric offers to turn it on too."));
+    QString file = installer->text().trimmed();
+    markWrong(installer, iso && !file.isEmpty() && !QFileInfo(file).isFile());
     QString text = problem();
     create->setEnabled(text.isEmpty());
     message->setText(text);
@@ -162,14 +185,11 @@ void NewVmDialog::update()
 QString NewVmDialog::problem() const
 {
     QString id = name->text();
-    mcf_vm_manager m = manager;
     if (id.isEmpty())
         return tr("Give the virtual machine a name. This is only its name in MCFabric; you choose "
                   "the host name when you install it.");
-    if (!mcf_valid_name(&m, id.toUtf8().constData()))
-        return tr("The name can only have lowercase letters, digits, and hyphens in the middle.");
-    if (taken.contains(id))
-        return tr("There is already a virtual machine named %1.").arg(id);
+    if (name->isWrong())
+        return tr("Change the name shown in red.");
     if (!fromInstaller->isChecked())
         return QString();
     QFileInfo file(installer->text().trimmed());
@@ -191,6 +211,8 @@ mcf_vm NewVmDialog::settings() const
                  sizeof vm.iso);
     else
         qstrncpy(vm.base, image->currentText().toUtf8().constData(), sizeof vm.base);
+    if (int place = network->currentIndex() - 1; place >= 0)
+        qstrncpy(vm.net, places[place].net.toUtf8().constData(), sizeof vm.net);
     vm.memory = unsigned(memory->value() * 1024);
     vm.cpus = unsigned(cpus->value());
     return vm;

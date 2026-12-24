@@ -518,6 +518,8 @@ int mcf_vm_create(mcf_vm_manager *m, mcf_vm *vm, unsigned disk_gb, const char *p
         vm->cpus = DEFAULT_CPUS;
     if (!vm->net[0])
         copy_text(vm->net, sizeof vm->net, "nat");
+    if (strchr(vm->net, '/') && mcf_vm_find_by_net(m, vm->net, vm->name, file))
+        return mcf_vm_fail(m, "'%s' is already there; detach it first", file);
     if (!vm->accel[0])
         copy_text(vm->accel, sizeof vm->accel, mcf_vm_default_accel());
 

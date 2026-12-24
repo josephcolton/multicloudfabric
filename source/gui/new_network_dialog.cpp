@@ -13,6 +13,8 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+#include "gui/name_field.h"
+
 enum Column { NameColumn, AddressColumn, RemoveColumn, ColumnCount };
 
 NewNetworkDialog::NewNetworkDialog(const mcf_vm_manager &m, const QStringList &names, QWidget *parent)
@@ -21,10 +23,7 @@ NewNetworkDialog::NewNetworkDialog(const mcf_vm_manager &m, const QStringList &n
     setWindowTitle(tr("New network"));
     auto *start = new QFormLayout;
     start->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
-    name = new QLineEdit;
-    name->setObjectName("name");
-    name->setPlaceholderText(tr("for example: my-lan"));
-    name->setMaxLength(MCF_NAME - 1);
+    name = new NameField(manager, taken, tr("for example: my-lan"));
     start->addRow(tr("&Name:"), name);
     auto *ready = new QRadioButton(tr("A &small network, with one router and one switch"));
     ready->setChecked(true);
@@ -94,7 +93,7 @@ NewNetworkDialog::NewNetworkDialog(const mcf_vm_manager &m, const QStringList &n
     buttons->button(QDialogButtonBox::Cancel)->setAutoDefault(false);
     create->setDefault(true);
 
-    connect(name, &QLineEdit::textChanged, this, &NewNetworkDialog::update);
+    connect(name, &NameField::changed, this, &NewNetworkDialog::update);
     connect(empty, &QRadioButton::toggled, this, &NewNetworkDialog::update);
     connect(address, &QLineEdit::textChanged, this, &NewNetworkDialog::update);
     connect(dhcp, &QCheckBox::toggled, this, &NewNetworkDialog::update);
@@ -158,21 +157,23 @@ void NewNetworkDialog::update()
 
 QString NewNetworkDialog::problem()
 {
-    QString wrong = draw() ? QString() : settingsProblem();
+    QLineEdit *field = nullptr;
+    QString wrong = draw() ? QString() : settingsProblem(&field);
+    markWrong(address, field == address);
+    for (int i = 0; i < hosts->rowCount(); i++)
+        for (int column : {NameColumn, AddressColumn})
+            markWrong(cell(i, column), field == cell(i, column));
     if (!wrong.isEmpty())
         return wrong;
     QString id = name->text();
-    mcf_vm_manager m = manager;
     if (id.isEmpty())
         return tr("Give the network a name.");
-    if (!mcf_valid_name(&m, id.toUtf8().constData()))
-        return tr("The network's name can only have lowercase letters, digits, and hyphens in the middle.");
-    if (taken.contains(id))
-        return tr("There is already a network named %1.").arg(id);
+    if (name->isWrong())
+        return tr("Change the name shown in red.");
     return QString();
 }
 
-QString NewNetworkDialog::settingsProblem()
+QString NewNetworkDialog::settingsProblem(QLineEdit **field)
 {
     static const QString octet = "(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])", ip = octet + "(\\." + octet + "){3}";
     static const QRegularExpression withPrefix("\\A" + ip + "/[0-9]{1,2}\\z"), plain("\\A" + ip + "\\z"),
@@ -180,18 +181,23 @@ QString NewNetworkDialog::settingsProblem()
 
     /* These could change the meaning of the file, or have better explanations
      * here. The rest is left to the topology reader. */
-    if (!withPrefix.match(address->text().trimmed()).hasMatch())
+    if (!withPrefix.match(address->text().trimmed()).hasMatch()) {
+        *field = address;
         return tr("Write the router's address like 192.168.0.1/24.");
+    }
     QString wrong;
     for (int i = 0; i < hosts->rowCount() && wrong.isEmpty(); i++) {
         QString host = cell(i, NameColumn)->text().trimmed(), fixed = cell(i, AddressColumn)->text().trimmed();
         if (host.isEmpty())
             wrong = tr("Give every host a name, or remove the ones you do not need.");
-        else if (!hostName.match(host).hasMatch())
+        else if (!hostName.match(host).hasMatch()) {
+            *field = cell(i, NameColumn);
             wrong = tr("The host name %1 can only have letters, digits, hyphens and underscores, and must "
                        "start with a letter or digit.").arg(host);
-        else if (dhcp->isChecked() && !fixed.isEmpty() && !plain.match(fixed).hasMatch())
+        } else if (dhcp->isChecked() && !fixed.isEmpty() && !plain.match(fixed).hasMatch()) {
+            *field = cell(i, AddressColumn);
             wrong = tr("Write the reserved address of %1 like 192.168.0.10, or leave it empty.").arg(host);
+        }
     }
     if (!wrong.isEmpty())
         return wrong;

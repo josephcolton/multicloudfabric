@@ -21,7 +21,7 @@ Example networks are put in the `MCFabric` folder in your documents. Installing 
 
 1. Download an installer (ISO file) from ubuntu.com.
 2. Start MCFabric. A build puts it in `build\mingw\mcfabric.exe`. If the computer is not ready to run virtual machines, it says what to do.
-3. Press **New**, choose a name and the ISO file, and press **Create**. Ubuntu Desktop needs about 4 GB of memory and Ubuntu Server about 2 GB.
+3. Press **New**, choose a name and the ISO file, and press **Create**. Ubuntu Desktop needs about 4 GB of memory and Ubuntu Server about 2 GB. **Network** can put it in one of your networks from the beginning.
 4. Follow the installer in the window that opens. The host name, user and password are chosen there.
 5. When it asks to restart, let it, and press Enter if it says to remove the installation medium. After it has started again, shut it down and press **The installation is finished**.
 
