@@ -13,6 +13,7 @@
 
 class QAction;
 class QLabel;
+class QMenu;
 class QPushButton;
 class QStackedWidget;
 class QTableWidget;
@@ -70,6 +71,8 @@ private:
     void deleteVm();
     void newNetwork();
     void chooseTopology();
+    QString topologyFolder() const; /* where the file windows start */
+    void fillRecent();
     void startNetwork(QString id, bool test = false); /* and open the test window */
     void stopNetwork();
     void deleteNetwork();
@@ -101,6 +104,7 @@ private:
     QTabWidget *tabs;
     NetworkPage *networkPage;
     QToolBar *bar;
+    QMenu *recentMenu;
     QStackedWidget *pages;
     QTableWidget *table;
     QLabel *title, *facts, *advice, *problems, *where;

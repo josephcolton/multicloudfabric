@@ -33,6 +33,8 @@ Example networks are put in the `MCFabric` folder in your documents. Installing 
 2. In the table, choose a virtual machine for each host. It must be off while you do.
 3. Press **Start**, then start the virtual machines on the other tab. The map shows each one's address once it has been seen on the network.
 
+Every network you make or open stays on the **Networks** tab, also after closing MCFabric, so there is no need to open it again. **Open recent**, in the **File** menu, brings back one you used lately. The networks are kept in `%LOCALAPPDATA%\MCFabric\networks` on Windows and `~/.local/share/mcfabric/networks` on Linux, or in the folder chosen above. Topology files are first looked for and saved in `MCFabric` in your documents folder, and after that in the folder you used last.
+
 MCFabric keeps its own copy of a topology file. After changing the file in a text editor, stop the network and open the file again. Changing delay, loss and other link settings while the network runs still needs `mcfabric-cli`.
 
 ## Draw a network

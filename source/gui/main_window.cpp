@@ -16,6 +16,7 @@
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
@@ -33,6 +34,7 @@
 #include <QThread>
 #include <QThreadPool>
 #include <QToolBar>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QtConcurrent>
 
@@ -44,6 +46,19 @@
 
 enum Column { NameColumn, StateColumn, MemoryColumn, CpuColumn, NetworkColumn, ColumnCount };
 enum { REFRESH_MS = 1500, ASK_AGAIN_MS = 10000, KEEP_ASKING_MS = 90000, SLOW_SHUTDOWN_MS = 60000, FORGET_SHUTDOWN_MS = 240000 };
+enum { RECENT = 8 };
+static const char recentFiles[] = "recentFiles", recentNetworks[] = "recentNetworks";
+
+/* Puts a file or network first in a list of recent ones, or takes it out. */
+static void remember(const char *list, const QString &item, bool keep = true)
+{
+    QSettings settings;
+    QStringList items = settings.value(list).toStringList();
+    items.removeAll(item);
+    if (keep)
+        items.prepend(item);
+    settings.setValue(list, QStringList(items.mid(0, RECENT)));
+}
 
 /* A round light whose shape also differs, for people who cannot see the color. */
 static QIcon light(const QColor &color, bool filled)
@@ -195,6 +210,7 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     timer.start(REFRESH_MS);
     connect(&repeat, &QTimer::timeout, this, [this] { askAgain(); });
     repeat.start(ASK_AGAIN_MS);
+    tabs->setCurrentIndex(QSettings().value("page").toInt());
     fillToolbar();
     refresh();
     checkComputer(true);
@@ -257,8 +273,14 @@ void MainWindow::makeActions()
     bar->setMovable(false);
     setContextMenuPolicy(Qt::NoContextMenu); /* or the toolbar could be hidden by accident */
 
+    recentMenu = new QMenu(tr("Open &recent"), this);
+    recentMenu->setObjectName("recent");
+    connect(recentMenu, &QMenu::aboutToShow, this, &MainWindow::fillRecent);
+    fillRecent(); /* some systems do not open an empty menu */
+
     auto *file = menuBar()->addMenu(tr("&File"));
     file->addActions({newAction, newNetAction, openAction});
+    file->addMenu(recentMenu);
     folderAction = file->addAction(tr("&Keep virtual machines in another folder..."), this, [this] { chooseFolder(); });
     file->addSeparator();
     file->addAction(tr("E&xit"), this, &QWidget::close);
@@ -270,6 +292,7 @@ void MainWindow::makeActions()
     machine->addAction(deleteAction);
     auto *network = menuBar()->addMenu(tr("&Network"));
     network->addActions({newNetAction, openAction});
+    network->addMenu(recentMenu);
     network->addSeparator();
     network->addActions({startNetAction, stopNetAction, testNetAction});
     network->addSeparator();
@@ -291,6 +314,10 @@ void MainWindow::fillToolbar()
     bool vmPage = tabs->currentIndex() == 0;
     bar->clear();
     bar->addActions(vmPage ? QList<QAction *>{newAction} : QList<QAction *>{newNetAction, openAction});
+    if (auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(openAction))) {
+        button->setMenu(recentMenu);
+        button->setPopupMode(QToolButton::MenuButtonPopup);
+    }
     bar->addSeparator();
     bar->addActions(vmPage ? QList<QAction *>{startAction, shutDownAction, powerOffAction}
                            : QList<QAction *>{startNetAction, stopNetAction, testNetAction});
@@ -748,6 +775,7 @@ void MainWindow::createNetwork(const QString &name, const QByteArray &topology, 
     run(networkKey(name), tr("Creating..."), [name, topology](mcf_vm_manager &m) {
         return mcf_lab_save(&m, name.toUtf8().constData(), topology.constData()) != 0;
     }, [this, name, edit] {
+        remember(recentNetworks, name);
         chooseNext = name;
         editNext = edit;
     });
@@ -788,6 +816,7 @@ void MainWindow::editNetwork()
         QMessageBox::warning(this, tr("MCFabric"), QString::fromUtf8(t->error));
         return;
     }
+    remember(recentNetworks, id);
     NetworkEditor editor(id, Design::read(QString::fromUtf8(text), *t), at,
         [this, id](const Design &design, const Design &before) { return saveDesign(id, design, before); }, this);
     editor.exec();
@@ -833,27 +862,72 @@ void MainWindow::saveCopy()
     if (!net)
         return;
     QByteArray text = networkText(net->id);
-    QDir().mkpath(networkFolder);
     QString file = QFileDialog::getSaveFileName(this, tr("Save a copy of %1").arg(net->id),
-        QString("%1/%2.topology").arg(networkFolder, net->id), tr("Topology files (*.topology)"));
+        QDir(topologyFolder()).filePath(net->id + ".topology"), tr("Topology files (*.topology)"));
     if (file.isEmpty())
         return;
     QSaveFile out(file);
     if (!out.open(QIODevice::WriteOnly) || out.write(text) != text.size() || !out.commit())
         QMessageBox::warning(this, tr("MCFabric"), tr("%1 could not be written: %2")
                                  .arg(QDir::toNativeSeparators(file), out.errorString()));
+    else {
+        QSettings().setValue("topologyFolder", QFileInfo(file).absolutePath());
+        remember(recentFiles, QFileInfo(file).absoluteFilePath());
+    }
+}
+
+/* The folder last opened from or saved to, or else the one for topology files. */
+QString MainWindow::topologyFolder() const
+{
+    QString last = QSettings().value("topologyFolder").toString();
+    if (!last.isEmpty() && QDir(last).exists())
+        return last;
+    return QDir().mkpath(networkFolder) ? networkFolder : QDir::homePath();
+}
+
+/* The networks here, those used last first, and then the files opened or saved. */
+void MainWindow::fillRecent()
+{
+    recentMenu->clear();
+    QStringList here;
+    for (const NetInfo &net : std::as_const(networks))
+        here.append(net.id);
+    QStringList order;
+    for (const QString &id : QSettings().value(recentNetworks).toStringList() + here)
+        if (here.contains(id) && !order.contains(id) && order.size() < RECENT)
+            order.append(id);
+    for (const QString &id : std::as_const(order))
+        recentMenu->addAction(id, this, [this, id] {
+            tabs->setCurrentIndex(1);
+            networkPage->select(id);
+            remember(recentNetworks, id);
+        });
+    const QStringList files = QSettings().value(recentFiles).toStringList();
+    if (!order.isEmpty() && !files.isEmpty())
+        recentMenu->addSeparator();
+    for (const QString &file : files) {
+        QString text = tr("File %1").arg(QDir::toNativeSeparators(file));
+        recentMenu->addAction(text.replace('&', "&&"), this, [this, file] {
+            if (QFile::exists(file)) {
+                openNetwork(file);
+                return;
+            }
+            remember(recentFiles, file, false);
+            QMessageBox::warning(this, tr("MCFabric"), tr("%1 is no longer there. It was taken off the list.")
+                                     .arg(QDir::toNativeSeparators(file)));
+        });
+    }
+    if (recentMenu->isEmpty())
+        recentMenu->addAction(tr("Nothing yet"))->setEnabled(false);
 }
 
 void MainWindow::chooseTopology()
 {
-    QSettings settings;
-    QString folder = QDir(networkFolder).exists() ? networkFolder : QDir::homePath();
     QString file = QFileDialog::getOpenFileName(this, tr("Open a topology file"),
-        settings.value("topologyFolder", folder).toString(),
-        tr("Topology files (*.topology);;All files (*)"));
+        topologyFolder(), tr("Topology files (*.topology);;All files (*)"));
     if (file.isEmpty())
         return;
-    settings.setValue("topologyFolder", QFileInfo(file).absolutePath());
+    QSettings().setValue("topologyFolder", QFileInfo(file).absolutePath());
     openNetwork(file);
 }
 
@@ -887,12 +961,17 @@ void MainWindow::openNetwork(const QString &file)
     run(networkKey(name), tr("Opening..."), [path](mcf_vm_manager &m) {
         char ignored[MCF_NAME];
         return mcf_lab_open(&m, path.constData(), ignored) != 0;
-    }, [this, name] { chooseNext = name; });
+    }, [this, name, file] {
+        remember(recentFiles, QFileInfo(file).absoluteFilePath());
+        remember(recentNetworks, name);
+        chooseNext = name;
+    });
 }
 
 void MainWindow::startNetwork(QString id, bool test)
 {
     delete tester; /* its devices may have changed */
+    remember(recentNetworks, id);
     run(networkKey(id), tr("Starting..."), [id](mcf_vm_manager &m) {
         return mcf_lab_run(&m, id.toUtf8().constData()) != 0;
     }, [this, id, test] {
@@ -974,7 +1053,7 @@ void MainWindow::plugIn(QString network, QString iface, QString vm)
 
 void MainWindow::showFolder()
 {
-    where->setText(tr("Virtual machines are kept in %1 (%2 GB free)")
+    where->setText(tr("Virtual machines and networks are kept in %1 (%2 GB free)")
                        .arg(QDir::toNativeSeparators(QString::fromUtf8(manager.home)))
                        .arg(mcf_free_disk(manager.home) / 1024));
 }
@@ -1053,6 +1132,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
         event->ignore();
         return;
     }
+    QSettings().setValue("page", tabs->currentIndex());
     timer.stop();
     event->accept();
 }
