@@ -5,6 +5,7 @@
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QDir>
 #include <QLabel>
 #include <QLineEdit>
@@ -18,6 +19,7 @@
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QToolTip>
 #include <QToolButton>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -883,7 +885,7 @@ private slots:
         /* Clicking a device on the map does the same, from that device. */
         QTRY_VERIFY(!w.findChild<EchoDialog *>());
         auto *map = find<NetworkMap>(w, "map");
-        auto click = [&](const char *name) {
+        auto spot = [&](const char *name) {
             const NetInfo *net = w.findChild<NetworkPage *>()->selected();
             const QList<QPointF> at = placeDevices(*net->topology);
             QRectF all = Drawing::boxAt(at[0]);
@@ -892,8 +894,14 @@ private slots:
             QPoint corner(qMax(0, (map->width() - map->sizeHint().width()) / 2), qMax(0, (map->height() - map->sizeHint().height()) / 2));
             for (int i = 0; i < at.size(); i++)
                 if (!strcmp(net->topology->devices[i].name, name))
-                    QTest::mouseClick(map, Qt::LeftButton, {}, corner + (at[i] - all.topLeft()).toPoint() +
-                                                               QPoint(Drawing::Margin, Drawing::Margin));
+                    return corner + (at[i] - all.topLeft()).toPoint() + QPoint(Drawing::Margin, Drawing::Margin);
+            qFatal("%s is not on the map", name);
+        };
+        auto click = [&](const char *name) { QTest::mouseClick(map, Qt::LeftButton, {}, spot(name)); };
+        auto menuAt = [&](const char *name) {
+            QContextMenuEvent event(QContextMenuEvent::Mouse, spot(name), map->mapToGlobal(spot(name)));
+            QApplication::sendEvent(map, &event);
+            return qobject_cast<QMenu *>(QApplication::activePopupWidget());
         };
         click("s1"); /* there is nothing to test at a switch */
         QVERIFY(!w.findChild<EchoDialog *>());
@@ -909,6 +917,28 @@ private slots:
         picture(*tester, "echo-router");
         click("host1");
         QCOMPARE(find<QComboBox>(*tester, "to")->currentText(), "Host 1");
+        /* The right button has a menu, also at a switch. */
+        QMenu *menu = menuAt("echo2");
+        QVERIFY(menu && menu->actions()[0]->text() == "Ping from Echo Host 2...");
+        menu->actions()[0]->trigger();
+        menu->close();
+        QCOMPARE(find<QComboBox>(*tester, "from")->currentText(), "Echo Host 2");
+        menu = menuAt("s1");
+        QVERIFY(menu && menu->actions()[0] == find<QAction>(w, "startNet") && !menu->actions()[0]->isEnabled());
+        menu->close();
+        /* While the network is off, one click only explains, and two turn it on. */
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "startNet")->isEnabled(), 15000);
+        tester->close();
+        QTRY_VERIFY(!w.findChild<EchoDialog *>());
+        click("echo3");
+        QVERIFY(QToolTip::text().contains("Double-click") && find<QAction>(w, "startNet")->isEnabled());
+        menu = menuAt("echo3");
+        QVERIFY(menu && menu->actions()[0]->text() == "Turn on and ping from Echo Host 3...");
+        menu->close();
+        QTest::mouseDClick(map, Qt::LeftButton, {}, spot("echo3"));
+        QTRY_VERIFY_WITH_TIMEOUT(w.findChild<EchoDialog *>(), 15000);
+        QCOMPARE(find<QComboBox>(*w.findChild<EchoDialog *>(), "from")->currentText(), "Echo Host 3");
         /* Editing a network that is on turns it off first. */
         edited = false;
         QTimer::singleShot(0, [&] { answer(QMessageBox::Yes, &said); });

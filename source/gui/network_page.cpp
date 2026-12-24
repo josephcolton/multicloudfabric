@@ -63,6 +63,7 @@ NetworkPage::NetworkPage(QWidget *parent) : QWidget(parent)
     map = new NetworkMap;
     map->setObjectName("map");
     connect(map, &NetworkMap::deviceClicked, this, &NetworkPage::deviceClicked);
+    connect(map, &NetworkMap::menuWanted, this, &NetworkPage::menuWanted);
     auto *scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setWidget(map);
@@ -174,7 +175,7 @@ void NetworkPage::showSelected()
                     net->topology && !net->topology->device_count ? tr("This network is empty. Press Edit to draw it.") :
                     net->topology && hostIfaces(*net->topology).isEmpty() ?
                         (net->running ? tr("The network is on. Click a device on the map to ping from it.") :
-                                        tr("Press Test to turn the network on and ping from an echo host.")) :
+                                        tr("The network is off. Double-click a device on the map, or press Test, to turn it on and ping.")) :
                     at.isEmpty() ? tr("Choose a virtual machine for each host below. It must be off while you do.") :
                     !net->running ? tr("Press Start to turn the network on.") :
                     off ? tr("The network is on. Start its virtual machines to connect them.") :

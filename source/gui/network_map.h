@@ -16,18 +16,25 @@ public:
     QSize sizeHint() const override { return size; }
 
 signals:
-    void deviceClicked(const QString &name); /* only while the network is on */
+    /* A device to test from or to: pressed once, or twice while the network is off. */
+    void deviceClicked(const QString &name);
+    /* The right button, at a device that can be tested, or else with an empty name. */
+    void menuWanted(const QString &name, const QPoint &at);
 
 protected:
     bool event(QEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
+    void contextMenuEvent(QContextMenuEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
 
 private:
     void arrange();
     QPoint corner() const; /* where the drawing starts */
     int deviceAt(const QPoint &at) const; /* one that can be tested, or -1 */
+    QString nameAt(const QPoint &at) const; /* the same, or empty */
+    void explain(const QPoint &at, const QPoint &onScreen); /* what a click does */
 
     NetInfo net;
     QMap<QString, QString> vms;
