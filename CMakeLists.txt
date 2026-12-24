@@ -75,8 +75,11 @@ if(MCF_GUI)
   set(CMAKE_AUTOMOC ON)
   find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Concurrent Test)
   add_library(mcfabric-ui STATIC
+    source/gui/design.cpp
+    source/gui/drawing.cpp
     source/gui/echo_dialog.cpp
     source/gui/main_window.cpp
+    source/gui/network_editor.cpp
     source/gui/network_map.cpp
     source/gui/network_page.cpp
     source/gui/networks.cpp

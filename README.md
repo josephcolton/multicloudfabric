@@ -29,13 +29,24 @@ Example networks are put in the `MCFabric` folder in your documents. Installing 
 
 ## Connect virtual machines to a network
 
-1. In `mcfabric`, choose the **Networks** tab. Press **New network** to describe a small network with one router and one switch, or **Open topology** to use a topology file, such as [small-lan.topology](docs/examples/small-lan.topology).
+1. In `mcfabric`, choose the **Networks** tab. Press **New network** to make a small network or to [draw one](#draw-a-network), or **Open topology** to use a topology file, such as [small-lan.topology](docs/examples/small-lan.topology).
 2. In the table, choose a virtual machine for each host. It must be off while you do.
 3. Press **Start**, then start the virtual machines on the other tab. The map shows each one's address once it has been seen on the network.
 
-A new network is saved as a topology file in the `MCFabric` folder in your documents, so it can be shared, or extended in a text editor. The form cannot change it later.
+MCFabric keeps its own copy of a topology file. After changing the file in a text editor, stop the network and open the file again. Changing delay, loss and other link settings while the network runs still needs `mcfabric-cli`.
 
-MCFabric runs a copy of the file. After editing the file, stop the network and open the file again. Changing delay, loss and other link settings while the network runs still needs `mcfabric-cli`.
+## Draw a network
+
+Press **New network** and choose **An empty drawing**, or choose a network that is off and press **Edit**.
+
+1. Drag routers, switches, hosts and echo hosts to the drawing. A host is a place for a virtual machine.
+2. Press **Link**, then drag from one device to another. Press **Link** again when you are done.
+3. Click a device or link to change its settings, such as a router's internet access, or a link's delay. Click an empty place for the network's own settings, such as how routers choose the best way.
+4. Press **Save**, close the editor, and start the network.
+
+Devices get addresses as they are linked. Changing a router's address moves everything on that network along. **Undo** takes back any change.
+
+**Save** changes the network in MCFabric, but not the topology file it was opened from. To share a network or hand it in, use **Network > Save a copy**. Comments in a topology file are not kept once the network has been edited. Networks with cloud backbones cannot be drawn.
 
 ## Test a network without virtual machines
 

@@ -1,0 +1,629 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "gui/design.h"
+
+#include <algorithm>
+
+#include <QObject>
+#include <QRegularExpression>
+#include <QSharedPointer>
+
+#include "gui/drawing.h"
+#include "gui/networks.h"
+
+struct Kind { mcf_device_type type; const char *section, *name; };
+static const Kind kinds[] = {{MCF_ROUTER, "routers", "r"}, {MCF_SWITCH, "switches", "s"},
+                             {MCF_HOST, "hosts", "host"}, {MCF_ECHO, "echo-hosts", "echo"}};
+
+QString typeName(mcf_device_type type)
+{
+    return type == MCF_ROUTER ? QObject::tr("Router") : type == MCF_SWITCH ? QObject::tr("Switch") :
+           type == MCF_ECHO ? QObject::tr("Echo Host") : QObject::tr("Host");
+}
+
+/* --- Reading and writing ----------------------------------------------------- */
+
+bool Design::canRead(const mcf_topology &t)
+{
+    return std::none_of(t.devices, t.devices + t.device_count,
+                        [](const mcf_device &d) { return d.type == MCF_BACKBONE; });
+}
+
+Design Design::read(const QString &text, const mcf_topology &t)
+{
+    Design d;
+    const QList<QPointF> places = placeDevices(t);
+    QString section;
+    struct Late { QString host, address; };
+    QList<Late> reserved;
+    QList<QStringList> links;
+    for (QString line : text.split('\n')) {
+        line = line.section('#', 0, 0).remove(QChar(0xFEFF)).trimmed();
+        QStringList field = line.split('|');
+        for (QString &f : field)
+            f = f.trimmed();
+        if (line.isEmpty())
+            continue;
+        if (line.startsWith('[')) {
+            section = line.mid(1, line.size() - 2);
+        } else if (section == "global") {
+            if (line.startsWith("name="))
+                d.title = line.mid(5);
+            d.byLatency = d.byLatency || line == "routing=latency";
+        } else if (section == "links") {
+            links.append(field);
+        } else if (section == "layout") {
+            continue; /* placeDevices has read it */
+        } else if (!line.startsWith('-')) {
+            Device x;
+            x.id = d.next++;
+            for (const Kind &kind : kinds)
+                if (section == kind.section)
+                    x.type = kind.type;
+            x.name = field[0];
+            x.label = field.value(1, field[0]);
+            x.at = places[d.devices.size()].toPoint();
+            d.devices.append(x);
+        } else if (field[0] == "-reserve") {
+            reserved.append({field[1], field[2]});
+        } else if (d.devices.last().type != MCF_SWITCH) {
+            Iface i;
+            i.name = field[1];
+            for (const QString &setting : field.mid(2)) {
+                QString value = setting.section('=', 1);
+                if (setting == "nat")
+                    i.nat = true;
+                else if (setting.startsWith("address="))
+                    i.address = value;
+                else if (setting.startsWith("dhcp="))
+                    i.dhcp = value == "server";
+                else if (setting.startsWith("range="))
+                    i.range = value;
+                else if (setting.startsWith("mac="))
+                    i.mac = value;
+                else if (setting.startsWith("gateway="))
+                    i.gateway = value;
+            }
+            d.devices.last().ifaces.append(i);
+        }
+    }
+    /* "name.interface", or for a reservation only "name" if it has one. */
+    auto end = [&d](const QString &name) {
+        for (const Device &x : std::as_const(d.devices)) {
+            if (x.name == name)
+                return End{x.id, x.ifaces.value(0).name};
+            if (x.name == name.section('.', 0, -2))
+                return End{x.id, x.type == MCF_SWITCH ? QString() : name.section('.', -1)};
+        }
+        return End();
+    };
+    for (const Late &r : std::as_const(reserved))
+        if (Iface *i = d.iface(end(r.host)))
+            i->reserved = r.address;
+    for (const QStringList &field : std::as_const(links))
+        d.links.append({d.next++, {end(field[0]), end(field[1])}, field.mid(2)});
+    return d;
+}
+
+QByteArray Design::text() const
+{
+    QString out = "[global]\nversion=1\nname=" + title + "\nrouting=" + (byLatency ? "latency" : "hops") + "\n";
+    QString layout = "\n[layout]                   # Where devices are drawn\n";
+    for (const Kind &kind : kinds) {
+        QString section;
+        for (const Device &d : devices) {
+            if (d.type != kind.type)
+                continue;
+            section += QString("\n%1|%2\n").arg(d.name, d.label.isEmpty() ? d.name : d.label);
+            if (d.type == MCF_SWITCH)
+                section += "-iface|intX\n";
+            for (const Iface &i : d.ifaces) {
+                section += "-iface|" + i.name;
+                if (i.nat)
+                    section += "|nat";
+                if (d.type == MCF_ROUTER || d.type == MCF_ECHO)
+                    section += i.nat ? QString() : "|address=" + i.address;
+                if (i.dhcp)
+                    section += "|dhcp=server";
+                for (const auto &[name, value] : {std::pair("range", i.range), {"mac", i.mac}, {"gateway", i.gateway}})
+                    if (!value.isEmpty())
+                        section += QString("|%1=%2").arg(name, value);
+                section += '\n';
+            }
+            for (const Iface &i : d.ifaces)
+                for (const End &other : i.dhcp ? lan({d.id, i.name}) : QList<End>())
+                    if (const Iface *host = iface(other); !host->reserved.isEmpty() && find(other.device)->type == MCF_HOST)
+                        section += QString("-reserve|%1.%2|%3\n").arg(find(other.device)->name, host->name, host->reserved);
+            layout += QString("%1|%2|%3\n").arg(d.name).arg(d.at.x()).arg(d.at.y());
+        }
+        if (!section.isEmpty())
+            out += QString("\n[%1]").arg(kind.section) + section;
+    }
+    out += "\n[links]\n";
+    for (const Link &link : links) {
+        QStringList field;
+        for (const End &end : link.end)
+            field.append(find(end.device)->name + "." + (end.iface.isEmpty() ? "intX" : end.iface));
+        out += (field + link.settings).join('|') + "\n";
+    }
+    return (out + layout).toUtf8();
+}
+
+QString Design::problem() const
+{
+    static const QRegularExpression lineNumber("\\Aline [0-9]+: "), name("\\A[A-Za-z0-9][A-Za-z0-9._-]*\\z");
+    quint32 ip;
+    int prefix;
+    /* These have better explanations here, or would change the file's meaning. */
+    for (const Device &d : devices) {
+        QString title = d.label.isEmpty() ? d.name : d.label;
+        if (!name.match(d.name).hasMatch() || d.name.endsWith('.'))
+            return QObject::tr("The name of %1 can only have letters, digits, dots, hyphens and underscores, and "
+                               "must start with a letter or digit.").arg(title);
+        for (const Iface &i : d.ifaces) {
+            if ((d.type == MCF_ECHO || (d.type == MCF_ROUTER && !i.nat)) && !readAddress(i.address, &ip, &prefix))
+                return QObject::tr("%1 needs an address like 192.168.0.1/24.").arg(title);
+            if (!i.reserved.isEmpty() && !readAddress(i.reserved, &ip, nullptr))
+                return QObject::tr("Write the reserved address of %1 like 192.168.0.10, or leave it empty.").arg(title);
+        }
+    }
+    auto t = QSharedPointer<mcf_topology>::create();
+    if (mcf_topology_parse(t.data(), text().constData()))
+        return QString();
+    QString error = QString::fromUtf8(t->error).remove(lineNumber);
+    return error.left(1).toUpper() + error.mid(1) + ".";
+}
+
+/* --- Finding things ------------------------------------------------------------ */
+
+const Design::Device *Design::find(int id) const
+{
+    for (const Device &d : devices)
+        if (d.id == id)
+            return &d;
+    return nullptr;
+}
+
+const Design::Iface *Design::iface(const End &end) const
+{
+    if (const Device *d = find(end.device))
+        for (const Iface &i : d->ifaces)
+            if (i.name == end.iface)
+                return &i;
+    return nullptr;
+}
+
+/* These must not reuse the ones above, since a copy of the design may share
+ * its lists until they are opened for writing. */
+Design::Device *Design::find(int id)
+{
+    for (Device &d : devices)
+        if (d.id == id)
+            return &d;
+    return nullptr;
+}
+
+Design::Iface *Design::iface(const End &end)
+{
+    if (Device *d = find(end.device))
+        for (Iface &i : d->ifaces)
+            if (i.name == end.iface)
+                return &i;
+    return nullptr;
+}
+
+const Design::Link *Design::findLink(int id) const
+{
+    for (const Link &link : links)
+        if (link.id == id)
+            return &link;
+    return nullptr;
+}
+
+/* The interfaces that share a network with this one, itself included, and the
+ * switches between them. 'from' can also be a switch. */
+QList<Design::End> Design::lan(const End &from, QList<int> *between) const
+{
+    QList<End> found;
+    QList<int> switches;
+    auto visit = [&](const End &end) {
+        if (find(end.device)->type != MCF_SWITCH) {
+            if (!found.contains(end))
+                found.append(end);
+        } else if (!switches.contains(end.device)) {
+            switches.append(end.device);
+        }
+    };
+    visit(from);
+    for (const Link &link : links)
+        for (int k = 0; k < 2; k++)
+            if (link.end[k] == from)
+                visit(link.end[!k]);
+    for (int i = 0; i < switches.size(); i++)
+        for (const Link &link : links)
+            for (int k = 0; k < 2; k++)
+                if (link.end[k].device == switches[i])
+                    visit(link.end[!k]);
+    if (between)
+        *between = switches;
+    return found;
+}
+
+const Design::Iface *Design::dhcpFor(const End &host) const
+{
+    for (const End &end : lan(host))
+        if (const Iface *i = iface(end); i && i->dhcp)
+            return i;
+    return nullptr;
+}
+
+/* --- Addresses ------------------------------------------------------------------- */
+
+static quint32 maskOf(int prefix) { return ~0u << (32 - prefix); }
+
+/* A subnet, by its first usable address, that no router uses. */
+QString Design::freeSubnet(int prefix) const
+{
+    quint32 start = prefix == 30 ? 0x0A000000 : 0xC0A80000; /* 10.0.0.0 or 192.168.0.0 */
+    for (quint32 n = 0; n < 256; n++) {
+        quint32 net = start + n * 256, ip;
+        bool used = false;
+        int other;
+        for (const Device &d : devices)
+            for (const Iface &i : d.ifaces)
+                if (d.type == MCF_ROUTER && readAddress(i.address, &ip, &other))
+                    used = used || !((ip ^ net) & maskOf(qMin(24, other)));
+        if (!used)
+            return QString("%1/%2").arg(addressText(net + 1)).arg(prefix);
+    }
+    return QString();
+}
+
+/* The addresses that a router's DHCP server gives out. */
+static bool dhcpRange(const Design::Iface &i, quint32 *first, quint32 *last)
+{
+    quint32 ip;
+    int prefix;
+    if (!i.dhcp || !readAddress(i.address, &ip, &prefix))
+        return false;
+    if (!i.range.isEmpty())
+        return readAddress(i.range.section('-', 0, 0), first, nullptr) &&
+               readAddress(i.range.section('-', 1), last, nullptr);
+    quint32 size = ~maskOf(prefix) + 1, net = ip & maskOf(prefix); /* as the topology reader does */
+    *first = net + size / 2;
+    *last = net + size - 2;
+    if (ip == *first)
+        ++*first;
+    else if (ip > *first)
+        *last = ip - 1;
+    return true;
+}
+
+/* Gives everything on a network an address in the subnet of one of its
+ * interfaces. Those that fit already are left alone, and the others keep the
+ * last part of their address if they can. */
+void Design::settle(const End &reference)
+{
+    Iface *r = iface(reference);
+    quint32 ip, first = 0, last = 0;
+    int prefix;
+    if (!r || !readAddress(r->address, &ip, &prefix))
+        return;
+    const quint32 mask = maskOf(prefix), net = ip & mask;
+    const QList<End> all = lan(reference);
+    if (!r->range.isEmpty() && (!dhcpRange(*r, &first, &last) || (first ^ net) & mask || (last ^ net) & mask ||
+                                (ip >= first && ip <= last)))
+        r->range.clear();
+
+    bool full = false;
+    QList<quint32> taken{ip};
+    QList<std::pair<quint32, quint32>> ranges;
+    auto fits = [&](quint32 x) {
+        return !((x ^ net) & mask) && (x & ~mask) && (x & ~mask) != ~mask && !taken.contains(x) &&
+               std::none_of(ranges.cbegin(), ranges.cend(),
+                            [x](const std::pair<quint32, quint32> &range) { return x >= range.first && x <= range.second; });
+    };
+    /* Returns an address that fits, as much like the old one as possible, or 0. */
+    auto choose = [&](const QString &old, quint32 start) -> quint32 {
+        quint32 was = 0;
+        if (readAddress(old.section('/', 0, 0), &was, nullptr) && fits(net | (was & ~mask)))
+            return net | (was & ~mask);
+        for (quint32 n = start; n < ~mask; n++)
+            if (fits(net + n))
+                return net + n;
+        for (quint32 n = 1; n < start && n < ~mask; n++)
+            if (fits(net + n))
+                return net + n;
+        return 0;
+    };
+    auto move = [&](Iface *i, quint32 start) {
+        quint32 to = choose(i->address, start);
+        full = full || !to;
+        QString address = QString("%1/%2").arg(addressText(to)).arg(prefix);
+        if (!to || i->address == address) {
+            taken.append(to);
+            return;
+        }
+        i->address = address;
+        i->range.clear();
+        taken.append(to);
+    };
+
+    bool served = false;
+    auto serve = [&](Iface *i) {
+        if (!dhcpRange(*i, &first, &last))
+            return;
+        i->dhcp = served = first <= last; /* or there is nothing to give out */
+        if (served)
+            ranges.append({first, last});
+    };
+    serve(r);
+    for (const End &end : all) {
+        Iface *i = iface(end);
+        if (end == reference || find(end.device)->type != MCF_ROUTER)
+            continue;
+        move(i, 1);
+        i->dhcp = i->dhcp && !served;
+        serve(i);
+        /* If it would give out an address that a router has, the first router
+         * does it instead, whose range leaves out its own address. */
+        if (i->dhcp && std::any_of(taken.cbegin(), taken.cend(), [&](quint32 x) { return x >= first && x <= last; })) {
+            i->dhcp = false;
+            r->dhcp = find(reference.device)->type == MCF_ROUTER;
+            settle(reference);
+            return;
+        }
+    }
+    for (const End &end : all) {
+        Iface *i = iface(end);
+        if (find(end.device)->type != MCF_HOST || i->reserved.isEmpty() || !served)
+            continue;
+        quint32 to = choose(i->reserved, 10);
+        i->reserved = to ? addressText(to) : QString();
+        taken.append(to);
+    }
+    for (const End &end : all) {
+        Iface *i = iface(end);
+        if (find(end.device)->type != MCF_ECHO)
+            continue;
+        if (!(end == reference))
+            move(i, 10);
+        quint32 gateway, own;
+        int ignored;
+        if (!i->gateway.isEmpty() && readAddress(i->address, &own, &ignored) &&
+            (!readAddress(i->gateway, &gateway, nullptr) || (gateway ^ net) & mask || gateway == own))
+            i->gateway.clear();
+    }
+    /* On a small network, DHCP may leave too few addresses for the others. */
+    if (full && served) {
+        for (const End &end : all)
+            iface(end)->dhcp = false;
+        settle(reference);
+        return;
+    }
+    /* An echo host that chose the subnet may be in the router's DHCP range. */
+    if (find(reference.device)->type == MCF_ECHO)
+        for (const End &end : all)
+            if (find(end.device)->type == MCF_ROUTER) {
+                settle(end);
+                break;
+            }
+}
+
+void Design::setAddress(const End &router, const QString &address)
+{
+    if (Iface *i = iface(router)) {
+        i->address = address;
+        settle(router);
+    }
+}
+
+void Design::setDhcp(const End &router, bool on)
+{
+    for (const End &end : lan(router))
+        if (Iface *i = iface(end); find(end.device)->type == MCF_ROUTER)
+            i->dhcp = on && end == router;
+    settle(router);
+}
+
+void Design::setInternet(int router, bool on)
+{
+    Device *d = find(router);
+    d->ifaces.removeIf([](const Iface &i) { return i.nat; });
+    if (!on)
+        return;
+    Iface i;
+    for (int n = 1; i.name.isEmpty() || iface({router, i.name}); n++)
+        i.name = QString("int%1").arg(n);
+    i.nat = true;
+    d->ifaces.append(i);
+}
+
+/* --- Changing the drawing ------------------------------------------------------------ */
+
+int Design::add(mcf_device_type type, const QPoint &at)
+{
+    Device d;
+    d.id = next++;
+    d.type = type;
+    d.at = at;
+    for (const Kind &kind : kinds)
+        for (int n = 1; kind.type == type && d.name.isEmpty(); n++) {
+            QString name = QString("%1%2").arg(kind.name).arg(n);
+            if (std::none_of(devices.cbegin(), devices.cend(), [&name](const Device &x) {
+                    return x.name.compare(name, Qt::CaseInsensitive) == 0; })) {
+                d.name = name;
+                d.label = QString("%1 %2").arg(typeName(type)).arg(n);
+            }
+        }
+    if (type == MCF_HOST || type == MCF_ECHO) {
+        Iface i;
+        i.name = "int1";
+        if (type == MCF_ECHO)
+            i.address = "192.168.0.10/24"; /* until it is linked to a network */
+        d.ifaces.append(i);
+    }
+    devices.append(d);
+    return d.id;
+}
+
+/* A router's interface goes with its link. */
+void Design::removeLink(const Link &link)
+{
+    int id = link.id;
+    const End ends[2] = {link.end[0], link.end[1]};
+    links.removeIf([id](const Link &x) { return x.id == id; });
+    for (const End &end : ends)
+        if (Device *d = find(end.device); d && d->type == MCF_ROUTER)
+            d->ifaces.removeIf([&end](const Iface &i) { return i.name == end.iface; });
+}
+
+void Design::remove(int id)
+{
+    const QList<Link> before = links;
+    for (const Link &link : before)
+        if (link.id == id || link.end[0].device == id || link.end[1].device == id)
+            removeLink(link);
+    devices.removeIf([id](const Device &d) { return d.id == id; });
+    separate();
+}
+
+/* When a network was split in two, both parts have the same subnet. Gives the
+ * second one another. */
+void Design::separate()
+{
+    QList<End> routers;
+    for (const Device &d : std::as_const(devices))
+        for (const Iface &i : d.type == MCF_ROUTER ? d.ifaces : QList<Iface>())
+            if (!i.nat)
+                routers.append({d.id, i.name});
+    for (int b = 1; b < routers.size(); b++)
+        for (int a = 0; a < b; a++) {
+            quint32 one, two;
+            int prefix, other;
+            if (!readAddress(iface(routers[a])->address, &one, &prefix) ||
+                !readAddress(iface(routers[b])->address, &two, &other) || (one ^ two) & maskOf(qMin(prefix, other)))
+                continue;
+            const QList<End> all = lan(routers[b]);
+            if (all.contains(routers[a]))
+                continue;
+            iface(routers[b])->address = freeSubnet(24);
+            iface(routers[b])->dhcp = true;
+            settle(routers[b]);
+            break;
+        }
+}
+
+QString Design::connect(int a, int b)
+{
+    const int side[2] = {a, b};
+    End end[2];
+    if (a == b)
+        return QObject::tr("A link needs two different devices.");
+    /* First see whether it is possible, without changing anything. */
+    auto linked = [this](const End &e) {
+        return std::any_of(links.cbegin(), links.cend(),
+                           [&e](const Link &x) { return x.end[0] == e || x.end[1] == e; });
+    };
+    for (int k = 0; k < 2; k++) {
+        const Device *d = find(side[k]);
+        end[k].device = side[k];
+        for (const Iface &i : d->ifaces)
+            if (end[k].iface.isEmpty() && !i.nat && !linked({d->id, i.name}))
+                end[k].iface = i.name;
+        if (end[k].iface.isEmpty() && (d->type == MCF_HOST || d->type == MCF_ECHO))
+            return QObject::tr("%1 already has a link. Use a switch to connect several devices.").arg(d->label);
+    }
+    for (int k = 0; k < 2; k++) {
+        if (find(side[k])->type != MCF_SWITCH)
+            continue;
+        QList<int> switches;
+        const QList<End> there = lan({side[k], QString()}, &switches);
+        /* Two switches must not lead to the same router either. */
+        const QList<End> here = find(side[!k])->type == MCF_SWITCH ? lan({side[!k], QString()}) : QList<End>{{side[!k], {}}};
+        if (switches.contains(side[!k]) || std::any_of(there.cbegin(), there.cend(), [&here](const End &e) {
+                return std::any_of(here.cbegin(), here.cend(), [&e](const End &x) { return x.device == e.device; }); }))
+            return QObject::tr("%1 and %2 are already on the same network. Another link would make a loop.")
+                .arg(find(a)->label, find(b)->label);
+    }
+
+    bool fresh[2] = {false, false};
+    for (int k = 0; k < 2; k++) {
+        Device *d = find(side[k]);
+        if (d->type != MCF_ROUTER || !end[k].iface.isEmpty())
+            continue;
+        Iface i;
+        for (int n = 1; i.name.isEmpty() || iface({d->id, i.name}); n++)
+            i.name = QString("int%1").arg(n);
+        end[k].iface = i.name;
+        d->ifaces.append(i);
+        fresh[k] = true;
+    }
+    links.append({next++, {end[0], end[1]}, {}});
+
+    /* Give it addresses: those of a router that was there before, or of an echo
+     * host if no other network uses its subnet, or new ones. */
+    const QList<End> all = lan(end[0]);
+    if (fresh[0] && fresh[1]) {
+        iface(end[0])->address = freeSubnet(30);
+        settle(end[0]);
+        return QString();
+    }
+    End reference, echo, router;
+    for (const End &e : all) {
+        bool isNew = (e == end[0] && fresh[0]) || (e == end[1] && fresh[1]);
+        mcf_device_type type = find(e.device)->type;
+        if (type == MCF_ROUTER && isNew)
+            router = e;
+        else if (type == MCF_ROUTER && !reference.device)
+            reference = e;
+        else if (type == MCF_ECHO && !echo.device)
+            echo = e;
+    }
+    bool direct = find(a)->type == MCF_ROUTER && find(b)->type == MCF_ROUTER;
+    if (router.device && !dhcpFor(router))
+        iface(router)->dhcp = !reference.device && !direct;
+    if (!reference.device && echo.device) {
+        quint32 ip, other;
+        int prefix, otherPrefix;
+        bool used = !readAddress(iface(echo)->address, &ip, &prefix);
+        for (const Device &d : std::as_const(devices))
+            for (const Iface &i : d.ifaces)
+                if (!used && d.type == MCF_ROUTER && readAddress(i.address, &other, &otherPrefix))
+                    used = !((ip ^ other) & maskOf(qMin(prefix, otherPrefix)));
+        if (!used || !router.device)
+            reference = echo;
+    }
+    if (!reference.device && router.device) {
+        iface(router)->address = freeSubnet(24);
+        reference = router;
+    }
+    if (reference.device)
+        settle(reference);
+    return QString();
+}
+
+void Design::setLink(int id, const QString &name, const QString &value)
+{
+    for (Link &link : links) {
+        if (link.id != id)
+            continue;
+        link.settings.removeIf([&name](const QString &s) {
+            return s.startsWith(name + "=") || (name == "delay" && s.startsWith("rtt="));
+        });
+        if (!value.isEmpty())
+            link.settings.append(name + "=" + value);
+    }
+}
+
+QMap<QString, QString> Design::moves(const Design &before) const
+{
+    QMap<QString, QString> changed;
+    for (const Device &d : before.devices)
+        for (const Iface &i : d.type == MCF_HOST ? d.ifaces : QList<Iface>()) {
+            QString was = d.name + "." + i.name;
+            QString now = iface({d.id, i.name}) ? find(d.id)->name + "." + i.name : QString();
+            if (now != was)
+                changed[was] = now;
+        }
+    return changed;
+}

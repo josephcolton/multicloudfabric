@@ -126,6 +126,10 @@ Routers and region gateways appear in `traceroute`, in its UDP, ICMP and TCP mod
 
 A running network can be changed with `mcfabric-cli link set` and `path set`, using the same settings. That does not change the file.
 
+### `[layout]`
+
+Where the graphical program draws each device, as `name|x|y`: the middle of the device, in pixels from the top left. The editor writes this section, and it has no effect on the network. If any device is missing from it, all of them are arranged automatically.
+
 ### Routing
 
 Routers can be linked to each other, directly or through a switch. Each end needs an address in the same subnet, usually a small one such as `10.0.12.1/30` and `10.0.12.2/30`. Every router then knows the way to every network, without any configuration.

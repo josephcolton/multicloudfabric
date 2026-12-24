@@ -3,31 +3,40 @@
 
 #include <QCheckBox>
 #include <QDialogButtonBox>
-#include <QDir>
-#include <QFileInfo>
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QRegularExpression>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
 enum Column { NameColumn, AddressColumn, RemoveColumn, ColumnCount };
 
-NewNetworkDialog::NewNetworkDialog(const mcf_vm_manager &m, const QStringList &names, const QString &where,
-                                   QWidget *parent)
-    : QDialog(parent), manager(m), taken(names), folder(where), parsed(QSharedPointer<mcf_topology>::create())
+NewNetworkDialog::NewNetworkDialog(const mcf_vm_manager &m, const QStringList &names, QWidget *parent)
+    : QDialog(parent), manager(m), taken(names), parsed(QSharedPointer<mcf_topology>::create())
 {
     setWindowTitle(tr("New network"));
-    auto *form = new QFormLayout;
-    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+    auto *start = new QFormLayout;
+    start->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
     name = new QLineEdit;
     name->setObjectName("name");
     name->setPlaceholderText(tr("for example: my-lan"));
     name->setMaxLength(MCF_NAME - 1);
-    form->addRow(tr("&Name:"), name);
+    start->addRow(tr("&Name:"), name);
+    auto *ready = new QRadioButton(tr("A &small network, with one router and one switch"));
+    ready->setChecked(true);
+    empty = new QRadioButton(tr("An empty &drawing, to add devices to"));
+    empty->setObjectName("empty");
+    start->addRow(tr("Start with:"), ready);
+    start->addRow(QString(), empty);
+    details = new QWidget;
+    auto *settings = new QVBoxLayout(details);
+    settings->setContentsMargins(0, 0, 0, 0);
+    auto *form = new QFormLayout;
+    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
     address = new QLineEdit("192.168.0.1/24");
     address->setObjectName("address");
     address->setToolTip(tr("The router's address on this network, and the size of the network"));
@@ -36,7 +45,7 @@ NewNetworkDialog::NewNetworkDialog(const mcf_vm_manager &m, const QStringList &n
     internet->setObjectName("internet");
     internet->setChecked(true);
     form->addRow(QString(), internet);
-    dhcp = new QCheckBox(tr("The router gives out addresses (&DHCP)"));
+    dhcp = new QCheckBox(tr("The router gives out addresses (D&HCP)"));
     dhcp->setObjectName("dhcp");
     dhcp->setChecked(true);
     form->addRow(QString(), dhcp);
@@ -73,10 +82,12 @@ NewNetworkDialog::NewNetworkDialog(const mcf_vm_manager &m, const QStringList &n
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     auto *layout = new QVBoxLayout(this);
-    layout->addLayout(form);
-    layout->addWidget(new QLabel(tr("Each host is a place to connect a virtual machine:")));
-    layout->addWidget(hosts, 1);
-    layout->addWidget(add, 0, Qt::AlignLeft);
+    layout->addLayout(start);
+    settings->addLayout(form);
+    settings->addWidget(new QLabel(tr("Each host is a place to connect a virtual machine:")));
+    settings->addWidget(hosts, 1);
+    settings->addWidget(add, 0, Qt::AlignLeft);
+    layout->addWidget(details, 1);
     layout->addWidget(message);
     layout->addWidget(buttons);
     /* Only now, because a button outside a window cannot be its default. */
@@ -84,6 +95,7 @@ NewNetworkDialog::NewNetworkDialog(const mcf_vm_manager &m, const QStringList &n
     create->setDefault(true);
 
     connect(name, &QLineEdit::textChanged, this, &NewNetworkDialog::update);
+    connect(empty, &QRadioButton::toggled, this, &NewNetworkDialog::update);
     connect(address, &QLineEdit::textChanged, this, &NewNetworkDialog::update);
     connect(dhcp, &QCheckBox::toggled, this, &NewNetworkDialog::update);
     connect(add, &QPushButton::clicked, this, [this] {
@@ -137,13 +149,30 @@ void NewNetworkDialog::update()
         cell(i, AddressColumn)->setEnabled(dhcp->isChecked());
         cell(i, AddressColumn)->setPlaceholderText(dhcp->isChecked() ? tr("any") : tr("set inside the host"));
     }
+    details->setEnabled(!draw());
     range->clear();
     QString text = problem();
     create->setEnabled(text.isEmpty());
-    message->setText(text.isEmpty() ? tr("It will be saved as %1").arg(QDir::toNativeSeparators(file())) : text);
+    message->setText(!text.isEmpty() ? text : draw() ? tr("The editor opens next.") : tr("You can change it later with Edit."));
 }
 
 QString NewNetworkDialog::problem()
+{
+    QString wrong = draw() ? QString() : settingsProblem();
+    if (!wrong.isEmpty())
+        return wrong;
+    QString id = name->text();
+    mcf_vm_manager m = manager;
+    if (id.isEmpty())
+        return tr("Give the network a name.");
+    if (!mcf_valid_name(&m, id.toUtf8().constData()))
+        return tr("The network's name can only have lowercase letters, digits, and hyphens in the middle.");
+    if (taken.contains(id))
+        return tr("There is already a network named %1.").arg(id);
+    return QString();
+}
+
+QString NewNetworkDialog::settingsProblem()
 {
     static const QString octet = "(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])", ip = octet + "(\\." + octet + "){3}";
     static const QRegularExpression withPrefix("\\A" + ip + "/[0-9]{1,2}\\z"), plain("\\A" + ip + "\\z"),
@@ -181,28 +210,16 @@ QString NewNetworkDialog::problem()
         QString error = QString::fromUtf8(parsed->error).remove(lineNumber);
         return error.left(1).toUpper() + error.mid(1) + ".";
     }
-
-    QString id = name->text();
-    mcf_vm_manager m = manager;
-    if (id.isEmpty())
-        return tr("Give the network a name.");
-    if (!mcf_valid_name(&m, id.toUtf8().constData()))
-        return tr("The network's name can only have lowercase letters, digits, and hyphens in the middle.");
-    if (taken.contains(id))
-        return tr("There is already a network named %1.").arg(id);
-    if (QFileInfo::exists(file()))
-        return tr("There is already a file %1. Choose another name, or open that file instead.")
-            .arg(QDir::toNativeSeparators(file()));
     return QString();
 }
 
-QString NewNetworkDialog::file() const
-{
-    return QString("%1/%2.topology").arg(folder, name->text());
-}
+QString NewNetworkDialog::network() const { return name->text(); }
+bool NewNetworkDialog::draw() const { return empty->isChecked(); }
 
 QByteArray NewNetworkDialog::topology() const
 {
+    if (draw())
+        return "[global]\nversion=1\nname=" + name->text().toUtf8() + "\n";
     QString reserved, places, links;
     for (int i = 0; i < hosts->rowCount(); i++) {
         QString host = cell(i, NameColumn)->text().trimmed(), fixed = cell(i, AddressColumn)->text().trimmed();

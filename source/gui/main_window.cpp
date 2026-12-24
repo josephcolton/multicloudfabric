@@ -21,6 +21,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSettings>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -36,6 +37,7 @@
 #include <QtConcurrent>
 
 #include "gui/echo_dialog.h"
+#include "gui/network_editor.h"
 #include "gui/network_page.h"
 #include "gui/new_network_dialog.h"
 #include "gui/new_vm_dialog.h"
@@ -244,6 +246,10 @@ void MainWindow::makeActions()
                         [this] { stopNetwork(); });
     testNetAction = add(tr("T&est..."), "testNet", tr("Ping, or trace the way, from an echo host"),
                         [this] { testNetwork(); });
+    editNetAction = add(tr("&Edit..."), "editNet", tr("Change the network by drawing it, while it is off"),
+                        [this] { editNetwork(); });
+    copyNetAction = add(tr("Save a &copy..."), "copyNet", tr("Save its topology file, to share it or keep it"),
+                        [this] { saveCopy(); });
     deleteNetAction = add(tr("&Remove..."), "deleteNet", tr("Remove the network from this list"),
                           [this] { deleteNetwork(); });
     bar = addToolBar(tr("Actions"));
@@ -266,7 +272,7 @@ void MainWindow::makeActions()
     network->addSeparator();
     network->addActions({startNetAction, stopNetAction, testNetAction});
     network->addSeparator();
-    network->addAction(deleteNetAction);
+    network->addActions({editNetAction, copyNetAction, deleteNetAction});
     auto *help = menuBar()->addMenu(tr("&Help"));
     help->addAction(tr("&Check this computer"), this, [this] { checkComputer(false); });
     help->addAction(tr("&About MCFabric"), this, [this] {
@@ -288,7 +294,7 @@ void MainWindow::fillToolbar()
     bar->addActions(vmPage ? QList<QAction *>{startAction, shutDownAction, powerOffAction}
                            : QList<QAction *>{startNetAction, stopNetAction, testNetAction});
     bar->addSeparator();
-    bar->addActions(vmPage ? QList<QAction *>{settingsAction, deleteAction} : QList<QAction *>{deleteNetAction});
+    bar->addActions(vmPage ? QList<QAction *>{settingsAction, deleteAction} : QList<QAction *>{editNetAction, deleteNetAction});
     updateActions();
 }
 
@@ -383,8 +389,12 @@ void MainWindow::display(const QList<VmInfo> &now)
     networkPage->display(networks, vms, busy);
     if (!chooseNext.isEmpty()) {
         networkPage->select(chooseNext);
-        if (networkPage->selected() && networkPage->selected()->id == chooseNext)
+        if (networkPage->selected() && networkPage->selected()->id == chooseNext) {
             chooseNext.clear();
+            if (editNext) /* later, because this waits until the editor is closed */
+                QTimer::singleShot(0, this, [this] { editNetwork(); });
+            editNext = false;
+        }
     }
     updateActions();
 }
@@ -425,6 +435,8 @@ void MainWindow::updateActions()
     startNetAction->setEnabled(netIdle && !net->running && net->topology);
     stopNetAction->setEnabled(netIdle && net->running);
     testNetAction->setEnabled(netIdle && net->running && net->topology && hasEchoHosts(*net->topology));
+    editNetAction->setEnabled(netIdle && !net->running && net->topology && Design::canRead(*net->topology));
+    copyNetAction->setEnabled(netIdle && net->topology && !net->topology->metrics_count);
     deleteNetAction->setEnabled(netIdle && !net->running);
     const VmInfo *vm = tabs->currentIndex() == 0 ? selected() : nullptr;
     bool idle = vm && !busy.contains(vm->name), good = idle && vm->error.isEmpty();
@@ -720,32 +732,95 @@ void MainWindow::newNetwork()
     QStringList names;
     for (const NetInfo &net : std::as_const(networks))
         names.append(net.id);
-    NewNetworkDialog dialog(manager, names, networkFolder, this);
+    NewNetworkDialog dialog(manager, names, this);
     if (dialog.exec() == QDialog::Accepted)
-        createNetwork(dialog.file(), dialog.topology());
+        createNetwork(dialog.network(), dialog.topology(), dialog.draw());
 }
 
-void MainWindow::createNetwork(const QString &file, const QByteArray &topology)
+void MainWindow::createNetwork(const QString &name, const QByteArray &topology, bool edit)
 {
-    QString name = QFileInfo(file).completeBaseName();
     tabs->setCurrentIndex(1);
-    run(networkKey(name), tr("Creating..."), [file, topology](mcf_vm_manager &m) {
-        char ignored[MCF_NAME];
-        QByteArray path = file.toUtf8();
-        QFile out(file);
-        QDir().mkpath(QFileInfo(file).absolutePath());
-        if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly)) /* never replaces a file */
-            return mcf_vm_fail(&m, "cannot create %s: %s", path.constData(),
-                               out.errorString().toUtf8().constData()) != 0;
-        bool written = out.write(topology) == topology.size() && out.flush();
-        out.close();
-        if (!written)
-            mcf_vm_fail(&m, "cannot write %s", path.constData());
-        if (written && mcf_lab_open(&m, path.constData(), ignored))
-            return true;
-        out.remove(); /* so that the same name can be tried again */
-        return false;
-    }, [this, name] { chooseNext = name; });
+    run(networkKey(name), tr("Creating..."), [name, topology](mcf_vm_manager &m) {
+        return mcf_lab_save(&m, name.toUtf8().constData(), topology.constData()) != 0;
+    }, [this, name, edit] {
+        chooseNext = name;
+        editNext = edit;
+    });
+}
+
+QByteArray MainWindow::networkText(const QString &id) const
+{
+    QFile file(QString("%1/networks/%2/active.topology").arg(QString::fromUtf8(manager.home), id));
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+void MainWindow::editNetwork()
+{
+    const NetInfo *net = networkPage->selected();
+    if (!net || !editNetAction->isEnabled())
+        return;
+    const QString id = net->id;
+    QMap<QString, QString> at;
+    for (const VmInfo &vm : std::as_const(vms))
+        if (QString place = QString::fromUtf8(vm.settings.net); vm.error.isEmpty() && place.startsWith(id + "/"))
+            at[place.mid(id.size() + 1)] = vm.name;
+    /* Read again, since this may be newer than what is shown. */
+    QByteArray text = networkText(id);
+    auto t = QSharedPointer<mcf_topology>::create();
+    if (!mcf_topology_parse(t.data(), text.constData())) {
+        QMessageBox::warning(this, tr("MCFabric"), QString::fromUtf8(t->error));
+        return;
+    }
+    NetworkEditor(id, Design::read(QString::fromUtf8(text), *t), at,
+                  [this, id](const Design &design, const Design &before) { return saveDesign(id, design, before); },
+                  this).exec();
+    refresh();
+}
+
+/* Replaces a network, and takes its VMs along when their hosts were renamed. */
+QString MainWindow::saveDesign(const QString &id, const Design &design, const Design &before)
+{
+    mcf_vm_manager m = manager;
+    const QMap<QString, QString> moves = design.moves(before);
+    struct Move { QByteArray vm; QString to; };
+    QList<Move> affected;
+    for (const VmInfo &vm : readVms(manager, {})) {
+        QString place = QString::fromUtf8(vm.settings.net);
+        if (!vm.error.isEmpty() || !place.startsWith(id + "/") || !moves.contains(place.mid(id.size() + 1)))
+            continue;
+        if (vm.state != MCF_VM_STOPPED)
+            return tr("Shut down %1 first, because its host was renamed or removed.").arg(vm.name);
+        QString to = moves[place.mid(id.size() + 1)];
+        affected.append({vm.name.toUtf8(), to.isEmpty() ? "nat" : id + "/" + to});
+    }
+    if (!mcf_lab_save(&m, id.toUtf8().constData(), design.text().constData()))
+        return QString::fromUtf8(m.message);
+    bool ok = true;
+    for (const Move &move : std::as_const(affected)) /* first, because two may trade places */
+        ok = mcf_vm_set_net(&m, move.vm.constData(), "nat") && ok;
+    for (const Move &move : std::as_const(affected))
+        ok = mcf_vm_set_net(&m, move.vm.constData(), move.to.toUtf8().constData()) && ok;
+    if (!ok)
+        QMessageBox::warning(this, tr("MCFabric"), tr("The network was saved, but a virtual machine could not be "
+            "connected again. Choose it again in the list of hosts.\n\n%1").arg(QString::fromUtf8(m.message)));
+    return QString();
+}
+
+void MainWindow::saveCopy()
+{
+    const NetInfo *net = networkPage->selected();
+    if (!net)
+        return;
+    QByteArray text = networkText(net->id);
+    QDir().mkpath(networkFolder);
+    QString file = QFileDialog::getSaveFileName(this, tr("Save a copy of %1").arg(net->id),
+        QString("%1/%2.topology").arg(networkFolder, net->id), tr("Topology files (*.topology)"));
+    if (file.isEmpty())
+        return;
+    QSaveFile out(file);
+    if (!out.open(QIODevice::WriteOnly) || out.write(text) != text.size() || !out.commit())
+        QMessageBox::warning(this, tr("MCFabric"), tr("%1 could not be written: %2")
+                                 .arg(QDir::toNativeSeparators(file), out.errorString()));
 }
 
 void MainWindow::chooseTopology()
@@ -828,7 +903,8 @@ void MainWindow::deleteNetwork()
     QString id = net->id;
     if (QMessageBox::question(this, tr("Remove %1?").arg(id),
             tr("Remove the network %1 from this list?\n\nIts virtual machines are kept, and get plain internet "
-               "access instead. The topology file you opened is kept too.").arg(id),
+               "access instead. Topology files that you opened or saved are kept too, but a network that was "
+               "only drawn here is lost unless you save a copy first.").arg(id),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
         return;
     run(networkKey(id), tr("Removing..."), [id](mcf_vm_manager &m) {

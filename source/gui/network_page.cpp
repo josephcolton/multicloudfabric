@@ -169,6 +169,7 @@ void NetworkPage::showSelected()
     title->setText(net->topology ? QString::fromUtf8(net->topology->name) : net->id);
     advice->setText(!net->error.isEmpty() ? net->error :
                     !net->answering ? tr("It does not answer. If this does not change, stop it and start it again.") :
+                    net->topology && !net->topology->device_count ? tr("This network is empty. Press Edit to draw it.") :
                     net->topology && hostIfaces(*net->topology).isEmpty() ?
                         (net->running ? tr("The network is on. Press Test to ping from an echo host.") :
                                         tr("Press Start to turn the network on.")) :

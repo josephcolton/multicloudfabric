@@ -1,6 +1,6 @@
 # MCFabric MVP
 
-**Status:** draft, 2026-12-22. Both scenarios run on Windows and Linux from the command line. The graphical program creates, installs and runs VMs, and connects them to networks. A Windows installer is tested by `tests/package/test_installer.py`, but not yet on a second computer. On Windows, Ubuntu 26.04 Desktop and Server were installed from their ISOs and connected through `small-lan.topology`, where the desktop opened a web page from the server and one from the internet. Not yet tested: VM windows on Linux, a Linux computer other than WSL, and memory use on a 16 GB laptop.
+**Status:** draft, 2026-12-22. Both scenarios run on Windows and Linux from the command line. The graphical program creates, installs and runs VMs, draws networks, and connects VMs to them. A Windows installer is tested by `tests/package/test_installer.py`, but not yet on a second computer. On Windows, Ubuntu 26.04 Desktop and Server were installed from their ISOs and connected through `small-lan.topology`, where the desktop opened a web page from the server and one from the internet. Not yet tested: VM windows on Linux, a Linux computer other than WSL, and memory use on a 16 GB laptop.
 
 This document defines the first usable version of MCFabric. The [development guide](development_guide.md) describes the long-term design; where the two differ about what comes first, this document wins. The file format is defined in [topology_format.md](topology_format.md).
 
@@ -95,10 +95,9 @@ The longest round trip in the metrics file is 407 ms. One run of that delay at 5
 | Later | Why it can wait |
 |---|---|
 | Link settings and capture in the graphical interface | Students are not expected to set latency or bandwidth. Scripts can do both now. |
-| Changing a network, or making one with several subnets, in the graphical interface | A form creates networks with one router and one switch. Larger ones, and changes, need a text editor. |
 | A signed installer | Windows warns about unsigned programs, and Smart App Control blocks them. Signing needs a certificate, or acceptance by a service for open source projects. |
 | Lab packaging, submission and automatic checks | Belongs with the classroom release. |
-| Placing and linking devices with the mouse | Echo hosts, connected routers and automatic routing work now, from a topology file. |
+| Drawing cloud backbones | The editor draws routers, switches, hosts and echo hosts. Backbones are for research, which uses topology files. |
 | Python API and experiment runner | Scripts can call the command-line tool until then. |
 | Choosing which network adapter NAT uses | The computer's default connection is enough. |
 | Formal comparison with Linux Traffic Control | Needed before publishing results, not before using the tool. |
