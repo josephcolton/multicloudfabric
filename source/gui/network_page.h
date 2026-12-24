@@ -26,6 +26,7 @@ public:
 signals:
     void selectionChanged();
     void openWanted();
+    void newWanted();
     /* The user chose a VM for a host interface, or none if 'vm' is empty. */
     void vmChosen(const QString &network, const QString &iface, const QString &vm);
 

@@ -20,6 +20,7 @@
 #include <QtTest>
 
 #include "gui/main_window.h"
+#include "gui/new_network_dialog.h"
 #include "gui/new_vm_dialog.h"
 
 extern "C" {
@@ -72,7 +73,7 @@ private slots:
     {
         QVERIFY(home.isValid() && mcf_net_start());
         QVERIFY2(mcf_vm_manager_open(&manager, home.path().toUtf8().constData()), manager.message);
-        if (!manager.qemu_img[0])
+        if (!manager.qemu[0] || !manager.qemu_img[0])
             QSKIP("QEMU is not installed");
         iso = home.filePath("ubuntu-server.iso");
         QFile file(iso);
@@ -111,6 +112,93 @@ private slots:
         QVERIFY(d.startNow() && d.password().isEmpty() && !vm.base[0]);
         d.show();
         picture(d, "new");
+        QVERIFY(create->isDefault()); /* Enter creates it, rather than cancelling */
+    }
+
+    void newNetworkForm()
+    {
+        QTemporaryDir folder;
+        NewNetworkDialog d(manager, {"taken"}, folder.path());
+        d.show();
+        auto *name = find<QLineEdit>(d, "name");
+        auto *address = find<QLineEdit>(d, "address");
+        auto *dhcp = find<QCheckBox>(d, "dhcp");
+        auto *hosts = find<QTableWidget>(d, "newHosts");
+        auto *create = find<QPushButton>(d, "create");
+        auto *message = find<QLabel>(d, "message");
+        auto *range = find<QLabel>(d, "range");
+        auto host = [&](int row, int column) { return qobject_cast<QLineEdit *>(hosts->cellWidget(row, column)); };
+        auto refused = [&](const char *why) {
+            if (!create->isEnabled() && message->text().contains(why))
+                return true;
+            qWarning("it says: %s", qPrintable(message->text()));
+            return false;
+        };
+        QVERIFY(refused("name"));
+        name->setText("My LAN");
+        QVERIFY(refused("lowercase"));
+        name->setText("taken");
+        QVERIFY(refused("already a network"));
+        QFile old(folder.filePath("old.topology"));
+        QVERIFY(old.open(QIODevice::WriteOnly));
+        old.close();
+        name->setText("old");
+        QVERIFY(refused("already a file"));
+        name->setText("my-lan");
+        QVERIFY(create->isEnabled() && message->text().contains("my-lan.topology"));
+        QVERIFY(range->text().contains("192.168.0.128") && range->text().contains("192.168.0.254"));
+
+        /* Mistakes, including text that has a meaning in the file. */
+        for (const char *bad : {"", "192.168.0.1", "192.168.0.300/24", "192.168.0.1/24|nat", "10.0.0.1/24#"}) {
+            address->setText(bad);
+            QVERIFY(refused("like 192.168.0.1/24"));
+        }
+        address->setText("192.168.0.0/24");
+        QVERIFY(refused("network or broadcast") && !message->text().contains("line "));
+        address->setText("192.168.0.1/24");
+        for (const char *bad : {"a|b", "a#b", "[links]", "-iface", "a b", "a.b"}) {
+            host(0, 0)->setText(bad);
+            QVERIFY(refused("can only have letters"));
+        }
+        host(0, 0)->setText("Server"); /* the same, except for its case */
+        QVERIFY(refused("already a device"));
+        host(0, 0)->setText("client");
+        host(1, 1)->setText("192.168.0.300");
+        QVERIFY(refused("reserved address of server"));
+        host(1, 1)->setText("192.168.0.150");
+        QVERIFY(refused("inside the DHCP range") && !range->text().isEmpty());
+        host(1, 1)->setText("192.168.7.10");
+        QVERIFY(refused("not in a subnet"));
+        host(1, 1)->setText("192.168.0.10");
+        QVERIFY(create->isEnabled());
+
+        /* Adding and removing hosts. */
+        QTest::mouseClick(find<QPushButton>(d, "addHost"), Qt::LeftButton);
+        QVERIFY(hosts->rowCount() == 3 && refused("every host"));
+        host(2, 0)->setText("other");
+        QVERIFY(create->isEnabled());
+        QVERIFY(create->isDefault()); /* Enter creates it, rather than cancelling */
+        picture(d, "new-network");
+        QTest::mouseClick(qobject_cast<QPushButton *>(hosts->cellWidget(0, 2)), Qt::LeftButton);
+        QTRY_COMPARE(hosts->rowCount(), 2);
+        QCOMPARE(host(0, 0)->text(), "server");
+
+        auto t = QSharedPointer<mcf_topology>::create();
+        QVERIFY2(mcf_topology_parse(t.data(), d.topology().constData()), t->error);
+        int lan = mcf_topology_find(t.data(), "r1.int2"), server = mcf_topology_find(t.data(), "server");
+        QVERIFY(lan >= 0 && t->ifaces[lan].dhcp && mcf_topology_find(t.data(), "r1.int1") >= 0);
+        QVERIFY(server >= 0 && t->ifaces[server].lan == t->ifaces[lan].lan);
+        QCOMPARE(t->ifaces[mcf_topology_find(t.data(), "other")].lan, t->ifaces[lan].lan);
+        QCOMPARE(t->reservation_count, 1);
+        QCOMPARE(t->reservations[0].address, 0xC0A8000Au);
+
+        /* Without DHCP or the internet. */
+        dhcp->setChecked(false);
+        find<QCheckBox>(d, "internet")->setChecked(false);
+        QVERIFY(create->isEnabled() && range->text().isEmpty() && !host(0, 1)->isEnabled());
+        QVERIFY2(mcf_topology_parse(t.data(), d.topology().constData()), t->error);
+        QVERIFY(mcf_topology_find(t.data(), "r1.int1") < 0 && t->reservation_count == 0);
+        QVERIFY(!t->ifaces[mcf_topology_find(t.data(), "r1.int2")].dhcp);
     }
 
     void library()
@@ -222,6 +310,41 @@ private slots:
         QVERIFY(find<QAction>(w, "open")->isEnabled() && !find<QAction>(w, "startNet")->isEnabled());
         QVERIFY(!find<QAction>(w, "delete")->isEnabled()); /* belongs to the other page */
         picture(w, "no-networks");
+
+        /* The form creates a network, which can be started and removed. */
+        w.saveNetworksIn(home.filePath("documents/MCFabric"));
+        QTimer::singleShot(300, [this] {
+            auto *d = qobject_cast<NewNetworkDialog *>(QApplication::activeModalWidget());
+            if (!d)
+                qFatal("the form did not open");
+            QTest::keyClicks(find<QLineEdit>(*d, "name"), "my-lan");
+            QTest::mouseClick(find<QPushButton>(*d, "create"), Qt::LeftButton);
+        });
+        QTest::mouseClick(find<QPushButton>(w, "createFirst"), Qt::LeftButton);
+        QTRY_COMPARE(list->count(), 1);
+        QTRY_VERIFY(list->item(0)->text() == "my-lan\nOff" && hosts->rowCount() == 2);
+        QString made = home.filePath("documents/MCFabric/my-lan.topology");
+        QVERIFY(QFile::exists(made));
+        QTRY_VERIFY(find<QAction>(w, "startNet")->isEnabled());
+        find<QAction>(w, "startNet")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(list->item(0)->text(), "my-lan\nRunning", 15000);
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "deleteNet")->isEnabled(), 15000);
+        answer(QMessageBox::Yes, &said);
+        find<QAction>(w, "deleteNet")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(list->count(), 0, 5000);
+        QVERIFY(QFile::exists(made));
+
+        /* An existing file is never replaced, and a failure leaves none behind. */
+        answer(QMessageBox::Ok, &said);
+        w.createNetwork(made, "other");
+        QTRY_VERIFY(said.contains("cannot create"));
+        QVERIFY(QFileInfo(made).size() > 5);
+        said.clear();
+        answer(QMessageBox::Ok, &said);
+        w.createNetwork(home.filePath("documents/MCFabric/broken.topology"), "nonsense\n");
+        QTRY_VERIFY(said.contains("line 1"));
+        QVERIFY(!QFile::exists(home.filePath("documents/MCFabric/broken.topology")));
 
         /* A mistake in the file is explained, with its line. */
         QFile bad(home.filePath("bad.topology"));

@@ -95,6 +95,7 @@ The longest round trip in the metrics file is 407 ms. One run of that delay at 5
 | Later | Why it can wait |
 |---|---|
 | Link settings and capture in the graphical interface | Students are not expected to set latency or bandwidth. Scripts can do both now. |
+| Changing a network, or making one with several subnets, in the graphical interface | A form creates networks with one router and one switch. Larger ones, and changes, need a text editor. |
 | A signed installer | Windows warns about unsigned programs, and Smart App Control blocks them. Signing needs a certificate, or acceptance by a service for open source projects. |
 | Lab packaging, submission and automatic checks | Belongs with the classroom release. |
 | Multiple connected routers with automatic routing | Neither scenario needs it. |
