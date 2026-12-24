@@ -61,6 +61,8 @@ NetworkPage::NetworkPage(QWidget *parent) : QWidget(parent)
     advice->setObjectName("networkAdvice");
     advice->setWordWrap(true);
     map = new NetworkMap;
+    map->setObjectName("map");
+    connect(map, &NetworkMap::deviceClicked, this, &NetworkPage::deviceClicked);
     auto *scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setWidget(map);
@@ -171,12 +173,12 @@ void NetworkPage::showSelected()
                     !net->answering ? tr("It does not answer. If this does not change, stop it and start it again.") :
                     net->topology && !net->topology->device_count ? tr("This network is empty. Press Edit to draw it.") :
                     net->topology && hostIfaces(*net->topology).isEmpty() ?
-                        (net->running ? tr("The network is on. Press Test to ping from an echo host.") :
-                                        tr("Press Start to turn the network on.")) :
+                        (net->running ? tr("The network is on. Click a device on the map to ping from it.") :
+                                        tr("Press Test to turn the network on and ping from an echo host.")) :
                     at.isEmpty() ? tr("Choose a virtual machine for each host below. It must be off while you do.") :
                     !net->running ? tr("Press Start to turn the network on.") :
                     off ? tr("The network is on. Start its virtual machines to connect them.") :
-                          tr("The network is on."));
+                          tr("The network is on. Click a router or echo host on the map to ping from it."));
     map->setNetwork(*net, at);
     table->setVisible(net->topology && !hostIfaces(*net->topology).isEmpty());
     if (net->topology)

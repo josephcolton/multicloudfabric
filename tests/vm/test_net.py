@@ -29,7 +29,9 @@ WINDOWS = os.name == "nt"
 BASE = Path("D:/vm/mcfabric") if WINDOWS else Path.home() / "mcfabric-vms"
 NAME = "ubuntu-26.04-server-cloudimg-amd64.img"
 IMAGE = BASE / "images" / NAME
-CLI = ROOT / "build" / ("mingw/mcfabric-cli.exe" if WINDOWS else "linux/mcfabric-cli")
+# MCF_BUILD is the folder to test, such as when the usual one is in use.
+BUILD = Path(os.environ.get("MCF_BUILD") or ROOT / "build" / ("mingw" if WINDOWS else "linux")).resolve()
+CLI = BUILD / ("mcfabric-cli.exe" if WINDOWS else "mcfabric-cli")
 SIZE = 30_000_000
 started = time.monotonic()
 
@@ -301,7 +303,10 @@ def routers():
     assert "10.0.1.128/24" in found["address"], found["address"]
     assert "Reply from 10.0.1.128" in cli("net", "ping", NET, "echo2", "client")
     assert re.search(r"3  10\.0\.1\.128", cli("net", "trace", NET, "echo3", "client"))
-    step("the VM and the echo hosts reached each other through the routers")
+    for router in ("r1", "r3"):  # one through the other, and one by itself
+        assert "Reply from 91.189.92.22" in cli("net", "ping", NET, router, "91.189.92.22")
+        assert "Reply from 10.0.1.128" in cli("net", "ping", NET, router, "client")
+    step("the VM, the routers and the echo hosts reached each other, and the internet")
 
 
 PARTS = {"routed": routed, "own-dhcp": own_dhcp, "routers": routers}

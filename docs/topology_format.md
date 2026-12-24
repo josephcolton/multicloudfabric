@@ -49,7 +49,7 @@ Hosts have no address settings, because addressing is configured inside the VM's
 
 ### `[echo-hosts]`
 
-An echo host is a simulated machine for testing the network, which needs no virtual machine. It answers ping and traceroute, and can send them with `mcfabric-cli net ping` and `net trace`, or **Test** in the graphical program. It does nothing else.
+An echo host is a simulated machine for testing the network, which needs no virtual machine. It answers ping and traceroute, and can send them with `mcfabric-cli net ping` and `net trace`, or a click on the map in the graphical program. It does nothing else. Routers can send them in the same way.
 
 An echo host is written like a host, with one interface that has its address: `-iface|int1|address=10.0.1.10/24`
 

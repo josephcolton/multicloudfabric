@@ -108,6 +108,10 @@ bool hasEchoHosts(const mcf_topology &t)
                        [](const mcf_device &d) { return d.type == MCF_ECHO; });
 }
 
+bool canPing(const mcf_device &d) { return d.type == MCF_ECHO || d.type == MCF_ROUTER; }
+
+bool canTest(const mcf_topology &t) { return std::any_of(t.devices, t.devices + t.device_count, canPing); }
+
 QString hostTitle(const mcf_topology &t, int iface)
 {
     const mcf_iface &x = t.ifaces[iface];

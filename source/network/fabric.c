@@ -52,6 +52,7 @@ struct mcf_fabric {
     mcf_host_status hosts[MCF_MAX_IFACES];
     dns_client dns[DNS_CLIENTS]; /* which router's address each one asked */
     mcf_probe probe;
+    int probe_device;
     uint32_t probe_to;
     uint16_t probe_number;
     int64_t probe_sent;
@@ -283,26 +284,26 @@ static int is_echo(const mcf_fabric *f, int device) { return f->t->devices[devic
 
 /* Notes the answer to a probe, given the ping it is about: its ICMP part and the
  * address it went to. */
-static void answer_probe(mcf_fabric *f, mcf_probe_state state, int code, uint32_t from, uint32_t to,
+static void answer_probe(mcf_fabric *f, int device, mcf_probe_state state, int code, uint32_t from, uint32_t to,
                          const uint8_t *icmp)
 {
-    if (f->probe.state == MCF_PROBE_WAITING && to == f->probe_to && mcf_get16(icmp + 4) == PROBE_ID &&
+    if (f->probe.state == MCF_PROBE_WAITING && device == f->probe_device && to == f->probe_to && mcf_get16(icmp + 4) == PROBE_ID &&
         mcf_get16(icmp + 6) == f->probe_number)
         f->probe = (mcf_probe){state, from, code, f->now_ns - f->probe_sent};
 }
 
-/* An ICMP message, already checked, that is not a ping to an echo host. */
-static void echo_host_hears(mcf_fabric *f, const uint8_t *p, size_t n, size_t l4)
+/* An ICMP message to a device itself, already checked, that is not a ping. */
+static void hear_answer(mcf_fabric *f, int device, const uint8_t *p, size_t n, size_t l4)
 {
     uint32_t from = mcf_get32(p + 26);
     if (p[l4] == 0)
-        answer_probe(f, MCF_PROBE_REPLY, 0, from, from, p + l4);
+        answer_probe(f, device, MCF_PROBE_REPLY, 0, from, from, p + l4);
     if ((p[l4] != 3 && p[l4] != 11) || n < l4 + 8 + MCF_IP_HEADER)
         return;
     const uint8_t *quoted = p + l4 + 8;
     size_t header = (size_t)(quoted[0] & 15) * 4;
     if (header >= MCF_IP_HEADER && n >= l4 + 8 + header + 8 && quoted[9] == MCF_ICMP && quoted[header] == 8)
-        answer_probe(f, p[l4] == 3 ? MCF_PROBE_UNREACHABLE : MCF_PROBE_EXPIRED, p[l4 + 1], from,
+        answer_probe(f, device, p[l4] == 3 ? MCF_PROBE_UNREACHABLE : MCF_PROBE_EXPIRED, p[l4 + 1], from,
                      mcf_get32(quoted + 16), quoted + header);
 }
 
@@ -321,8 +322,8 @@ static void send_error(mcf_fabric *f, int device, int at, uint8_t type, uint8_t 
     size_t header = (size_t)(p[14] & 15) * 4;
     mcf_route way = mcf_routing_find(f->routing, device, source);
     int out = way.iface;
-    if (is_echo(f, device) && own_address(f, device, source) && p[23] == MCF_ICMP && n >= MCF_ETH + header + 8)
-        answer_probe(f, MCF_PROBE_UNREACHABLE, code, source, dest, p + MCF_ETH + header);
+    if (own_address(f, device, source) && p[23] == MCF_ICMP && n >= MCF_ETH + header + 8)
+        answer_probe(f, device, MCF_PROBE_UNREACHABLE, code, source, dest, p + MCF_ETH + header);
     if (out < 0 || own_address(f, device, source) || dest >> 28 == 14 || dest == 0xFFFFFFFFu ||
         mcf_get16(p + 20) & 0x1FFF)
         return;
@@ -445,8 +446,7 @@ static void to_router(mcf_fabric *f, int device, int iface, uint8_t *p, size_t n
         if (fragment || n < l4 + 8 || mcf_checksum(mcf_sum(0, p + l4, n - l4)) != 0)
             return;
         if (p[l4] != 8) {
-            if (is_echo(f, device))
-                echo_host_hears(f, p, n, l4);
+            hear_answer(f, device, p, n, l4);
             return;
         }
         p[l4] = 0; /* echo request becomes echo reply */
@@ -720,15 +720,20 @@ void mcf_fabric_from_internet(mcf_fabric *f, int device, const uint8_t *frame, s
     /* DNS answers must come from the address that was asked: the router's. */
     uint32_t dest = mcf_get32(p + 30);
     size_t l4 = MCF_ETH + (size_t)(p[14] & 15) * 4;
+    int out;
     if (mcf_get32(p + 26) == f->internet_dns && n >= l4 + 4) {
         const dns_client *c = find_dns_client(f, dest, mcf_get16(p + l4 + 2));
-        int out = c->ip == dest && c->port == mcf_get16(p + l4 + 2) ? c->iface : iface_toward(f, device, dest);
+        out = c->ip == dest && c->port == mcf_get16(p + l4 + 2) ? c->iface : iface_toward(f, device, dest);
         if (out >= 0) {
             rewrite_address(p, n, 26, f->t->ifaces[out].address);
             device = f->t->ifaces[out].device;
         }
     }
-    route(f, device, -1, p, n);
+    out = iface_toward(f, device, dest);
+    if (out >= 0 && own_address(f, device, dest)) /* it answers the router's own ping */
+        to_router(f, device, out, p, n);
+    else
+        route(f, device, -1, p, n);
 }
 
 int64_t mcf_fabric_next(const mcf_fabric *f) { return mcf_shaper_next(&f->shaper); }
@@ -782,16 +787,35 @@ void mcf_fabric_tick(mcf_fabric *f, int64_t now_ns)
     }
 }
 
-void mcf_fabric_probe(mcf_fabric *f, int iface, uint32_t dest, int ttl, int64_t now)
+/* The interface whose address a device uses to reach another: the one that
+ * leads there, or any if there is no way or it is the internet's. */
+static int source_iface(const mcf_fabric *f, int device, uint32_t dest)
+{
+    mcf_route way = mcf_routing_find(f->routing, device, dest);
+    if (way.iface < 0 && !is_echo(f, device))
+        mcf_routing_exit(f->routing, device, &way);
+    for (int i = 0; way.iface < 0 && i < f->t->iface_count; i++)
+        if (f->t->ifaces[i].device == device && f->t->ifaces[i].address)
+            way.iface = i;
+    return way.iface;
+}
+
+void mcf_fabric_probe(mcf_fabric *f, int device, uint32_t dest, int ttl, int64_t now)
 {
     uint8_t p[MCF_ETH + MCF_IP_HEADER + 8 + PROBE_DATA] = {0}, *icmp = p + MCF_ETH + MCF_IP_HEADER;
-    const mcf_iface *x = &f->t->ifaces[iface];
+    int iface = source_iface(f, device, dest);
     set_time(f, now);
+    f->probe_device = device;
     f->probe = (mcf_probe){MCF_PROBE_WAITING, 0, 0, 0};
     f->probe_to = dest;
     f->probe_number++;
     f->probe_sent = now;
-    if (dest == x->address) {
+    if (iface < 0) { /* it has no address at all */
+        f->probe = (mcf_probe){MCF_PROBE_UNREACHABLE, 0, 0, 0};
+        return;
+    }
+    const mcf_iface *x = &f->t->ifaces[iface];
+    if (own_address(f, device, dest)) {
         f->probe = (mcf_probe){MCF_PROBE_REPLY, dest, 0, 0};
         return;
     }

@@ -33,7 +33,7 @@ typedef struct {
     uint64_t frames_in, frames_out; /* from and to the host */
 } mcf_host_status;
 
-/* The answer to one ping, sent by an echo host. */
+/* The answer to one ping, sent by an echo host or router. */
 typedef enum { MCF_PROBE_NONE, MCF_PROBE_WAITING, MCF_PROBE_REPLY, MCF_PROBE_EXPIRED,
                MCF_PROBE_UNREACHABLE } mcf_probe_state;
 typedef struct {
@@ -65,9 +65,9 @@ mcf_pipe *mcf_fabric_link(mcf_fabric *f, int from_iface);
 mcf_pipe *mcf_fabric_path(mcf_fabric *f, int from_iface, int to_iface);
 void mcf_fabric_capture(mcf_fabric *f, int iface, int on);
 
-/* Pings an address from an echo host's interface, with a time to live as used by
+/* Pings an address from an echo host or router, with a time to live as used by
  * traceroute. Replaces the probe before it. */
-void mcf_fabric_probe(mcf_fabric *f, int iface, uint32_t dest, int ttl, int64_t now);
+void mcf_fabric_probe(mcf_fabric *f, int device, uint32_t dest, int ttl, int64_t now);
 mcf_probe mcf_fabric_probe_result(const mcf_fabric *f);
 
 /* Forgets what was learned about a host whose cable was pulled. */

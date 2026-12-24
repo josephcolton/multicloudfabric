@@ -174,6 +174,7 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     layout->addWidget(problems);
     networkPage = new NetworkPage;
     connect(networkPage, &NetworkPage::openWanted, openAction, &QAction::trigger);
+    connect(networkPage, &NetworkPage::deviceClicked, this, [this](const QString &name) { testNetwork(name); });
     connect(networkPage, &NetworkPage::newWanted, newNetAction, &QAction::trigger);
     connect(networkPage, &NetworkPage::selectionChanged, this, &MainWindow::updateActions);
     connect(networkPage, &NetworkPage::vmChosen, this, &MainWindow::plugIn);
@@ -244,9 +245,9 @@ void MainWindow::makeActions()
     });
     stopNetAction = add(tr("S&top"), "stopNet", tr("Turn the network off; its virtual machines keep running"),
                         [this] { stopNetwork(); });
-    testNetAction = add(tr("T&est..."), "testNet", tr("Ping, or trace the way, from an echo host"),
+    testNetAction = add(tr("T&est..."), "testNet", tr("Ping, or trace the way, from an echo host or router; starts the network if it is off"),
                         [this] { testNetwork(); });
-    editNetAction = add(tr("&Edit..."), "editNet", tr("Change the network by drawing it, while it is off"),
+    editNetAction = add(tr("&Edit..."), "editNet", tr("Change the network by drawing it"),
                         [this] { editNetwork(); });
     copyNetAction = add(tr("Save a &copy..."), "copyNet", tr("Save its topology file, to share it or keep it"),
                         [this] { saveCopy(); });
@@ -396,6 +397,10 @@ void MainWindow::display(const QList<VmInfo> &now)
             editNext = false;
         }
     }
+    if (const NetInfo *net = networkPage->selected(); net && net->id == testNext && net->running) {
+        testNext.clear();
+        QTimer::singleShot(0, this, [this] { testNetwork(); });
+    }
     updateActions();
 }
 
@@ -434,8 +439,8 @@ void MainWindow::updateActions()
     bool netIdle = net && tabs->currentIndex() == 1 && !busy.contains(networkKey(net->id));
     startNetAction->setEnabled(netIdle && !net->running && net->topology);
     stopNetAction->setEnabled(netIdle && net->running);
-    testNetAction->setEnabled(netIdle && net->running && net->topology && hasEchoHosts(*net->topology));
-    editNetAction->setEnabled(netIdle && !net->running && net->topology && Design::canRead(*net->topology));
+    testNetAction->setEnabled(netIdle && net->topology && canTest(*net->topology));
+    editNetAction->setEnabled(netIdle && net->topology && Design::canRead(*net->topology));
     copyNetAction->setEnabled(netIdle && net->topology && !net->topology->metrics_count);
     deleteNetAction->setEnabled(netIdle && !net->running);
     const VmInfo *vm = tabs->currentIndex() == 0 ? selected() : nullptr;
@@ -760,6 +765,18 @@ void MainWindow::editNetwork()
     if (!net || !editNetAction->isEnabled())
         return;
     const QString id = net->id;
+    if (net->running) {
+        if (QMessageBox::question(this, tr("Turn the network off?"),
+                tr("The network %1 is on. It can only be changed while it is off.\n\nTurn it off and edit it?").arg(id),
+                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes) == QMessageBox::Yes)
+            run(networkKey(id), tr("Stopping..."), [id](mcf_vm_manager &m) {
+                return mcf_lab_stop(&m, id.toUtf8().constData()) != 0;
+            }, [this, id] {
+                chooseNext = id;
+                editNext = true;
+            });
+        return;
+    }
     QMap<QString, QString> at;
     for (const VmInfo &vm : std::as_const(vms))
         if (QString place = QString::fromUtf8(vm.settings.net); vm.error.isEmpty() && place.startsWith(id + "/"))
@@ -771,10 +788,14 @@ void MainWindow::editNetwork()
         QMessageBox::warning(this, tr("MCFabric"), QString::fromUtf8(t->error));
         return;
     }
-    NetworkEditor(id, Design::read(QString::fromUtf8(text), *t), at,
-                  [this, id](const Design &design, const Design &before) { return saveDesign(id, design, before); },
-                  this).exec();
+    NetworkEditor editor(id, Design::read(QString::fromUtf8(text), *t), at,
+        [this, id](const Design &design, const Design &before) { return saveDesign(id, design, before); }, this);
+    editor.exec();
     refresh();
+    if (editor.startWanted()) {
+        QByteArray now = networkText(id); /* it may have got its echo hosts just now */
+        startNetwork(id, mcf_topology_parse(t.data(), now.constData()) && hasEchoHosts(*t));
+    }
 }
 
 /* Replaces a network, and takes its VMs along when their hosts were renamed. */
@@ -869,10 +890,14 @@ void MainWindow::openNetwork(const QString &file)
     }, [this, name] { chooseNext = name; });
 }
 
-void MainWindow::startNetwork(QString id)
+void MainWindow::startNetwork(QString id, bool test)
 {
+    delete tester; /* its devices may have changed */
     run(networkKey(id), tr("Starting..."), [id](mcf_vm_manager &m) {
         return mcf_lab_run(&m, id.toUtf8().constData()) != 0;
+    }, [this, id, test] {
+        if (test)
+            testNext = id;
     });
 }
 
@@ -887,11 +912,22 @@ void MainWindow::stopNetwork()
     });
 }
 
-void MainWindow::testNetwork()
+void MainWindow::testNetwork(const QString &device)
 {
-    if (const NetInfo *net = networkPage->selected()) {
-        NetInfo copy = *net; /* the list is replaced while the window is open */
-        EchoDialog(manager, copy, this).exec();
+    if (const NetInfo *net = networkPage->selected(); net && !net->running) {
+        startNetwork(net->id, true);
+    } else if (net) {
+        if (tester && tester->networkId() != net->id)
+            delete tester;
+        if (!tester) {
+            tester = new EchoDialog(manager, *net, this);
+            tester->setAttribute(Qt::WA_DeleteOnClose);
+        }
+        if (!device.isEmpty())
+            tester->choose(device);
+        tester->show();
+        tester->raise();
+        tester->activateWindow();
     }
 }
 
