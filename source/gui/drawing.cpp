@@ -13,6 +13,14 @@ QRectF Drawing::boxAt(const QPointF &middle)
     return {middle.x() - BoxWidth / 2.0, middle.y() - BoxHeight / 2.0, BoxWidth, BoxHeight};
 }
 
+QIcon deviceIcon(mcf_device_type type)
+{
+    static const QMap<mcf_device_type, QIcon> icons{
+        {MCF_ROUTER, QIcon(":/icons/router.png")}, {MCF_SWITCH, QIcon(":/icons/switch.png")},
+        {MCF_HOST, QIcon(":/icons/host.png")}, {MCF_ECHO, QIcon(":/icons/echo.png")}};
+    return icons.value(type);
+}
+
 static QColor edge(mcf_device_type type)
 {
     return type == MCF_ROUTER || type == MCF_BACKBONE ? QColor("#2b6cb0") :
@@ -60,11 +68,17 @@ void Drawing::paint(QPainter &p, const QPalette &colors) const
         p.setPen(b.chosen ? QPen(chosen, 4) : QPen(b.on ? QColor("#2e9e4f") : edge(b.type), host && !b.on ? 1.5 : 2.5));
         p.setBrush(colors.base());
         p.drawRoundedRect(box, square ? 3 : 14, square ? 3 : 14);
+        const QIcon icon = deviceIcon(b.type);
+        double left = box.left() + 6;
+        if (!icon.isNull()) {
+            icon.paint(&p, QRect(int(left) + 2, int(b.middle.y()) - IconSize / 2, IconSize, IconSize));
+            left += IconSize + 6;
+        }
         p.setPen(text);
         double height = p.fontMetrics().height(), y = b.middle.y() - height * b.lines.size() / 2;
         for (int i = 0; i < b.lines.size(); i++, y += height) {
             p.setFont(i ? plain : bold);
-            QRectF at(box.left() + 6, y, box.width() - 12, height);
+            QRectF at(left, y, box.right() - 6 - left, height);
             p.drawText(at, Qt::AlignCenter, p.fontMetrics().elidedText(b.lines[i], Qt::ElideRight, int(at.width())));
         }
         p.setFont(plain);

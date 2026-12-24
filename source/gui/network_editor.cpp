@@ -358,8 +358,7 @@ NetworkEditor::NetworkEditor(const QString &network, const Design &d, const QMap
     for (auto [type, name] : {std::pair(MCF_ROUTER, "addRouter"), {MCF_SWITCH, "addSwitch"},
                               {MCF_HOST, "addHost"}, {MCF_ECHO, "addEcho"}}) {
         auto *b = new DeviceButton(type, typeName(type));
-        b->setIcon(QIcon(type == MCF_ROUTER ? ":/icons/router.png" : type == MCF_SWITCH ? ":/icons/switch.png" :
-                         type == MCF_HOST ? ":/icons/host.png" : ":/icons/echo.png"));
+        b->setIcon(deviceIcon(type));
         b->setIconSize({IconSize, IconSize});
         b->setObjectName(name);
         b->setToolTip(type == MCF_HOST ? tr("A place for a virtual machine. Drag it to the drawing, or press it.") :
