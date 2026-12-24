@@ -9,6 +9,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -77,6 +78,7 @@ class TestGui : public QObject {
 private slots:
     void initTestCase()
     {
+        QSettings().clear(); /* an earlier test may have failed */
         QVERIFY(home.isValid() && mcf_net_start());
         QVERIFY2(mcf_vm_manager_open(&manager, home.path().toUtf8().constData()), manager.message);
         if (!manager.qemu[0] || !manager.qemu_img[0])
@@ -809,6 +811,29 @@ private slots:
         QTRY_VERIFY(list->currentRow() == 0 && find<QAction>(w, "startNet")->isEnabled());
         picture(w, "clouds");
 
+        /* Recent ones: the networks here, and then the files they came from. */
+        auto recent = [&w, this] {
+            auto *menu = find<QMenu>(w, "recent");
+            emit menu->aboutToShow();
+            return menu->actions();
+        };
+        QCOMPARE(recent().size(), 5); /* with a line between */
+        QCOMPARE(recent()[0]->text(), "multi-cloud-relay");
+        QVERIFY(recent()[3]->text().endsWith("multi-cloud-relay.topology"));
+        tabs->setCurrentIndex(0);
+        recent()[1]->trigger();
+        QVERIFY(tabs->currentIndex() == 1 && list->currentRow() == 1);
+        QCOMPARE(recent()[0]->text(), "small-network");
+        answer(QMessageBox::Cancel, &said);
+        recent()[4]->trigger(); /* a file is opened again */
+        QVERIFY(said.contains("already"));
+        QString gone = home.filePath("gone.topology");
+        QSettings().setValue("recentFiles", QStringList(gone));
+        answer(QMessageBox::Ok, &said);
+        recent()[3]->trigger();
+        QVERIFY(said.contains("no longer there"));
+        QCOMPARE(recent().size(), 2);
+
         /* A network of echo hosts needs no virtual machines, and can test itself. */
         w.openNetwork(EXAMPLES "/three-routers.topology");
         QTRY_COMPARE_WITH_TIMEOUT(list->count(), 3, 10000);
@@ -912,6 +937,21 @@ private slots:
         QCOMPARE(netOf("desktop1"), "nat");
         QVERIFY(!QDir(home.filePath("networks/small-network")).exists());
         QVERIFY(find<QPushButton>(w, "openFirst")->isVisible());
+    }
+
+    /* The program opens on the page where it was closed. */
+    void rememberPage()
+    {
+        QSettings().remove("page");
+        for (int page : {0, 1, 0}) {
+            MainWindow w(manager);
+            auto *tabs = find<QTabWidget>(w, "tabs");
+            QCOMPARE(tabs->currentIndex(), QSettings().value("page").toInt());
+            tabs->setCurrentIndex(page);
+            w.close();
+            QCOMPARE(QSettings().value("page").toInt(), page);
+        }
+        QSettings().clear();
     }
 
     void cleanupTestCase() { mcf_net_stop(); }
