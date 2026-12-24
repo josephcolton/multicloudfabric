@@ -57,3 +57,5 @@ dkms.conf
 # MCFabric
 build/
 __pycache__/
+# A shortcut to the build, which holds this computer's folder names
+*.lnk
