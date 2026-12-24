@@ -78,6 +78,7 @@ if(MCF_GUI)
     source/gui/design.cpp
     source/gui/device_dialog.cpp
     source/gui/drawing.cpp
+    source/gui/host_panel.cpp
     source/gui/main_window.cpp
     source/gui/name_field.cpp
     source/gui/network_editor.cpp
@@ -86,13 +87,16 @@ if(MCF_GUI)
     source/gui/networks.cpp
     source/gui/new_network_dialog.cpp
     source/gui/new_vm_dialog.cpp
+    source/gui/vm_chooser.cpp
     source/gui/vms.cpp)
   target_link_libraries(mcfabric-ui PUBLIC mcfabric Qt6::Widgets Qt6::Concurrent)
   qt_add_resources(mcfabric-ui icons PREFIX /icons BASE source/gui/icons FILES
     source/gui/icons/router.png source/gui/icons/switch.png source/gui/icons/host.png
     source/gui/icons/echo.png source/gui/icons/link.png
     source/gui/icons/ping.png source/gui/icons/trace.png source/gui/icons/routes.png
-    source/gui/icons/arp.png source/gui/icons/mac.png)
+    source/gui/icons/arp.png source/gui/icons/mac.png
+    source/gui/icons/start.png source/gui/icons/shutdown.png source/gui/icons/poweroff.png
+    source/gui/icons/settings.png source/gui/icons/more.png source/gui/icons/create.png)
   # A newer Qt may deprecate what an older one still needs, so that is only a warning.
   set(gui_warnings -Wall -Wextra -Werror -Wno-error=deprecated-declarations)
   target_compile_options(mcfabric-ui PRIVATE ${gui_warnings})

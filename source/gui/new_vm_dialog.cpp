@@ -158,6 +158,13 @@ void NewVmDialog::setInstaller(const QString &file)
     installer->setText(QDir::toNativeSeparators(file));
 }
 
+void NewVmDialog::setNetwork(const QString &net)
+{
+    for (int i = 0; i < places.size(); i++)
+        if (places[i].net == net)
+            network->setCurrentIndex(i + 1);
+}
+
 void NewVmDialog::update()
 {
     bool iso = fromInstaller->isChecked();

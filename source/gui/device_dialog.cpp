@@ -19,6 +19,8 @@
 #include <QtConcurrent>
 
 #include "gui/drawing.h"
+#include "gui/host_panel.h"
+#include "gui/network_page.h"
 
 enum { ToolIconSize = 48, DeviceIconSize = 40, ReadMs = 1000 };
 
@@ -55,8 +57,8 @@ QIcon toolIcon(Tool tool) { return QIcon(QString(":/icons/%1.png").arg(toolName(
 
 static QString text(const char *s) { return QString::fromUtf8(s); }
 
-DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &net, QWidget *parent)
-    : QDialog(parent), manager(m), network(net.id), topology(net.topology),
+DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *parent)
+    : QDialog(parent), manager(m), net(now), topology(now.topology),
       closed(std::make_shared<std::atomic<bool>>(false))
 {
     picture = new QLabel;
@@ -68,7 +70,11 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &net, QWidget 
     device->setFont(big);
     for (mcf_device_type type : {MCF_ECHO, MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_REGION})
         for (int d = 0; d < topology->device_count; d++)
-            if (const mcf_device &x = topology->devices[d]; x.type == type)
+            if (const mcf_device &x = topology->devices[d]; x.type == type && type == MCF_HOST) {
+                for (int i : hostIfaces(*topology)) /* each has its own VM */
+                    if (topology->ifaces[i].device == d)
+                        device->addItem(deviceIcon(type), hostTitle(*topology, i), ifaceName(*topology, i));
+            } else if (x.type == type)
                 device->addItem(deviceIcon(type), text(x.label[0] ? x.label : x.name), text(x.name));
 
     tools = new QWidget;
@@ -92,9 +98,23 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &net, QWidget 
     ping = makeTest(false);
     trace = makeTest(true);
     tablePage = makeTable();
-    hostPage = makeHost();
+    hostPage = new HostPanel;
+    connect(hostPage, &HostPanel::vmChosen, this, [this](const QString &vm) { emit vmChosen(name(), vm); });
+    connect(hostPage, &HostPanel::createWanted, this, [this] { emit vmWanted(name()); });
+    connect(hostPage, &HostPanel::actionWanted, this, &DeviceDialog::vmActionWanted);
+    offNote = new QWidget;
+    auto *off = new QHBoxLayout(offNote);
+    off->setContentsMargins(0, 0, 0, 0);
+    turnOn = new QPushButton(tr("Turn it &on"));
+    turnOn->setObjectName("turnOn");
+    turnOn->setAutoDefault(false);
+    connect(turnOn, &QPushButton::clicked, this, &DeviceDialog::startWanted);
+    off->addWidget(new QLabel(tr("The network is off.")));
+    off->addWidget(turnOn);
+    off->addStretch();
+    offNote->setVisible(!net.running);
     pages = new QStackedWidget;
-    for (QWidget *page : {ping.page, trace.page, tablePage, hostPage})
+    for (QWidget *page : std::initializer_list<QWidget *>{ping.page, trace.page, tablePage, hostPage})
         pages->addWidget(page);
 
     auto *head = new QHBoxLayout;
@@ -104,6 +124,7 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &net, QWidget 
     connect(close, &QDialogButtonBox::rejected, this, &QDialog::reject);
     auto *layout = new QVBoxLayout(this);
     layout->addLayout(head);
+    layout->addWidget(offNote);
     layout->addWidget(tools);
     layout->addWidget(pages, 1);
     layout->addWidget(close);
@@ -193,28 +214,6 @@ QWidget *DeviceDialog::makeTable()
     return page;
 }
 
-QWidget *DeviceDialog::makeHost()
-{
-    auto *page = new QWidget;
-    hostText = new QLabel;
-    hostText->setObjectName("hostText");
-    hostText->setWordWrap(true);
-    hostText->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-    hostText->setText(tr("<p>This is a virtual machine. It keeps its own tables.</p>"
-                         "<p>Open its screen, log in, and type:</p>"
-                         "<table cellpadding=6>"
-                         "<tr><td><code><b>ip route</b></code></td><td>its routing table</td></tr>"
-                         "<tr><td><code><b>ip neigh</b></code></td><td>its ARP table</td></tr>"
-                         "<tr><td><code><b>ping</b></code> and an address</td><td>to ping</td></tr>"
-                         "</table>"
-                         "<p>To ping this machine, choose a router or an echo host above.</p>"));
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->addWidget(hostText);
-    layout->addStretch();
-    return page;
-}
-
 QString DeviceDialog::name() const { return device->currentData().toString(); }
 
 const mcf_device *DeviceDialog::current() const
@@ -222,13 +221,46 @@ const mcf_device *DeviceDialog::current() const
     for (int d = 0; d < topology->device_count; d++)
         if (name() == text(topology->devices[d].name))
             return &topology->devices[d];
+    for (int i : hostIfaces(*topology))
+        if (name() == ifaceName(*topology, i))
+            return &topology->devices[topology->ifaces[i].device];
     return nullptr;
 }
 
 void DeviceDialog::choose(const QString &wanted)
 {
-    if (int i = device->findData(wanted); i >= 0)
+    int i = device->findData(wanted);
+    for (int k = 0; i < 0 && k < device->count(); k++) /* a host is listed by its interface */
+        if (device->itemData(k).toString().section('.', 0, -2) == wanted)
+            i = k;
+    if (i >= 0)
         device->setCurrentIndex(i);
+}
+
+bool DeviceDialog::display(const NetInfo &now, const QList<VmInfo> &machines, const QMap<QString, QString> &doing,
+                           const std::function<VmView(const VmInfo &)> &how)
+{
+    if (now.topology != topology)
+        return false;
+    bool turned = now.running != net.running;
+    net = now;
+    vms = machines;
+    busy = doing;
+    describe = how;
+    offNote->setVisible(!net.running);
+    turnOn->setEnabled(!busy.contains(networkKey(net.id)));
+    if (const mcf_device *d = current(); d && d->type == MCF_HOST)
+        showHost();
+    else if (turned) /* read its tables again */
+        showTool();
+    return true;
+}
+
+void DeviceDialog::showHost()
+{
+    pages->setCurrentWidget(hostPage);
+    if (describe)
+        hostPage->display(net, name(), vms, busy, describe);
 }
 
 void DeviceDialog::choose(Tool wanted)
@@ -244,7 +276,7 @@ void DeviceDialog::showDevice()
     const mcf_device *d = current();
     if (!d)
         return;
-    setWindowTitle(tr("%1 in %2").arg(device->currentText(), network));
+    setWindowTitle(tr("%1 in %2").arg(device->currentText(), net.id));
     QIcon icon = deviceIcon(d->type);
     picture->setPixmap(icon.pixmap(DeviceIconSize, DeviceIconSize));
     picture->setVisible(!icon.isNull());
@@ -288,7 +320,7 @@ void DeviceDialog::showTool()
     reading = false;
     timer.stop();
     if (toolsOf(*d).isEmpty()) {
-        pages->setCurrentWidget(hostPage);
+        showHost();
         return;
     }
     buttons->button(int(tool))->setChecked(true);
@@ -334,7 +366,7 @@ void DeviceDialog::ask(const QString &request, const std::function<void(const QS
         if (id == asked)
             done(watcher->result().lines, watcher->result().error);
     });
-    watcher->setFuture(QtConcurrent::run([m = manager, id = network, request]() mutable {
+    watcher->setFuture(QtConcurrent::run([m = manager, id = net.id, request]() mutable {
         Answer a;
         if (!mcf_lab_request(&m, id.toUtf8().constData(), request.toUtf8().constData(), keepLine, &a.lines))
             a.error = QString::fromUtf8(m.message);
@@ -473,7 +505,7 @@ void DeviceDialog::test(const TestPage &p, bool way)
         ping.go->setEnabled(true);
         trace.go->setEnabled(true);
     });
-    watcher->setFuture(QtConcurrent::run([m = manager, id = network, source, target, way, stop = closed]
+    watcher->setFuture(QtConcurrent::run([m = manager, id = net.id, source, target, way, stop = closed]
                                          (QPromise<QString> &promise) mutable {
         Lines lines{&promise, stop};
         if (!mcf_lab_test(&m, id.toUtf8().constData(), source.toUtf8().constData(), target.toUtf8().constData(),

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #pragma once
 
+#include <QIcon>
 #include <QList>
 #include <QSet>
 #include <QString>
@@ -16,6 +17,19 @@ struct VmInfo {
     QString name, error; /* error: why its settings cannot be read */
     mcf_vm settings{};
     mcf_vm_state state = MCF_VM_STOPPED;
+};
+
+/* What can be done with a VM, and whether it can be now. 'busy': something is
+ * being done with it already. */
+enum class VmAction { Start, ShutDown, PowerOff, Settings, Eject, Image, Reset, Delete };
+bool vmAllows(const VmInfo &vm, bool busy, VmAction action);
+QString gigabytes(unsigned megabytes);
+
+/* How a VM is described to the user. */
+struct VmView {
+    QString state, facts, advice; /* what it is doing, came from, and needs next */
+    QIcon lamp;
+    bool installing = false; /* ask whether the installation is finished */
 };
 
 /* Does not contact the VMs in 'busy', which something else is working on. */

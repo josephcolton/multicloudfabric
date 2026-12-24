@@ -37,6 +37,27 @@ QList<VmInfo> readVms(mcf_vm_manager manager, const QSet<QString> &busy)
     return vms;
 }
 
+bool vmAllows(const VmInfo &vm, bool busy, VmAction action)
+{
+    bool good = !busy && vm.error.isEmpty(), off = vm.state == MCF_VM_STOPPED;
+    switch (action) {
+    case VmAction::Start:
+    case VmAction::Settings:
+    case VmAction::Image: return good && off;
+    case VmAction::ShutDown: return good && vm.state == MCF_VM_RUNNING;
+    case VmAction::PowerOff: return good && !off;
+    case VmAction::Eject: return good && off && vm.settings.iso[0];
+    case VmAction::Reset: return good && off && vm.settings.base[0];
+    case VmAction::Delete: return !busy && off; /* also when it is damaged */
+    }
+    return false;
+}
+
+QString gigabytes(unsigned megabytes)
+{
+    return QCoreApplication::translate("Units", "%1 GB").arg(megabytes / 1024.0, 0, 'g', 3);
+}
+
 QStringList readImages(const mcf_vm_manager &manager)
 {
     QStringList names = listFolder(manager, "images");

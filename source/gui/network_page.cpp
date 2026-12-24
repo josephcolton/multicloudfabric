@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "gui/network_page.h"
 
-#include <QAbstractItemView>
-#include <QComboBox>
 #include <QHeaderView>
 #include <QLabel>
 #include <QListWidget>
@@ -10,11 +8,11 @@
 #include <QScrollArea>
 #include <QSplitter>
 #include <QStackedWidget>
-#include <QStandardItemModel>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
 #include "gui/network_map.h"
+#include "gui/vm_chooser.h"
 
 enum Column { HostColumn, VmColumn, CableColumn, AddressColumn, ColumnCount };
 
@@ -176,79 +174,49 @@ void NetworkPage::showSelected()
                     net->topology && hostIfaces(*net->topology).isEmpty() ?
                         (net->running ? tr("The network is on. Click a device on the map to ping from it, or see its tables.") :
                                         tr("The network is off. Double-click a device on the map, or press Test, to turn it on.")) :
-                    at.isEmpty() ? tr("Choose a virtual machine for each host below. It must be off while you do.") :
+                    at.isEmpty() ? tr("Click a host on the map to choose or create its virtual machine.") :
                     !net->running ? tr("Press Start to turn the network on.") :
-                    off ? tr("The network is on. Start its virtual machines to connect them.") :
+                    off ? tr("The network is on. Click a host on the map to start its virtual machine.") :
                           tr("The network is on. Click a device on the map to ping from it, or see its tables."));
     map->setNetwork(*net, at);
     table->setVisible(net->topology && !hostIfaces(*net->topology).isEmpty());
     if (net->topology)
-        showHosts(*net, at);
+        showHosts(*net);
 }
 
-void NetworkPage::showHosts(const NetInfo &net, const QMap<QString, QString> &at)
+void NetworkPage::showHosts(const NetInfo &net)
 {
     const mcf_topology &t = *net.topology;
     const QList<int> hosts = hostIfaces(t);
 
-    /* The lists are made anew only when they change, and not while one is open. */
+    /* The rows are made anew only when the network changes. */
     QString now = net.id + net.modified.toString(Qt::ISODateWithMs);
-    for (const VmInfo &vm : std::as_const(vms))
-        now += QString("|%1 %2 %3 %4").arg(vm.name, QString::fromUtf8(vm.settings.net)).arg(int(vm.state))
-                   .arg(busy.contains(vm.name) || !vm.error.isEmpty());
-    bool open = false;
-    for (QComboBox *box : table->findChildren<QComboBox *>())
-        open = open || box->view()->isVisible();
-    if (now != shown && !open) {
+    if (now != shown) {
         shown = now;
         table->setRowCount(int(hosts.size()));
         for (int row = 0; row < hosts.size(); row++) {
-            QString iface = ifaceName(t, hosts[row]), here = at.value(iface);
+            QString iface = ifaceName(t, hosts[row]);
             for (int c : {HostColumn, CableColumn, AddressColumn})
                 table->setItem(row, c, new QTableWidgetItem);
             table->item(row, HostColumn)->setText(hostTitle(t, hosts[row]));
             table->item(row, HostColumn)->setToolTip(iface);
-            auto *box = new QComboBox;
-            box->setObjectName(iface);
-            box->setAccessibleName(tr("Virtual machine for %1").arg(hostTitle(t, hosts[row])));
-            box->setFocusPolicy(Qt::StrongFocus);
-            box->addItem(tr("(none)"));
-            QStringList choices{QString()};
-            for (const VmInfo &vm : std::as_const(vms)) {
-                QString place = QString::fromUtf8(vm.settings.net), text = vm.name;
-                bool usable = vm.error.isEmpty() && vm.state == MCF_VM_STOPPED && !busy.contains(vm.name);
-                if (vm.name != here && !usable)
-                    text = vm.error.isEmpty() ? tr("%1 - shut it down first").arg(vm.name) : tr("%1 - damaged").arg(vm.name);
-                else if (vm.name != here && place.contains('/'))
-                    text = tr("%1 - now at %2").arg(vm.name, place);
-                box->addItem(text);
-                choices.append(vm.name);
-                if (vm.name == here) {
-                    box->setCurrentIndex(box->count() - 1);
-                    box->setEnabled(usable);
-                    if (!usable)
-                        box->setToolTip(tr("Shut down %1 to change this.").arg(vm.name));
-                } else if (!usable) {
-                    static_cast<QStandardItemModel *>(box->model())->item(box->count() - 1)->setEnabled(false);
-                }
-            }
-            /* Later, because the answer replaces this list. */
-            connect(box, &QComboBox::activated, this, [this, choices, id = net.id, iface, here](int choice) {
-                QString vm = choices[choice];
-                shown.clear(); /* so that a change that fails is not left showing */
-                if (vm != here)
-                    emit vmChosen(id, iface, vm);
-            }, Qt::QueuedConnection);
+            auto *chooser = new VmChooser;
+            chooser->setObjectName(iface);
+            chooser->setAccessibleName(tr("Virtual machine for %1").arg(hostTitle(t, hosts[row])));
+            connect(chooser, &VmChooser::vmChosen, this, [this, id = net.id, iface](const QString &vm) {
+                emit vmChosen(id, iface, vm);
+            });
+            connect(chooser, &VmChooser::createWanted, this, [this, id = net.id, iface] { emit vmWanted(id, iface); });
             if (QWidget *before = table->cellWidget(row, VmColumn))
                 before->hide(); /* it is deleted only later */
-            table->setCellWidget(row, VmColumn, box);
+            table->setCellWidget(row, VmColumn, chooser);
         }
         table->resizeRowsToContents();
     }
-    if (table->rowCount() != hosts.size())
-        return;
     for (int row = 0; row < hosts.size(); row++) {
-        HostStatus status = net.hosts.value(ifaceName(t, hosts[row]));
+        QString iface = ifaceName(t, hosts[row]);
+        static_cast<VmChooser *>(table->cellWidget(row, VmColumn))->display(vms, busy, net.id + "/" + iface);
+        HostStatus status = net.hosts.value(iface);
         table->item(row, CableColumn)->setText(!net.running ? tr("Network is off") :
                                                status.connected ? tr("Connected") : tr("Not connected"));
         table->item(row, AddressColumn)->setText(status.connected && !status.address.isEmpty() ? status.address : "-");

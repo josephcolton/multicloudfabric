@@ -91,8 +91,8 @@ void NetworkMap::explain(const QPoint &at, const QPoint &onScreen)
         return;
     }
     mcf_device_type type = net.topology->devices[d].type;
-    QToolTip::showText(onScreen, !net.running ? tr("The network is off. Double-click to turn it on and open this.") :
-                                 type == MCF_HOST ? tr("Click to open") :
+    QToolTip::showText(onScreen, type == MCF_HOST ? tr("Click to choose, create or start its virtual machine") :
+                                 !net.running ? tr("The network is off. Double-click to turn it on and open this.") :
                                  mcf_is_switch(net.topology.data(), d) ? tr("Click to see its MAC address table") :
                                  type == MCF_BACKBONE ? tr("Click to see its tables") :
                                                         tr("Click to ping from here, or see its tables"), this);
@@ -107,8 +107,9 @@ void NetworkMap::mouseReleaseEvent(QMouseEvent *event)
 {
     if (event->button() != Qt::LeftButton)
         return;
+    int d = deviceAt(event->position().toPoint());
     QString name = nameAt(event->position().toPoint());
-    if (!net.running)
+    if (!net.running && (d < 0 || net.topology->devices[d].type != MCF_HOST))
         explain(event->position().toPoint(), event->globalPosition().toPoint());
     else if (!name.isEmpty())
         emit deviceClicked(name);
@@ -116,8 +117,9 @@ void NetworkMap::mouseReleaseEvent(QMouseEvent *event)
 
 void NetworkMap::mouseDoubleClickEvent(QMouseEvent *event)
 {
+    int d = deviceAt(event->position().toPoint());
     QString name = nameAt(event->position().toPoint());
-    if (event->button() == Qt::LeftButton && !net.running && !name.isEmpty())
+    if (event->button() == Qt::LeftButton && !net.running && d >= 0 && net.topology->devices[d].type != MCF_HOST)
         emit deviceClicked(name);
 }
 

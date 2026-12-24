@@ -31,10 +31,11 @@ signals:
     void menuWanted(const QString &name, const QPoint &at);
     /* The user chose a VM for a host interface, or none if 'vm' is empty. */
     void vmChosen(const QString &network, const QString &iface, const QString &vm);
+    void vmWanted(const QString &network, const QString &iface); /* a new one there */
 
 private:
     void showSelected();
-    void showHosts(const NetInfo &net, const QMap<QString, QString> &at);
+    void showHosts(const NetInfo &net);
 
     QList<NetInfo> networks;
     QList<VmInfo> vms;

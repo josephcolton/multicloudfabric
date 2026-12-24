@@ -33,6 +33,7 @@ public:
     QByteArray password() const; /* empty for none */
     bool startNow() const;
     void setInstaller(const QString &file);
+    void setNetwork(const QString &net); /* chooses one of the places */
 
 private:
     void browse();
