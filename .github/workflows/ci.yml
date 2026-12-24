@@ -1,0 +1,64 @@
+# Builds MCFabric and runs the tests that need no virtual machines.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install libraries and tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc g++ libc6-dev cmake ninja-build \
+            python3 libslirp-dev qt6-base-dev qemu-utils
+      - name: Build
+        run: |
+          cmake --preset linux
+          cmake --build --preset linux
+      - name: Test
+        run: |
+          qemu-img --version # without it, the test of the graphical program is skipped
+          ctest --preset linux -j 4
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-libslirp
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qemu-image-util
+      # The mingw preset names folders of the development computer.
+      - name: Build
+        run: |
+          cmake -G Ninja -B build/ci -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build/ci
+      - name: Test
+        run: |
+          qemu-img --version # without it, the test of the graphical program is skipped
+          ctest --test-dir build/ci --output-on-failure -j 4
