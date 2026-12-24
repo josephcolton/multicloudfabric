@@ -76,8 +76,8 @@ if(MCF_GUI)
   find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Concurrent Test)
   add_library(mcfabric-ui STATIC
     source/gui/design.cpp
+    source/gui/device_dialog.cpp
     source/gui/drawing.cpp
-    source/gui/echo_dialog.cpp
     source/gui/main_window.cpp
     source/gui/name_field.cpp
     source/gui/network_editor.cpp
@@ -90,7 +90,9 @@ if(MCF_GUI)
   target_link_libraries(mcfabric-ui PUBLIC mcfabric Qt6::Widgets Qt6::Concurrent)
   qt_add_resources(mcfabric-ui icons PREFIX /icons BASE source/gui/icons FILES
     source/gui/icons/router.png source/gui/icons/switch.png source/gui/icons/host.png
-    source/gui/icons/echo.png source/gui/icons/link.png)
+    source/gui/icons/echo.png source/gui/icons/link.png
+    source/gui/icons/ping.png source/gui/icons/trace.png source/gui/icons/routes.png
+    source/gui/icons/arp.png source/gui/icons/mac.png)
   # A newer Qt may deprecate what an older one still needs, so that is only a warning.
   set(gui_warnings -Wall -Wextra -Werror -Wno-error=deprecated-declarations)
   target_compile_options(mcfabric-ui PRIVATE ${gui_warnings})

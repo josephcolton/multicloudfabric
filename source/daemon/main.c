@@ -277,14 +277,21 @@ static uint32_t find_address(const char *name)
     return a << 24 | b << 16 | c << 8 | d;
 }
 
+static int find_device(const char *name)
+{
+    for (int d = 0; d < topology->device_count; d++)
+        if (!strcmp(topology->devices[d].name, name))
+            return d;
+    return -1;
+}
+
 static const char *start_probe(const char *from, const char *to, const char *ttl)
 {
     int i = mcf_topology_find(topology, from), hops = atoi(ttl);
     int device = i < 0 ? -1 : topology->ifaces[i].device;
     uint32_t dest = find_address(to);
-    for (int d = 0; d < topology->device_count; d++)
-        if (!strcmp(topology->devices[d].name, from))
-            device = d;
+    if (find_device(from) >= 0)
+        device = find_device(from);
     if (device < 0 || (topology->devices[device].type != MCF_ECHO && topology->devices[device].type != MCF_ROUTER))
         return "only an echo host or a router can send pings, and there is none of that name";
     if (!dest)
@@ -308,6 +315,93 @@ static void finish_probe(void)
     snprintf(line, sizeof line, "probe|%s|%s|%" PRId64 "|%d\n", kinds[r.state], ip, r.time_ns / 1000, r.code);
     say(line);
     end_visit();
+}
+
+/* --- What devices know ------------------------------------------------------- */
+
+/* Whose MAC address this is, such as "r1.int1", or "-". */
+static void find_owner(char *out, size_t size, const uint8_t mac[6])
+{
+    snprintf(out, size, "-");
+    for (int i = 0; i < topology->iface_count; i++) {
+        const mcf_iface *x = &topology->ifaces[i];
+        int host = topology->devices[x->device].type == MCF_HOST;
+        mcf_host_status s = {0};
+        if (host)
+            s = mcf_fabric_host_status(fabric, i);
+        if (host ? s.has_mac && !memcmp(s.mac, mac, 6) : x->address && !memcmp(x->mac, mac, 6)) {
+            snprintf(out, size, "%s.%s", topology->devices[x->device].name, x->name);
+            return;
+        }
+    }
+}
+
+/* An ARP or MAC address table, one entry on each line, after a line with its kind. */
+static const char *say_learned(const char *name, int arp)
+{
+    static mcf_learned table[MCF_MAX_LEARNED];
+    char line[256], ip[16], mac[18], owner[MCF_DEVICE_NAME + MCF_IFACE_NAME + 1];
+    int device = find_device(name);
+    if (device < 0)
+        return "there is no device of that name";
+    if (topology->devices[device].type == MCF_HOST)
+        return "a host's tables are inside its virtual machine; use 'ip neigh' and 'ip route' there";
+    if (arp && mcf_is_switch(topology, device))
+        return "a switch has no ARP table, but it has a MAC address table";
+    if (!arp && !mcf_is_switch(topology, device))
+        return "only a switch has a MAC address table; this has an ARP table";
+    say(arp ? "table|arp\n" : "table|mac\n");
+    int count = mcf_fabric_learned(fabric, device, table);
+    for (int i = 0; i < count; i++) {
+        const mcf_learned *e = &table[i];
+        const uint8_t *m = e->mac;
+        snprintf(mac, sizeof mac, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
+        find_owner(owner, sizeof owner, m);
+        mcf_format_ip(ip, e->ip);
+        snprintf(line, sizeof line, "%s|%s|%s|%s|%" PRId64 "|%s\n", arp ? "arp" : "mac", arp ? ip : "-",
+                 e->known ? mac : "-", topology->ifaces[e->iface].name, e->age_ms / 1000, e->known ? owner : "-");
+        say(line);
+    }
+    return NULL;
+}
+
+/* A routing table, after a line that says what routes are chosen by. */
+static const char *say_routes(const char *name)
+{
+    static mcf_route_entry table[MCF_MAX_IFACES + 1];
+    char line[256], network[16], via[16], hops[16], measure[40];
+    int device = find_device(name), mode = topology->routing;
+    if (device < 0)
+        return "there is no device of that name";
+    if (topology->devices[device].type == MCF_HOST)
+        return "a host's tables are inside its virtual machine; use 'ip neigh' and 'ip route' there";
+    if (mcf_is_switch(topology, device))
+        return "a switch has no routing table, but it has a MAC address table";
+    snprintf(line, sizeof line, "routing|%s\n", mcf_routing_names[mode]);
+    say(line);
+    int count = mcf_fabric_routes(fabric, device, table);
+    for (int i = 0; i < count; i++) {
+        const mcf_route_entry *e = &table[i];
+        int bits = 0;
+        for (uint32_t m = e->mask; m; m <<= 1)
+            bits++;
+        mcf_format_ip(network, e->network);
+        mcf_format_ip(via, e->way.via);
+        snprintf(hops, sizeof hops, e->hops < 0 ? "-" : "%d", e->hops);
+        if (mode == MCF_BY_HOPS || e->direct || e->hops < 0 || e->way.iface < 0)
+            snprintf(measure, sizeof measure, "-");
+        else if (mode == MCF_BY_LATENCY)
+            snprintf(measure, sizeof measure, "%g ms", (double)e->delay_us / 1000);
+        else if (e->bandwidth_bps)
+            snprintf(measure, sizeof measure, "%g Mbps", (double)e->bandwidth_bps / 1e6);
+        else
+            snprintf(measure, sizeof measure, "unlimited");
+        snprintf(line, sizeof line, "route|%s/%d|%s|%s|%s|%s\n", network, bits,
+                 e->direct ? "direct" : e->way.iface < 0 ? "internet" : via,
+                 e->way.iface < 0 ? "-" : topology->ifaces[e->way.iface].name, hops, measure);
+        say(line);
+    }
+    return NULL;
 }
 
 /* Describes one direction of a link or path. */
@@ -408,6 +502,15 @@ static const char *obey(char **word, int count)
         return change(pipes, original, word + 3, count - 3);
     } else if (count == 4 && !strcmp(word[0], "probe")) {
         return start_probe(word[1], word[2], word[3]);
+    } else if (count == 2 && (!strcmp(word[0], "arp") || !strcmp(word[0], "macs"))) {
+        return say_learned(word[1], word[0][0] == 'a');
+    } else if (count == 2 && !strcmp(word[0], "routes")) {
+        return say_routes(word[1]);
+    } else if (count == 2 && !strcmp(word[0], "forget")) {
+        int device = find_device(word[1]);
+        if (device < 0 || topology->devices[device].type == MCF_HOST)
+            return "there is no router, switch or echo host of that name";
+        mcf_fabric_forget(fabric, device);
     } else if (count >= 2 && !strcmp(word[0], "capture")) {
         int i = mcf_topology_find(topology, word[1]);
         if (i < 0 || topology->ifaces[i].link < 0)

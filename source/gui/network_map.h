@@ -16,9 +16,9 @@ public:
     QSize sizeHint() const override { return size; }
 
 signals:
-    /* A device to test from or to: pressed once, or twice while the network is off. */
+    /* A device to open: pressed once, or twice while the network is off. */
     void deviceClicked(const QString &name);
-    /* The right button, at a device that can be tested, or else with an empty name. */
+    /* The right button, at a device, or else with an empty name. */
     void menuWanted(const QString &name, const QPoint &at);
 
 protected:
@@ -32,7 +32,7 @@ protected:
 private:
     void arrange();
     QPoint corner() const; /* where the drawing starts */
-    int deviceAt(const QPoint &at) const; /* one that can be tested, or -1 */
+    int deviceAt(const QPoint &at) const; /* or -1 */
     QString nameAt(const QPoint &at) const; /* the same, or empty */
     void explain(const QPoint &at, const QPoint &onScreen); /* what a click does */
 

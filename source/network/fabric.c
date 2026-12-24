@@ -16,6 +16,8 @@ enum {
 
 typedef struct { uint8_t mac[6]; int port; int64_t seen; } mac_entry;
 typedef struct { mac_entry entries[MAC_SETS][MAC_WAYS]; } switch_state;
+_Static_assert(MAC_SETS * MAC_WAYS <= (int)MCF_MAX_LEARNED && NEIGHBORS <= (int)MCF_MAX_LEARNED,
+               "a full table fits");
 
 /* An address on one of a router's networks, and packets waiting for its MAC. */
 typedef struct {
@@ -837,3 +839,52 @@ void mcf_fabric_unplugged(mcf_fabric *f, int iface)
 }
 
 mcf_host_status mcf_fabric_host_status(const mcf_fabric *f, int iface) { return f->hosts[iface]; }
+
+static int compare_learned(const void *a, const void *b)
+{
+    const mcf_learned *x = a, *y = b;
+    if (x->iface != y->iface)
+        return x->iface < y->iface ? -1 : 1;
+    return x->ip != y->ip ? (x->ip < y->ip ? -1 : 1) : memcmp(x->mac, y->mac, 6);
+}
+
+int mcf_fabric_learned(const mcf_fabric *f, int device, mcf_learned out[MCF_MAX_LEARNED])
+{
+    const switch_state *s = f->switches[device];
+    const router_state *r = f->routers[device];
+    int count = 0;
+    for (int i = 0; s && i < MAC_SETS * MAC_WAYS; i++) {
+        const mac_entry *e = &s->entries[i / MAC_WAYS][i % MAC_WAYS];
+        if (!e->seen || f->now - e->seen >= MAC_AGE_MS)
+            continue;
+        mcf_learned *x = &out[count++];
+        *x = (mcf_learned){.iface = e->port, .known = 1, .age_ms = f->now - e->seen};
+        memcpy(x->mac, e->mac, 6);
+    }
+    for (int i = 0; r && i < NEIGHBORS; i++) {
+        const neighbor *e = &r->neighbors[i];
+        if (!e->used)
+            continue;
+        mcf_learned *x = &out[count++];
+        *x = (mcf_learned){.iface = e->iface, .ip = e->ip, .known = e->known, .age_ms = f->now - e->time};
+        if (e->known)
+            memcpy(x->mac, e->mac, 6);
+    }
+    qsort(out, (size_t)count, sizeof *out, compare_learned);
+    return count;
+}
+
+void mcf_fabric_forget(mcf_fabric *f, int device)
+{
+    if (f->switches[device])
+        memset(f->switches[device], 0, sizeof *f->switches[device]);
+    for (int i = 0; f->routers[device] && i < NEIGHBORS; i++) {
+        drop_waiting(&f->routers[device]->neighbors[i]);
+        f->routers[device]->neighbors[i].used = 0;
+    }
+}
+
+int mcf_fabric_routes(const mcf_fabric *f, int device, mcf_route_entry *out)
+{
+    return mcf_routing_list(f->routing, device, out);
+}

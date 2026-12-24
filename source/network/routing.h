@@ -26,4 +26,15 @@ mcf_route mcf_routing_find(const mcf_routing *r, int device, uint32_t ip);
  * 'way' is the way there. */
 int mcf_routing_exit(const mcf_routing *r, int device, mcf_route *way);
 
+/* A row of a routing table. */
+typedef struct {
+    uint32_t network, mask; /* both 0: everything else */
+    mcf_route way;          /* no interface: straight to the internet */
+    int direct;             /* it is on this network, so there is no next router */
+    int hops;               /* routers after this one, or -1 if it cannot know */
+    uint64_t delay_us, bandwidth_bps; /* if routes are chosen by it; 0 bandwidth is unlimited */
+} mcf_route_entry;
+/* Lists where a device sends packets, up to iface_count + 1 rows. */
+int mcf_routing_list(const mcf_routing *r, int device, mcf_route_entry *out);
+
 #endif

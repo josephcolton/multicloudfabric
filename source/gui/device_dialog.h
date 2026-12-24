@@ -1,0 +1,79 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#pragma once
+
+#include <atomic>
+#include <functional>
+#include <memory>
+
+#include <QDialog>
+#include <QTimer>
+
+#include "gui/networks.h"
+
+class QButtonGroup;
+class QComboBox;
+class QLabel;
+class QPlainTextEdit;
+class QPushButton;
+class QStackedWidget;
+class QTableWidget;
+class QToolButton;
+
+/* What can be done at a device. */
+enum class Tool { Ping, Trace, Routes, Arp, Macs };
+QList<Tool> toolsOf(const mcf_device &d); /* none for a host, whose VM has its own */
+QString toolText(Tool tool);
+QIcon toolIcon(Tool tool);
+
+/* A device in a running network: pings and traceroutes from it, and its tables. */
+class DeviceDialog : public QDialog {
+    Q_OBJECT
+public:
+    DeviceDialog(const mcf_vm_manager &manager, const NetInfo &net, QWidget *parent = nullptr);
+    ~DeviceDialog() override;
+    /* Shows this device, with the tool that was in use if it has that. */
+    void choose(const QString &device);
+    void choose(Tool tool);
+    QString networkId() const { return network; }
+
+private:
+    struct TestPage {
+        QWidget *page;
+        QComboBox *to; /* with the names of devices, or addresses, as data */
+        QPushButton *go;
+        QPlainTextEdit *result;
+    };
+    TestPage makeTest(bool trace);
+    QWidget *makeTable();
+    QWidget *makeHost();
+    void showDevice();
+    void showTool();
+    void test(const TestPage &with, bool trace);
+    /* Sends a request, and then calls 'done' with the answer, or with an error. */
+    void ask(const QString &request, const std::function<void(const QStringList &, const QString &)> &done);
+    void readTable();
+    void fillTable(const QStringList &lines);
+    void clearTable();
+    QString name() const; /* of the device */
+    const mcf_device *current() const;
+    int addressOwner(const QString &address) const; /* an interface, or -1 */
+
+    mcf_vm_manager manager;
+    QString network;
+    QSharedPointer<const mcf_topology> topology;
+    Tool tool = Tool::Ping;
+    QComboBox *device;
+    QLabel *picture;
+    QWidget *tools;
+    QButtonGroup *buttons;
+    QStackedWidget *pages;
+    TestPage ping, trace;
+    QWidget *tablePage, *hostPage;
+    QTableWidget *table;
+    QLabel *about, *state, *hostText;
+    QPushButton *clear;
+    QTimer timer; /* reads a table that changes */
+    int asked = 0; /* counts what was chosen, to ignore answers that come too late */
+    bool reading = false;
+    std::shared_ptr<std::atomic<bool>> closed; /* outlives the dialog, for a test still running */
+};

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #pragma once
 
+#include <optional>
+
 #include <functional>
 
 #include <QMainWindow>
@@ -20,7 +22,8 @@ class QTableWidget;
 class QTabWidget;
 class QToolBar;
 class Design;
-class EchoDialog;
+class DeviceDialog;
+enum class Tool;
 class NetworkPage;
 
 /* The virtual machines and networks, and what can be done with them. */
@@ -73,14 +76,15 @@ private:
     void chooseTopology();
     QString topologyFolder() const; /* where the file windows start */
     void fillRecent();
-    void startNetwork(QString id, bool test = false, const QString &device = QString()); /* and open the test window */
+    void startNetwork(QString id, bool test = false, const QString &device = QString()); /* and open the window of a device */
     void stopNetwork();
     void deleteNetwork();
     void editNetwork();
     void saveCopy();
     QByteArray networkText(const QString &id) const;
     QString saveDesign(const QString &id, const Design &design, const Design &before);
-    void testNetwork(const QString &device = QString()); /* and turn it on first, if it is off */
+    /* Opens the window of a device, and turns the network on first if it is off. */
+    void testNetwork(const QString &device = QString(), std::optional<Tool> tool = std::nullopt);
     void showMapMenu(const QString &device, const QPoint &at);
     void plugIn(QString network, QString iface, QString vm);
     QString placeText(const mcf_vm &vm) const;
@@ -102,7 +106,7 @@ private:
     bool reading = false;
     int changes = 0; /* counts every start and end of an entry in busy */
 
-    QPointer<EchoDialog> tester; /* stays open beside this window */
+    QPointer<DeviceDialog> tester; /* stays open beside this window */
     QTabWidget *tabs;
     NetworkPage *networkPage;
     QToolBar *bar;

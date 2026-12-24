@@ -195,3 +195,63 @@ int mcf_routing_exit(const mcf_routing *r, int device, mcf_route *way)
         *way = p->way;
     return p->exit;
 }
+
+static mcf_route_entry describe(const mcf_routing *r, const mcf_iface *to, const path *p)
+{
+    mcf_route_entry e = {.way = p->way, .hops = (int)(p->q.cost % HOP), .delay_us = p->q.cost / HOP};
+    if (to) {
+        e.network = to->address & to->mask;
+        e.mask = to->mask;
+    }
+    if (r->t->routing == MCF_BY_THROUGHPUT && p->q.width != UNLIMITED)
+        e.bandwidth_bps = p->q.width;
+    return e;
+}
+
+/* Its own networks first, then the others in order, and everything else last. */
+static int compare_routes(const void *a, const void *b)
+{
+    const mcf_route_entry *x = a, *y = b;
+    if (!x->mask != !y->mask)
+        return x->mask ? -1 : 1;
+    if (x->direct != y->direct)
+        return x->direct ? -1 : 1;
+    return x->network < y->network ? -1 : x->network > y->network;
+}
+
+int mcf_routing_list(const mcf_routing *r, int device, mcf_route_entry *out)
+{
+    const mcf_topology *t = r->t;
+    int count = 0, row = r->number[device];
+    for (int own = 1; own >= 0; own--)
+        for (int i = 0; i < t->iface_count; i++) {
+            const mcf_iface *x = &t->ifaces[i];
+            int known = 0;
+            if (x->link < 0 || !x->address || (x->device == device) != own || (!own && (row < 0 || !usable(t, i))))
+                continue;
+            for (int k = 0; k < count; k++)
+                known |= out[k].network == (x->address & x->mask) && out[k].mask == x->mask;
+            if (known)
+                continue;
+            if (own) {
+                out[count] = describe(r, x, &(path){{UNLIMITED, 0}, {i, 0}, -1});
+                out[count++].direct = 1;
+            } else {
+                const path *p = &r->best[x->lan * r->count + row];
+                if (p->q.width && p->way.iface >= 0)
+                    out[count++] = describe(r, x, p);
+            }
+        }
+    if (row >= 0) {
+        const path *p = &r->best[t->iface_count * r->count + row];
+        if (p->exit >= 0)
+            out[count++] = describe(r, NULL, p);
+    }
+    for (int i = 0; i < t->iface_count && t->devices[device].type == MCF_ECHO; i++)
+        if (t->ifaces[i].device == device && t->ifaces[i].link >= 0 && t->ifaces[i].gateway) {
+            out[count++] = (mcf_route_entry){.way = {i, t->ifaces[i].gateway}, .hops = -1};
+            break;
+        }
+    qsort(out, (size_t)count, sizeof *out, compare_routes);
+    return count;
+}
