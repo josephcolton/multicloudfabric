@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #pragma once
 
+#include <QIcon>
 #include <QList>
 #include <QPainter>
 #include <QPointF>
@@ -10,9 +11,12 @@ extern "C" {
 #include "topology/topology.h"
 }
 
+/* A small picture of a device, or nothing for a backbone or region. */
+QIcon deviceIcon(mcf_device_type type);
+
 /* A picture of a network, for the map and for the editor. */
 struct Drawing {
-    enum { ColumnWidth = 176, RowHeight = 94, BoxWidth = 156, BoxHeight = 60, Margin = 12 };
+    enum { ColumnWidth = 196, RowHeight = 94, BoxWidth = 176, BoxHeight = 60, IconSize = 34, Margin = 12 };
     struct Box {
         QPointF middle;
         mcf_device_type type = MCF_HOST;
