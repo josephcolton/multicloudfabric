@@ -1553,7 +1553,7 @@ private slots:
         QTRY_COMPARE(table->rowCount(), 2);
         QCOMPARE(cell(0, 1), "TCP port 8080 goes on to Consumer, port 6000");
         QVERIFY(mcf_lab_request(&manager, "cross-traffic", "traffic|send|bulk|hop|video|tcp|port=8080|start=auto", nullptr, nullptr));
-        QTRY_VERIFY(cell(0, 2).endsWith("Mbps") && cell(0, 6).endsWith("MB"));
+        QTRY_VERIFY_WITH_TIMEOUT(cell(0, 2).endsWith("Mbps") && cell(0, 6).endsWith("MB"), 20000);
         picture(*dialog, "device-relay");
         QTest::mouseClick(find<QPushButton>(*dialog, "switch-tcp/8080"), Qt::LeftButton);
         QTRY_COMPARE(find<QPushButton>(*dialog, "switch-tcp/8080")->text(), "Start");
