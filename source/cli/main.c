@@ -61,7 +61,7 @@ static const char usage[] =
     "  link set NETWORK HOST CHANGE...\n"
     "                              change a link while it is in use, naming either end.\n"
     "                              CHANGE is a setting as in a topology file, such as\n"
-    "                              delay=20ms, bandwidth=10mbps or queue=400ms; or down, up,\n"
+    "                              delay=20ms, bandwidth=10mbps or mtu=1400; or down, up,\n"
     "                              or reset, which returns to the topology file's settings\n"
     "  path set NETWORK REGION REGION CHANGE...\n"
     "                              the same between two regions of a backbone\n"

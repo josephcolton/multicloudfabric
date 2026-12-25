@@ -88,7 +88,7 @@ void NetworkMap::explain(const QPoint &at, const QPoint &onScreen)
     int d = deviceAt(at);
     if (d < 0) {
         if (linkAt(at) >= 0)
-            QToolTip::showText(onScreen, net.running ? tr("Click to change this link: delay, jitter, loss and bandwidth") :
+            QToolTip::showText(onScreen, net.running ? tr("Click to change this link: delay, jitter, loss, bandwidth and MTU") :
                                tr("The network is off. Press Edit to change this link."), this);
         else
             QToolTip::hideText();

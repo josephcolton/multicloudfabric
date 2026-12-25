@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "network/packet.h"
+
 enum { MIN_QUEUE_BYTES = 32 * 1514, MAX_IN_FLIGHT = 64 << 20 };
 
 void mcf_shaper_init(mcf_shaper *s, uint64_t seed)
@@ -43,7 +45,8 @@ int mcf_shaper_push(mcf_shaper *s, mcf_pipe *p, int target, const uint8_t *frame
                     int64_t now)
 {
     const mcf_link_settings *set = &p->settings;
-    if (p->down) {
+    /* Nobody is told about a frame that is too big. Routers check before this. */
+    if (p->down || length > MCF_ETH + mcf_settings_mtu(set)) {
         p->dropped++;
         return 0;
     }

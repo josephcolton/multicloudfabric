@@ -60,7 +60,8 @@ LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *par
     counts->setObjectName("linkCounts");
     counts->setTextInteractionFlags(Qt::TextSelectableByMouse);
     auto *note = new QLabel(tr("Changes work at once, and last until the network is turned off. To keep them, turn it off "
-                               "and use Edit. Routers do not look for other routes after a change."));
+                               "and use Edit. Routers do not look for other routes after a change. Virtual machines can take half an "
+                               "hour to learn a new MTU, or until they restart."));
     note->setWordWrap(true);
 
     auto *head = new QHBoxLayout;
@@ -84,7 +85,7 @@ LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *par
     layout->addStretch();
     layout->addWidget(note);
     layout->addWidget(close);
-    resize(480, 430);
+    resize(480, 500);
 
     connect(form, &LinkForm::changed, this, [this] {
         edited = true;

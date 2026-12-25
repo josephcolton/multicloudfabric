@@ -74,7 +74,7 @@ The longest round trip in the metrics file is 407 ms. One run of that delay at 5
 - Backbones with regions, metrics files, `-path` settings, and optional `nat`.
 - Link delay, jitter, loss, bandwidth and queue length, all adjustable while running.
 - Links that can be taken down and brought back up.
-- Forwarding of every IPv4 protocol, with a 1500-byte MTU and correct "fragmentation needed" replies.
+- Forwarding of every IPv4 protocol, with an MTU of up to 1500 bytes for each link and correct "fragmentation needed" replies.
 - Packet capture on a link, in a format Wireshark can open.
 
 **Control**

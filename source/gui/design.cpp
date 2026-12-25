@@ -31,6 +31,8 @@ bool Design::canRead(const mcf_topology &t)
 Design Design::read(const QString &text, const mcf_topology &t)
 {
     Design d;
+    d.routing = t.routing;
+    d.mtu = t.mtu;
     const QList<QPointF> places = placeDevices(t);
     QString section;
     struct Late { QString host, address; };
@@ -106,6 +108,8 @@ Design Design::read(const QString &text, const mcf_topology &t)
 QByteArray Design::text() const
 {
     QString out = "[global]\nversion=1\nname=" + title + "\nrouting=" + mcf_routing_names[routing] + "\n";
+    if (mtu != MCF_MTU)
+        out += QString("mtu=%1\n").arg(mtu);
     QString layout = "\n[layout]                   # Where devices are drawn\n";
     for (const Kind &kind : kinds) {
         QString section;

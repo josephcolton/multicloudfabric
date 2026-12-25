@@ -45,6 +45,7 @@ public:
 
     QString title;
     mcf_routing_mode routing = MCF_BY_HOPS;
+    unsigned mtu = MCF_MTU; /* of links that do not say */
     QList<Device> devices;
     QList<Link> links;
 

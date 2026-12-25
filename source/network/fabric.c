@@ -11,7 +11,8 @@
 enum {
     MAC_SETS = 256, MAC_WAYS = 4, MAC_AGE_MS = 300000,
     NEIGHBORS = 256, WAITING = 8, NEIGHBOR_AGE_MS = 60000, ARP_RETRY_MS = 1000, ARP_TRIES = 3,
-    ERRORS_PER_SECOND = 100, DNS_CLIENTS = 256, PROBE_DATA = 56, PROBE_ID = 0x4D43
+    ERRORS_PER_SECOND = 100, DNS_CLIENTS = 256, PROBE_DATA = 56, PROBE_ID = 0x4D43,
+    ASSEMBLIES = 4, ASSEMBLY_MS = 30000
 };
 
 typedef struct { uint8_t mac[6]; int port; int64_t seen; } mac_entry;
@@ -37,6 +38,16 @@ typedef struct {
 
 typedef struct { uint32_t ip; int port, iface; } dns_client;
 
+/* A ping to a router or echo host that arrives in pieces. */
+typedef struct {
+    int used, busy, device;
+    uint32_t source, dest, id;
+    int64_t since;
+    size_t total, blocks;     /* the length once the end is here, and pieces of 8 bytes */
+    uint8_t have[8192];       /* for each of those */
+    uint8_t packet[MCF_ETH + 65536];
+} assembly;
+
 struct mcf_fabric {
     const mcf_topology *t;
     mcf_routing *routing;
@@ -54,6 +65,8 @@ struct mcf_fabric {
     mcf_host_status hosts[MCF_MAX_IFACES];
     dns_client dns[DNS_CLIENTS]; /* which router's address each one asked */
     mcf_probe probe;
+    assembly *assemblies[ASSEMBLIES]; /* made when needed */
+    uint16_t next_id; /* for packets that are split */
     int probe_device;
     uint32_t probe_to;
     uint16_t probe_number;
@@ -315,9 +328,10 @@ static int is_backbone(const mcf_fabric *f, int device)
 }
 
 /* Tells the sender of p why it could not be delivered. 'at' is the interface
- * where that was noticed, which matters only on a backbone, or -1. */
-static void send_error(mcf_fabric *f, int device, int at, uint8_t type, uint8_t code, const uint8_t *p,
-                       size_t n)
+ * where that was noticed, which matters only on a backbone, or -1. 'mtu' is the
+ * size that would fit, if that is the reason, or 0. */
+static void send_report(mcf_fabric *f, int device, int at, uint8_t type, uint8_t code, size_t mtu,
+                        const uint8_t *p, size_t n)
 {
     router_state *r = f->routers[device];
     uint32_t source = mcf_get32(p + 26), dest = mcf_get32(p + 30);
@@ -344,6 +358,7 @@ static void send_error(mcf_fabric *f, int device, int at, uint8_t type, uint8_t 
     uint8_t *icmp = e + MCF_ETH + MCF_IP_HEADER;
     icmp[0] = type;
     icmp[1] = code;
+    mcf_put16(icmp + 6, (uint32_t)mtu);
     memcpy(icmp + 8, p + MCF_ETH, quote);
     mcf_put16(icmp + 2, mcf_checksum(mcf_sum(0, icmp, 8 + quote)));
     int far = is_backbone(f, device) && at >= 0 && at != out;
@@ -355,6 +370,58 @@ static void send_error(mcf_fabric *f, int device, int at, uint8_t type, uint8_t 
         cross_backbone(f, at, out, e, n);
     else
         send_to_neighbor(f, out, way.via, e, n);
+}
+
+static void send_error(mcf_fabric *f, int device, int at, uint8_t type, uint8_t code, const uint8_t *p,
+                       size_t n)
+{
+    send_report(f, device, at, type, code, 0, p, n);
+}
+
+static size_t least_mtu(size_t mtu, const mcf_pipe *pipe)
+{
+    return pipe && mcf_settings_mtu(&pipe->settings) < mtu ? mcf_settings_mtu(&pipe->settings) : mtu;
+}
+
+/* Sends a packet on from a router: out of an interface, or across a backbone to
+ * that one. If it is too big, it is split, or its sender is told if it must not be.
+ * What comes from the internet is always split, since its sender cannot be told. */
+static void send_on(mcf_fabric *f, int device, int from, int out, uint32_t via, uint8_t *p, size_t n)
+{
+    int cross = is_backbone(f, device) && from >= 0 && from != out;
+    size_t mtu = least_mtu(MCF_MTU, mcf_fabric_link(f, out));
+    if (cross)
+        mtu = least_mtu(mtu, mcf_fabric_path(f, from, out));
+    size_t header = (size_t)(p[14] & 15) * 4, rest = n - MCF_ETH - header, step = rest;
+    uint32_t bits = mcf_get16(p + 20);
+    uint8_t piece[MCF_ETH_MAX], *q = p;
+    if (n - MCF_ETH > mtu) {
+        if (bits & 0x4000 && from >= 0 && !own_address(f, device, mcf_get32(p + 26))) {
+            send_report(f, device, from, 3, 4, mtu, p, n);
+            return;
+        }
+        if (bits & 0x4000) /* such packets need no number of their own */
+            mcf_put16(p + 18, ++f->next_id);
+        step = (mtu - header) & ~(size_t)7;
+        q = piece;
+        memcpy(q, p, MCF_ETH + header);
+    }
+    for (size_t at = 0; !at || at < rest; at += step) {
+        size_t length = rest - at < step ? rest - at : step;
+        if (q != p) {
+            memcpy(q + MCF_ETH + header, p + MCF_ETH + header + at, length);
+            mcf_put16(q + 16, (uint32_t)(header + length));
+            mcf_put16(q + 20, ((bits & 0x1FFF) + (uint32_t)(at / 8)) | (at + length < rest ? 0x2000 : bits & 0x2000));
+            mcf_put16(q + 24, 0);
+            mcf_put16(q + 24, mcf_checksum(mcf_sum(0, q + MCF_ETH, header)));
+        }
+        if (cross)
+            cross_backbone(f, from, out, q, MCF_ETH + header + length);
+        else
+            send_to_neighbor(f, out, via, q, MCF_ETH + header + length);
+        if (!step)
+            break; /* only a header */
+    }
 }
 
 static int address_taken(void *context, uint32_t ip, const uint8_t mac[6])
@@ -387,6 +454,12 @@ static void handle_dhcp(mcf_fabric *f, int iface, const uint8_t *message, size_t
             !memcmp(f->hosts[r->host_iface].mac, message + 28, 6))
             reserved = r->address;
     }
+    /* Everybody on a network must use the same size, so the smallest link decides. */
+    size_t mtu = MCF_MTU;
+    for (int i = 0; i < f->t->link_count; i++)
+        if (f->t->ifaces[f->t->links[i].a].lan == f->t->ifaces[iface].lan)
+            mtu = least_mtu(least_mtu(mtu, &f->links[i][0]), &f->links[i][1]);
+    f->dhcp[iface]->mtu = (unsigned)mtu;
     size_t length = mcf_dhcp_handle(f->dhcp[iface], message, n, reserved, f->now, udp + 8, &to);
     if (!length)
         return;
@@ -438,6 +511,55 @@ static dns_client *find_dns_client(mcf_fabric *f, uint32_t ip, int port)
     return &f->dns[(ip * 31u + (uint32_t)port) % DNS_CLIENTS];
 }
 
+static void to_router(mcf_fabric *f, int device, int iface, uint8_t *p, size_t n);
+
+/* Keeps a piece of a ping, and answers the ping once it is whole. */
+static void assemble(mcf_fabric *f, int device, int iface, const uint8_t *p, size_t n)
+{
+    size_t header = (size_t)(p[14] & 15) * 4, length = n - MCF_ETH - header;
+    uint32_t bits = mcf_get16(p + 20), source = mcf_get32(p + 26), dest = mcf_get32(p + 30), id = mcf_get16(p + 18);
+    size_t at = (bits & 0x1FFF) * 8;
+    assembly *a = NULL;
+    int slot = -1;
+    if (!length || at + length > 65535 - MCF_IP_HEADER || (bits & 0x2000 && length % 8))
+        return;
+    for (int i = 0; i < ASSEMBLIES && !a; i++) {
+        assembly *x = f->assemblies[i];
+        if (x && x->used && x->device == device && x->source == source && x->dest == dest && x->id == id &&
+            f->now - x->since < ASSEMBLY_MS)
+            a = x;
+        else if (!x || (!x->busy && (slot < 0 || (f->assemblies[slot] && (!x->used || x->since < f->assemblies[slot]->since)))))
+            slot = i;
+    }
+    if (!a) {
+        if (slot < 0 || (!f->assemblies[slot] && !(f->assemblies[slot] = calloc(1, sizeof *a))))
+            return;
+        a = f->assemblies[slot];
+        memset(a, 0, offsetof(assembly, packet));
+        a->used = 1;
+        a->device = device;
+        a->source = source;
+        a->dest = dest;
+        a->id = id;
+        a->since = f->now;
+    }
+    if (a->busy)
+        return;
+    memcpy(a->packet + MCF_ETH + MCF_IP_HEADER + at, p + MCF_ETH + header, length);
+    for (size_t b = at / 8; b < (at + length + 7) / 8; b++) {
+        a->blocks += !a->have[b];
+        a->have[b] = 1;
+    }
+    if (!(bits & 0x2000))
+        a->total = at + length;
+    if (!a->total || a->blocks != (a->total + 7) / 8)
+        return;
+    mcf_ip_header(a->packet, p, p + 6, MCF_ICMP, source, dest, a->total);
+    a->busy = 1; /* the answer can lead back here */
+    to_router(f, device, iface, a->packet, MCF_ETH + MCF_IP_HEADER + a->total);
+    a->busy = a->used = 0;
+}
+
 /* A packet addressed to the router itself. */
 static void to_router(mcf_fabric *f, int device, int iface, uint8_t *p, size_t n)
 {
@@ -445,7 +567,11 @@ static void to_router(mcf_fabric *f, int device, int iface, uint8_t *p, size_t n
     uint32_t source = mcf_get32(p + 26), dest = mcf_get32(p + 30);
     int fragment = mcf_get16(p + 20) & 0x3FFF;
     if (p[23] == MCF_ICMP) {
-        if (fragment || n < l4 + 8 || mcf_checksum(mcf_sum(0, p + l4, n - l4)) != 0)
+        if (fragment) {
+            assemble(f, device, iface, p, n);
+            return;
+        }
+        if (n < l4 + 8 || mcf_checksum(mcf_sum(0, p + l4, n - l4)) != 0)
             return;
         if (p[l4] != 8) {
             hear_answer(f, device, p, n, l4);
@@ -531,10 +657,8 @@ forward:
     mcf_put16(p + 24, mcf_checksum(mcf_sum(0, p + MCF_ETH, header)));
     if (away == device)
         f->callbacks.to_internet(f->context, device, p, n);
-    else if (is_backbone(f, device) && from >= 0 && from != out)
-        cross_backbone(f, from, out, p, n);
     else
-        send_to_neighbor(f, way.iface, way.via, p, n);
+        send_on(f, device, from, way.iface, way.via, p, n);
 }
 
 /* A packet has crossed the backbone to a region. */
@@ -592,7 +716,7 @@ static void router_frame(mcf_fabric *f, int iface, const uint8_t *frame, size_t 
     else if (own_address(f, i->device, dest)) {
         int out = iface_toward(f, i->device, dest);
         if (is_backbone(f, i->device) && out != iface)
-            cross_backbone(f, iface, out, p, n); /* a gateway is in its region */
+            send_on(f, i->device, iface, out, 0, p, n); /* a gateway is in its region */
         else
             to_router(f, i->device, iface, p, n);
     }
@@ -683,6 +807,8 @@ void mcf_fabric_free(mcf_fabric *f)
     }
     for (int i = 0; i < f->t->iface_count; i++)
         free(f->dhcp[i]);
+    for (int i = 0; i < ASSEMBLIES; i++)
+        free(f->assemblies[i]);
     mcf_shaper_free(&f->shaper);
     mcf_routing_free(f->routing);
     free(f->paths);
@@ -693,9 +819,15 @@ void mcf_fabric_from_host(mcf_fabric *f, int iface, const uint8_t *frame, size_t
 {
     mcf_host_status *h = &f->hosts[iface];
     set_time(f, now);
-    if (n < MCF_ETH || n > MCF_ETH_MAX)
+    if (n < MCF_ETH)
         return;
     h->frames_in++;
+    if (n > MCF_ETH_MAX) { /* its MTU was set higher than any here */
+        mcf_pipe *pipe = mcf_fabric_link(f, iface);
+        if (pipe)
+            pipe->dropped++;
+        return;
+    }
     if (!(frame[6] & 1)) {
         if (memcmp(h->mac, frame + 6, 6) != 0)
             h->ip = 0;

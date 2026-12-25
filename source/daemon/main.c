@@ -189,8 +189,8 @@ static void receive(host_port *p)
     mcf_stream_commit(p->in, (size_t)n);
     int64_t now = mcf_clock_ns();
     mcf_frame_result r;
-    while ((r = mcf_stream_peek_frame(p->in, &frame, &length)) == MCF_FRAME_READY) {
-        if (!door_takes(p, frame, length))
+    while ((r = mcf_stream_peek_frame(p->in, &frame, &length)) == MCF_FRAME_READY || r == MCF_FRAME_TOO_BIG) {
+        if (r == MCF_FRAME_TOO_BIG || !door_takes(p, frame, length)) /* the lab counts those that are too big */
             mcf_fabric_from_host(fabric, p->iface, frame, length, now);
         mcf_stream_consume(p->in, MCF_FRAME_HEADER + length);
     }
@@ -546,7 +546,7 @@ static const char *change(mcf_pipe *pipes[2], const mcf_link_settings *original[
             down = 0;
         } else if (!mcf_settings_apply(&s[0], word[i]) || !mcf_settings_apply(&s[1], word[i])) {
             return "a setting is not valid; write settings as in a topology file, such as "
-                   "delay=20ms, loss=1% or bandwidth=10mbps";
+                   "delay=20ms, loss=1%, bandwidth=10mbps or mtu=1400";
         }
     }
     if (delays > 1)

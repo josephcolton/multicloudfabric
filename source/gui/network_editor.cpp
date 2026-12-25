@@ -19,6 +19,7 @@
 #include <QRegularExpressionValidator>
 #include <QScrollArea>
 #include <QShortcut>
+#include <QSpinBox>
 #include <QSplitter>
 #include <QTimer>
 #include <QToolButton>
@@ -700,6 +701,15 @@ QWidget *NetworkEditor::networkPanel()
     form->addRow(hint(design.routing == MCF_BY_LATENCY ? tr("Routers prefer the way with the least delay in total.") :
                       design.routing == MCF_BY_THROUGHPUT ? tr("Routers prefer the way whose slowest link has the most bandwidth.") :
                                                             tr("Routers prefer the way with the fewest routers.")));
+    auto *mtu = new QSpinBox;
+    mtu->setObjectName("networkMtu");
+    mtu->setRange(MCF_LOWEST_MTU, MCF_MTU);
+    mtu->setSuffix(tr(" bytes"));
+    mtu->setKeyboardTracking(false);
+    mtu->setValue(int(design.mtu));
+    mtu->setToolTip(tr("The largest packet that fits through a link. A link can have its own."));
+    connect(mtu, &QSpinBox::valueChanged, this, [this](int value) { change([value](Design &d) { d.mtu = unsigned(value); }); });
+    form->addRow(tr("MTU:"), mtu);
     layout->addWidget(hint(tr("Choose a device or link in the drawing to see its settings.\n\nTo connect devices, press "
                               "Link and drag from one to another. They get addresses by themselves.\n\nTo remove a link, right-click it, or click it "
                               "and press Delete.")));
@@ -852,7 +862,7 @@ QWidget *NetworkEditor::linkPanel(const Design::Link &link)
     layout->addWidget(heading(tr("Link")));
     layout->addWidget(hint(tr("%1 to %2").arg(design.find(link.end[0].device)->label, design.find(link.end[1].device)->label)));
     const int id = link.id;
-    auto *form = new LinkForm;
+    auto *form = new LinkForm(design.mtu);
     form->display(now);
     connect(form, &LinkForm::changed, this, [=, this](const QString &name, const QString &value) {
         change([&](Design &d) { d.setLink(id, name, value); });

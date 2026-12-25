@@ -109,6 +109,14 @@ int main(int argc, char **argv)
     bad(G H "[layout]\na|1\n", "write a place");
     bad(G H "[layout]\na|1|-1\n", "write a place");
     bad(G H "[layout]\na|1|2x\n", "write a place");
+    CHECK(mcf_topology_parse(t, G "mtu=1400\n" H "[links]\na.int1|b.int1\n") && t->links[0].settings.mtu == 1400);
+    CHECK(mcf_topology_parse(t, G H "[links]\na.int1|b.int1|mtu=576\n") && t->mtu == 1500 && t->links[0].settings.mtu == 576);
+    CHECK(!t->links[0].settings.impaired);
+    mcf_settings_format(shown, sizeof shown, &t->links[0].settings);
+    CHECK(!strcmp(shown, "mtu=576"));
+    bad(G "mtu=1501\n", "line 3: '1501' is not a valid MTU");
+    bad(G "mtu=1400x\n", "not a valid MTU");
+    bad(G H "[links]\na.int1|b.int1|mtu=575\n", "from 576 to 1500");
     bad(G "routing=fast\n", "line 3: 'fast' is not a way");
     bad(E(""), "needs an address");
     bad(E("|dhcp=server"), "not a setting for an echo host");

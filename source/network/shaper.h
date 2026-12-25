@@ -19,7 +19,8 @@ typedef struct {
     mcf_link_settings settings; /* may be changed at any time */
     int down;                   /* as if the cable was cut */
     uint64_t passed, lost, dropped; /* frames: delivered, lost on purpose, or
-                                       dropped because of a full queue or cut */
+                                       dropped because of a full queue, a cut,
+                                       or being too big */
     int64_t free_at, last_due;
     size_t in_flight; /* bytes */
     unsigned frames;

@@ -24,6 +24,7 @@ A topology file describes devices and how they are connected. It is plain text, 
 | `version=1` | Format version. Required. |
 | `name=` | Display name. |
 | `routing=hops`, `routing=latency` or `routing=throughput` | How connected routers choose the way, for the whole network. Default: `hops`. See [Routing](#routing). |
+| `mtu=1400` | The MTU of every link and backbone path that does not set its own, from 576 to 1500. Default: 1500. See [MTU](#mtu). |
 
 ### `[routers]`, `[switches]`, `[hosts]`
 
@@ -113,6 +114,7 @@ Each link is `interface|interface|settings...`. An interface can be used in only
 | `loss=1%` | Packet loss, applied in each direction. |
 | `bandwidth=50mbps` | Rate limit in each direction. Units: `kbps`, `mbps`, `gbps`, or `bandwidth=unlimited`. |
 | `queue=400ms` | The longest a packet may wait for its turn at the rate limit, in each direction. The default is 100 ms. |
+| `mtu=1400` | The largest IP packet, in bytes, in each direction. See [MTU](#mtu). |
 
 - Jitter is uniform, between that much less and that much more than the delay. It never puts packets out of order.
 - The rate counts whole Ethernet frames, so a download measures slightly less than the limit.
@@ -125,6 +127,19 @@ Each link is `interface|interface|settings...`. An interface can be used in only
 Routers and region gateways appear in `traceroute`, in its UDP, ICMP and TCP modes. For an internet address, the lab's router is the first hop, but the internet's own routers do not appear, because MCFabric reaches the internet as an ordinary program. Use `traceroute -I` or `-T` there: the default UDP mode does not reach the destination.
 
 A running network can be changed with `mcfabric-cli link set` and `path set`, using the same settings. That does not change the file.
+
+### MTU
+
+The MTU is the size of the largest IP packet that fits through a link. On real equipment it is a setting of the interfaces at both ends, so set it once for a whole network, with `mtu=` in `[global]`, or for a link between routers.
+
+- **Routers** split a packet that is too big for the next link. If its sender forbids that, as TCP normally does, they answer "fragmentation needed" with the size that fits, and the sender uses smaller packets. Backbones do the same, for the smaller of the path's MTU and the MTU at the region it goes to.
+- **Switches and VMs' own links** drop a packet that is too big without telling anybody, as real ones do. Small packets such as pings then work, while downloads stop. `link show` counts these as dropped.
+- **DHCP** tells VMs the smallest MTU on their network, and Ubuntu uses it. A VM with a fixed address must be told by hand, for example with `sudo ip link set DEVICE mtu 1400`.
+- When a link is changed while the network runs, VMs learn a new MTU only when they renew their address, after up to half an hour, or restart. Routers use the new value at once.
+- Packets from the internet are always split when they are too big, because MCFabric cannot tell the sender.
+- Jumbo frames, which are larger than 1500 bytes, are not supported. If a VM sends one, it is dropped.
+
+To see it work: `tracepath -n ADDRESS` finds the MTU of a path, and `ping -M do -s 1372 ADDRESS` sends 1400-byte packets that must not be split.
 
 ### `[layout]`
 

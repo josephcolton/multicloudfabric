@@ -86,7 +86,7 @@ static void forward(wire_end *from, wire_end *to)
             unplug(from);
             return;
         }
-        if (to->peer == MCF_NO_SOCKET) {
+        if (to->peer == MCF_NO_SOCKET || r == MCF_FRAME_TOO_BIG) {
             from->stats.dropped++;
         } else if (mcf_stream_put_frame(&to->out, frame, length)) {
             to->stats.frames_out++;

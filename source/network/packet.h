@@ -8,7 +8,7 @@
 
 /* Reading and writing packet fields, which are big-endian and unaligned. */
 enum {
-    MCF_ETH = 14, MCF_IP_HEADER = 20, MCF_MTU = 1500, MCF_ETH_MAX = MCF_ETH + MCF_MTU,
+    MCF_ETH = 14, MCF_IP_HEADER = 20, MCF_ETH_MAX = MCF_ETH + 1500,
     MCF_TYPE_IP = 0x0800, MCF_TYPE_ARP = 0x0806,
     MCF_ICMP = 1, MCF_TCP = 6, MCF_UDP = 17
 };
