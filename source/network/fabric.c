@@ -384,12 +384,12 @@ static size_t least_mtu(size_t mtu, const mcf_pipe *pipe)
 }
 
 /* Sends a packet on from a router: out of an interface, or across a backbone to
- * that one. If it is too big, it is split, or its sender is told if it must not be.
+ * that one, or to the internet if 'out' is -1. If it is too big, it is split, or its sender is told if it must not be.
  * What comes from the internet is always split, since its sender cannot be told. */
 static void send_on(mcf_fabric *f, int device, int from, int out, uint32_t via, uint8_t *p, size_t n)
 {
-    int cross = is_backbone(f, device) && from >= 0 && from != out;
-    size_t mtu = least_mtu(MCF_MTU, mcf_fabric_link(f, out));
+    int cross = is_backbone(f, device) && from >= 0 && out >= 0 && from != out;
+    size_t mtu = out < 0 ? MCF_MTU : least_mtu(MCF_HIGHEST_MTU, mcf_fabric_link(f, out));
     if (cross)
         mtu = least_mtu(mtu, mcf_fabric_path(f, from, out));
     size_t header = (size_t)(p[14] & 15) * 4, rest = n - MCF_ETH - header, step = rest;
@@ -415,7 +415,9 @@ static void send_on(mcf_fabric *f, int device, int from, int out, uint32_t via, 
             mcf_put16(q + 24, 0);
             mcf_put16(q + 24, mcf_checksum(mcf_sum(0, q + MCF_ETH, header)));
         }
-        if (cross)
+        if (out < 0)
+            f->callbacks.to_internet(f->context, device, q, MCF_ETH + header + length);
+        else if (cross)
             cross_backbone(f, from, out, q, MCF_ETH + header + length);
         else
             send_to_neighbor(f, out, via, q, MCF_ETH + header + length);
@@ -455,7 +457,7 @@ static void handle_dhcp(mcf_fabric *f, int iface, const uint8_t *message, size_t
             reserved = r->address;
     }
     /* Everybody on a network must use the same size, so the smallest link decides. */
-    size_t mtu = MCF_MTU;
+    size_t mtu = MCF_HIGHEST_MTU;
     for (int i = 0; i < f->t->link_count; i++)
         if (f->t->ifaces[f->t->links[i].a].lan == f->t->ifaces[iface].lan)
             mtu = least_mtu(least_mtu(mtu, &f->links[i][0]), &f->links[i][1]);
@@ -655,10 +657,7 @@ forward:
     p[22]--;
     mcf_put16(p + 24, 0);
     mcf_put16(p + 24, mcf_checksum(mcf_sum(0, p + MCF_ETH, header)));
-    if (away == device)
-        f->callbacks.to_internet(f->context, device, p, n);
-    else
-        send_on(f, device, from, way.iface, way.via, p, n);
+    send_on(f, device, from, away == device ? -1 : way.iface, way.via, p, n);
 }
 
 /* A packet has crossed the backbone to a region. */

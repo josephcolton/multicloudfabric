@@ -16,7 +16,7 @@
 
 enum { DNS = 0xC0000203, CLIENT = 0, SERVER, OTHER, HOSTS, MS = 1000000 };
 
-typedef struct { uint8_t data[1600]; size_t length; int iface; } packet;
+typedef struct { uint8_t data[MCF_ETH_MAX]; size_t length; int iface; } packet;
 static packet last[HOSTS], internet;
 static int received[HOSTS], internet_count, ifaces[HOSTS];
 static mcf_topology *t;
@@ -30,6 +30,7 @@ static uint8_t gateway[2][6]; /* the router's MAC on the server's and client's L
 enum { KEEP = 64 };
 static packet all[KEEP]; /* for the client, while keep_all is on */
 static int all_count, keep_all;
+static uint8_t whole[70000]; /* what a packet carried that came in pieces */
 
 static void to_host(void *context, int iface, const uint8_t *frame, size_t n)
 {
@@ -53,6 +54,10 @@ static void to_internet(void *context, int device, const uint8_t *frame, size_t 
     memcpy(internet.data, frame, n);
     internet.length = n;
     internet_count++;
+    if (keep_all) {
+        CHECK(!mcf_checksum(mcf_sum(0, frame + 14, 20)) && n == 14u + mcf_get16(frame + 16));
+        memcpy(whole + (size_t)(mcf_get16(frame + 20) & 0x1FFF) * 8, frame + 34, n - 34);
+    }
 }
 
 /* Memory whose end is followed by a page that must not be touched, so that
@@ -485,7 +490,6 @@ static void test_tables(void)
 }
 
 static size_t seen_bytes;
-static uint8_t whole[70000];
 /* Sends a ping, and puts together the pieces of what comes back. Returns their number. */
 static int ping_in_pieces(uint32_t to, const uint8_t *mac, size_t payload, uint32_t bits, size_t largest)
 {
@@ -495,7 +499,7 @@ static int ping_in_pieces(uint32_t to, const uint8_t *mac, size_t payload, uint3
     received[CLIENT] = 0;
     seen_bytes = 0;
     for (size_t at = 0; at < total; at += largest) { /* a VM splits what does not fit its own MTU */
-        uint8_t p[1600];
+        uint8_t p[MCF_ETH_MAX + 1000];
         size_t n = total - at < largest ? total - at : largest;
         mcf_ip_header(p, mac, macs[CLIENT], MCF_ICMP, 0x0A000180, to, n);
         mcf_put16(p + 18, 77);
@@ -516,6 +520,28 @@ static int ping_in_pieces(uint32_t to, const uint8_t *mac, size_t payload, uint3
         count++;
     }
     return count;
+}
+
+/* A packet passes many routers, and its answer comes back, all in nested calls. */
+static void test_long_way(void)
+{
+    enum { ROUTERS = 60 };
+    static char text[32768];
+    size_t n = (size_t)snprintf(text, sizeof text, "[global]\nversion=1\nmtu=9000\n[routers]\n");
+#define ADD(...) n += (size_t)snprintf(text + n, sizeof text - n, __VA_ARGS__)
+    for (int i = 0; i < ROUTERS; i++)
+        ADD("r%d|R\n-iface|a|address=10.0.%d.2/24\n-iface|b|address=10.0.%d.1/24\n", i, i, i + 1);
+    ADD("[echo-hosts]\nnear|E\n-iface|x|address=10.0.0.10/24\nfar|E\n-iface|x|address=10.0.%d.10/24\n[links]\n", ROUTERS);
+    ADD("near.x|r0.a\nfar.x|r%d.b\n", ROUTERS - 1);
+    for (int i = 1; i < ROUTERS; i++)
+        ADD("r%d.b|r%d.a\n", i - 1, i);
+#undef ADD
+    mcf_probe r;
+    CHECK(mcf_topology_parse(t, text));
+    start();
+    for (int i = 0; i < 3; i++) /* until the neighbors are known */
+        probe("near", 0x0A00000Au | ROUTERS << 8, 64, &r);
+    CHECK(r.state == MCF_PROBE_REPLY && r.from == (0x0A00000Au | ROUTERS << 8));
 }
 
 /* Links that take only small packets. */
@@ -562,7 +588,7 @@ static void test_mtu(void)
     uint64_t before = wire->dropped;
     all_count = 0;
     CHECK(ping_in_pieces(there, mac, 1381, 0x4000, 9999) == 0 && wire->dropped == before + 1);
-    static uint8_t huge[9014];
+    static uint8_t huge[9015];
     memcpy(huge, p, 60);
     send(CLIENT, huge, sizeof huge);
     CHECK(wire->dropped == before + 2);
@@ -577,6 +603,30 @@ static void test_mtu(void)
     received[CLIENT] = 0;
     mcf_fabric_from_internet(f, device_named("r3"), p, n, now * MS);
     CHECK(received[CLIENT] == 2);
+    /* Jumbo frames stay whole inside, but the internet takes no more than 1500 bytes. */
+    lab(TRIANGLE("mtu=9000", "-iface|w|nat\n", "r1.a|r2.a\nr1.b|r3.a\nr2.b|r3.b\n"));
+    CHECK(dhcp(CLIENT, 1, 0, 0, &given) == 2);
+    for (o = last[CLIENT].data + 42 + 240, told = 0; o < last[CLIENT].data + last[CLIENT].length && *o != 255; o += 2 + o[1])
+        if (*o == 26 && o[1] == 2)
+            told = mcf_get16(o + 2);
+    CHECK(told == 9000);
+    send(CLIENT, p, arp(p, CLIENT, 1, 0x0A000180, 0x0A000101));
+    mac = t->ifaces[mcf_topology_find(t, "r1.lan")].mac;
+    CHECK(probe("r1", there, 64, &r) >= 0 && probe("r1", 0x0A000301, 64, &r) >= 0);
+    all_count = 0;
+    CHECK(ping_in_pieces(there, mac, 8980, 0x4000, 9999) == 1 && whole[0] == 0 && seen_bytes == 8980);
+    all_count = 0;
+    CHECK(ping_in_pieces(there, mac, 20000, 0, 8976) == 3 && whole[0] == 0 && !mcf_checksum(mcf_sum(0, whole, 20000)));
+    internet_count = all_count = 0;
+    CHECK(ping_in_pieces(0x01010101, mac, 8980, 0x4000, 9999) == 1 && whole[0] == 3 && whole[1] == 4 &&
+          mcf_get16(whole + 6) == 1500 && !internet_count);
+    memset(whole, 0, sizeof whole);
+    all_count = 0;
+    CHECK(!ping_in_pieces(0x01010101, mac, 8980, 0, 9999) && internet_count == 7 && internet.length == 14 + 20 + 100);
+    CHECK(whole[0] == 8 && whole[8979] == 0x5A && !mcf_checksum(mcf_sum(0, whole, 8980)));
+    internet_count = 0;
+    ping_in_pieces(0x01010101, mac, 1480, 0x4000, 9999);
+    CHECK(internet_count == 1 && internet.length == 1514);
     keep_all = 0;
 }
 
@@ -1004,6 +1054,7 @@ int main(int argc, char **argv)
     hostile(end);
     test_routing(argv[1], end);
     test_mtu();
+    test_long_way();
     mcf_fabric_free(f);
     free(t);
     FINISH();

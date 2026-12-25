@@ -703,11 +703,12 @@ QWidget *NetworkEditor::networkPanel()
                                                             tr("Routers prefer the way with the fewest routers.")));
     auto *mtu = new QSpinBox;
     mtu->setObjectName("networkMtu");
-    mtu->setRange(MCF_LOWEST_MTU, MCF_MTU);
+    mtu->setRange(MCF_LOWEST_MTU, MCF_HIGHEST_MTU);
     mtu->setSuffix(tr(" bytes"));
     mtu->setKeyboardTracking(false);
     mtu->setValue(int(design.mtu));
-    mtu->setToolTip(tr("The largest packet that fits through a link. A link can have its own."));
+    mtu->setToolTip(tr("The largest packet that fits through a link. A link can have its own. More than 1500 bytes "
+                       "is called a jumbo frame."));
     connect(mtu, &QSpinBox::valueChanged, this, [this](int value) { change([value](Design &d) { d.mtu = unsigned(value); }); });
     form->addRow(tr("MTU:"), mtu);
     layout->addWidget(hint(tr("Choose a device or link in the drawing to see its settings.\n\nTo connect devices, press "

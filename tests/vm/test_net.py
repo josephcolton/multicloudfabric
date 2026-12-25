@@ -9,7 +9,7 @@ routed    docs/examples/small-network.topology: a server and another machine in
 own-dhcp  a LAN whose DHCP server is one of the VMs, as a student would set up
 routers   docs/examples/three-routers.topology, with a VM at Router 1 and the
           internet at Router 3
-mtu       links that take only small packets
+mtu       links that take only small packets, and jumbo frames
 experiment  docs/examples/link_sweep.py: SSH from this computer to the VMs, and a
           test repeated while the link between them changes
 
@@ -154,8 +154,20 @@ check internet download
 ip link set $card mtu 1500; ip route flush cache
 check silent silent 1500 10.0.1.10
 ip link set $card mtu 9000; ip route flush cache
-check jumbo silent 9000 10.0.1.10
+check too-big silent 9000 10.0.1.10
 check still ping -c2 -W1 10.0.1.10
+say END
+""".replace("SIZE", str(SIZE)).replace("NAME", NAME)
+JUMBO = PRELUDE + r"""
+fits() { ping -c2 -W2 -M do -s $(($1-28)) $2 | grep -o "2 received"; }
+told() { ping -c1 -W2 -M do -s 8000 91.189.92.22 | grep -o "Frag needed.*mtu = 1500"; }
+download() { curl -sSL --max-time 60 -r 0-$((SIZE-1)) https://cloud-images.ubuntu.com/releases/26.04/release/NAME | sha256sum | cut -c1-64; }
+check address address
+check dhcp grep -x 9000 /sys/class/net/$(ip -o route show default | awk '{print $5; exit}')/mtu
+check near fits 9000 10.0.1.10
+check far fits 9000 10.0.3.10
+check told told
+check internet download
 say END
 """.replace("SIZE", str(SIZE)).replace("NAME", NAME)
 
@@ -343,7 +355,7 @@ def routers():
 def mtu():
     global NET
     NET = "mtu"
-    text = (ROOT / "docs" / "examples" / "three-routers.topology").read_text()
+    example = text = (ROOT / "docs" / "examples" / "three-routers.topology").read_text()
     for old, new in (("version=1", "version=1\nmtu=1400"), ("r1.int3|r3.int2", "r1.int3|r3.int2|mtu=1300"),
                      ("-iface|int3|address=10.0.23.2/30", "-iface|int3|address=10.0.23.2/30\n-iface|int4|nat"),
                      ("[links]", "[hosts]\nclient|Client\n-iface|int1\n\n[links]\nclient.int1|s1.intX")):
@@ -359,9 +371,26 @@ def mtu():
     with open(IMAGE, "rb") as f:
         assert hashlib.sha256(f.read(SIZE)).hexdigest() in found["internet"]
     step("large packets were split, refused or dropped where they should be, and downloads worked")
-    cli("link", "set", NET, "r1.int3", "mtu=9000", ok=False, says="not valid")
+    cli("link", "set", NET, "r1.int3", "mtu=9001", ok=False, says="not valid")
     cli("link", "set", NET, "r1.int3", "mtu=1200")
     assert "mtu=1200" in cli("link", "show", NET)
+    cli("vm", "stop", "sizer")
+    cli("net", "stop", NET)
+
+    NET = "jumbo"
+    text = example.replace("version=1", "version=1\nmtu=9000").replace(
+        "-iface|int3|address=10.0.23.2/30", "-iface|int3|address=10.0.23.2/30\n-iface|int4|nat").replace(
+        "[links]", "[hosts]\nclient|Client\n-iface|int1\n\n[links]\nclient.int1|s1.intX")
+    file = HOME / "jumbo.topology"
+    file.write_text(text)
+    cli("net", "start", str(file))
+    make("jumper", JUMBO)
+    cli("net", "attach", NET, "client", "jumper")
+    cli("vm", "start", "jumper", "--headless")
+    found = results("jumper")
+    with open(IMAGE, "rb") as f:
+        assert hashlib.sha256(f.read(SIZE)).hexdigest() in found["internet"]
+    step("jumbo frames stayed whole inside the network, and the internet still worked")
 
 
 def experiment():
@@ -451,13 +480,13 @@ if len(sys.argv) == 1:
 
 PART = sys.argv[1]
 HOME = BASE / "runs" / f"net-{PART}"
-VMS = ("ada", "web1", "bob", "dhcp-server", "dhcp-client", "walker", "sizer")
+VMS = ("ada", "web1", "bob", "dhcp-server", "dhcp-client", "walker", "sizer", "jumper")
 
 
 def stop_all():
     for vm in VMS:
         subprocess.run([str(CLI), "--home", str(HOME), "vm", "stop", vm], capture_output=True)
-    for net in ("small-network", "own-dhcp", "routers", "mtu"):
+    for net in ("small-network", "own-dhcp", "routers", "mtu", "jumbo"):
         subprocess.run([str(CLI), "--home", str(HOME), "net", "stop", net], capture_output=True)
 
 
