@@ -161,7 +161,7 @@ void NetworkCanvas::paintEvent(QPaintEvent *)
         box.chosen = d.id == chosen || d.id == linkFrom;
         box.lines = {d.label.isEmpty() ? d.name : d.label, typeName(d.type)};
         for (const Design::Iface &i : d.ifaces) {
-            if (isSimulated(d.type))
+            if (d.type == MCF_TEST)
                 box.lines.append(i.address.section('/', 0, 0));
             if (i.nat)
                 box.lines.append(tr("Internet"));
@@ -348,16 +348,14 @@ NetworkEditor::NetworkEditor(const QString &network, const Design &d, const QMap
     };
     auto *tools = new QHBoxLayout;
     for (auto [type, name] : {std::pair(MCF_ROUTER, "addRouter"), {MCF_SWITCH, "addSwitch"},
-                              {MCF_HOST, "addHost"}, {MCF_ECHO, "addEcho"}, {MCF_TRAFFIC, "addTraffic"}}) {
+                              {MCF_HOST, "addHost"}, {MCF_TEST, "addTest"}}) {
         auto *b = new DeviceButton(type, typeName(type));
         b->setIcon(deviceIcon(type));
         b->setIconSize({IconSize, IconSize});
         b->setObjectName(name);
         b->setToolTip(type == MCF_HOST ? tr("A place for a virtual machine. Drag it to the drawing, or press it.") :
-                      type == MCF_ECHO ? tr("Answers ping and traceroute, without a virtual machine. Drag it to the "
-                                            "drawing, or press it.") :
-                      type == MCF_TRAFFIC ? tr("Sends and counts traffic, without a virtual machine. Drag it to the "
-                                               "drawing, or press it.") : tr("Drag it to the drawing, or press it."));
+                      type == MCF_TEST ? tr("Answers ping, and sends and counts traffic, without a virtual machine. Drag it to the "
+                                            "drawing, or press it.") : tr("Drag it to the drawing, or press it."));
         connect(b, &QPushButton::clicked, this, [this, type] { add(type, canvas->freeSpot()); });
         tools->addWidget(b);
     }
@@ -421,7 +419,7 @@ NetworkEditor::NetworkEditor(const QString &network, const Design &d, const QMap
     });
     connect(canvas, &NetworkCanvas::linkWanted, this, &NetworkEditor::link);
     connect(canvas, &NetworkCanvas::deviceDropped, this, [this](int type, const QPoint &at) {
-        if (type == MCF_ROUTER || type == MCF_SWITCH || type == MCF_HOST || isSimulated(mcf_device_type(type)))
+        if (type == MCF_ROUTER || type == MCF_SWITCH || type == MCF_HOST || mcf_device_type(type) == MCF_TEST)
             add(mcf_device_type(type), at);
     });
     connect(canvas, &NetworkCanvas::deleteWanted, this, [this] { remove(canvas->selected()); });
@@ -480,9 +478,9 @@ void NetworkEditor::refresh()
     message->setStyleSheet(note.isEmpty() && problem.isEmpty() ? QString() :
                            "background: #fff3cd; color: #4d3800; padding: 4px;");
     saveButton->setEnabled(changed && problem.isEmpty());
-    bool echo = std::any_of(design.devices.cbegin(), design.devices.cend(),
-                            [](const Design::Device &d) { return isSimulated(d.type); });
-    startButton->setText(echo ? tr("Save, start and &test") : tr("Save and sta&rt"));
+    bool tests = std::any_of(design.devices.cbegin(), design.devices.cend(),
+                            [](const Design::Device &d) { return d.type == MCF_TEST; });
+    startButton->setText(tests ? tr("Save, start and &test") : tr("Save and sta&rt"));
     startButton->setEnabled(problem.isEmpty() && !design.devices.isEmpty());
     undoButton->setEnabled(!done.isEmpty());
     redoButton->setEnabled(!undone.isEmpty());
@@ -788,7 +786,7 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
             markOpen();
         });
         layout->addWidget(box);
-        if (d.type == MCF_ROUTER || isSimulated(d.type)) {
+        if (d.type == MCF_ROUTER || d.type == MCF_TEST) {
             bool router = d.type == MCF_ROUTER;
             box->form->addRow(tr("Address:"), textField(i->address, qPrintable("address-" + i->name), addressText_, 18,
                                                         [=, this](const QString &text) {
@@ -835,7 +833,7 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
         box->form->addRow(buttons);
     }
 
-    if (d.type == MCF_TRAFFIC)
+    if (d.type == MCF_TEST)
         trafficBoxes(d, layout);
 
     /* The same as the Link tool, for those who do not use a mouse. */
@@ -859,7 +857,7 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
     return w;
 }
 
-/* What a traffic host sends, and where it listens, each in a box. */
+/* What a test host sends, and where it listens, each in a box. */
 void NetworkEditor::trafficBoxes(const Design::Device &d, QVBoxLayout *layout)
 {
     const int device = d.id;
@@ -908,7 +906,7 @@ void NetworkEditor::editFlow(int device, int at)
         if (i != at)
             taken.append(d->flows[i].words.value(0));
     QList<FlowTarget> targets;
-    for (mcf_device_type type : {MCF_TRAFFIC, MCF_HOST, MCF_ECHO, MCF_ROUTER})
+    for (mcf_device_type type : {MCF_TEST, MCF_HOST, MCF_ROUTER})
         for (const Design::Device &x : std::as_const(design.devices))
             for (const Design::Iface &i : x.type == type && x.id != device ? x.ifaces : QList<Design::Iface>()) {
                 const bool several = type == MCF_HOST && x.ifaces.size() > 1; /* each has its own VM */

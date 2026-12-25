@@ -105,9 +105,9 @@ if(MCF_GUI)
   target_link_libraries(mcfabric-ui PUBLIC mcfabric Qt6::Widgets Qt6::Concurrent)
   qt_add_resources(mcfabric-ui icons PREFIX /icons BASE source/gui/icons FILES
     source/gui/icons/router.png source/gui/icons/switch.png source/gui/icons/host.png
-    source/gui/icons/echo.png source/gui/icons/link.png
+    source/gui/icons/test.png source/gui/icons/link.png
     source/gui/icons/ping.png source/gui/icons/tcp.png source/gui/icons/trace.png source/gui/icons/routes.png
-    source/gui/icons/traffic.png source/gui/icons/flows.png
+    source/gui/icons/flows.png
     source/gui/icons/arp.png source/gui/icons/mac.png
     source/gui/icons/start.png source/gui/icons/shutdown.png source/gui/icons/poweroff.png
     source/gui/icons/settings.png source/gui/icons/more.png source/gui/icons/create.png)

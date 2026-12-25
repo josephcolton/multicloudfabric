@@ -51,14 +51,14 @@ static const char usage[] =
     "                              port: ssh -p PORT USER@127.0.0.1. It does not use the\n"
     "                              network's links, so their settings do not slow it down\n"
     "  net ping NETWORK FROM TARGET\n"
-    "                              ping an address or device from an echo host or router\n"
+    "                              ping an address or device from a test host or router\n"
     "  net tcpping NETWORK FROM TARGET [PORT]\n"
     "                              measure how long a TCP port takes to answer: the time from\n"
     "                              SYN to the answer, open or closed. Without PORT, 22,\n"
     "                              which is SSH\n"
     "  net trace NETWORK FROM TARGET\n"
     "                              show the routers on the way, like traceroute\n"
-    "  net routes NETWORK DEVICE   show the routing table of a router or echo host\n"
+    "  net routes NETWORK DEVICE   show the routing table of a router or test host\n"
     "  net arp NETWORK DEVICE      show its ARP table: the MAC address of each neighbor\n"
     "  net macs NETWORK SWITCH     show which MAC addresses are at each port of a switch\n"
     "  net clear NETWORK DEVICE    empty the ARP or MAC address table\n"
@@ -72,15 +72,15 @@ static const char usage[] =
     "  path set NETWORK REGION REGION CHANGE...\n"
     "                              the same between two regions of a backbone\n";
 static const char more_usage[] = /* a compiler need not take longer strings */
-    "  traffic show NETWORK        show what traffic hosts send and count\n"
+    "  traffic show NETWORK        show what test hosts send and count\n"
     "  traffic send NETWORK HOST NAME TO udp|tcp|icmp [SETTING...]\n"
-    "                              add or change a stream of packets from a traffic host to\n"
+    "                              add or change a stream of packets from a test host to\n"
     "                              TO, a device or address in the network. A setting is\n"
     "                              rate=5mbps, total=100mb or size=1000; with UDP and TCP\n"
     "                              port=5001 or from-port=6000; and with TCP cc=cubic,\n"
     "                              cc=reno or cc=tahoe, its congestion control\n"
     "  traffic listen NETWORK HOST udp|tcp PORT\n"
-    "                              count what comes to a port of a traffic host\n"
+    "                              count what comes to a port of a test host\n"
     "  traffic start NETWORK [HOST [NAME]]\n"
     "  traffic stop NETWORK [HOST [NAME]]\n"
     "                              start or stop all, those of a host, or one, naming a\n"
@@ -386,9 +386,9 @@ static void print_host(void *context, char *line)
             strcpy(vm, "-");
         /* The address stays last, where scripts look for it. */
         printf("%-22s %-22s %-16s %-10s %8s  %s\n", field[1], field[2], vm, field[3], field[8], field[4]);
-    } else if (n == 4 && (!strcmp(field[0], "echo") || !strcmp(field[0], "traffic"))) {
+    } else if (n == 4 && !strcmp(field[0], "test")) {
         printf("%-22s %-22s %-16s %-10s %8s  %s\n", field[1], field[2],
-               field[0][0] == 'e' ? "(echo host)" : "(traffic host)", "connected", "-", field[3]);
+               "(test host)", "connected", "-", field[3]);
     } else if (n == 3 && !strcmp(field[0], "ssh")) {
         printf("%-22s SSH from this computer: 127.0.0.1 port %s\n", "", field[2]);
     }
@@ -603,7 +603,7 @@ static void print_learned(void *context, char *line)
 
 static int check_topology(const char *file)
 {
-    static const char *const kinds[] = {"router", "switch", "host", "backbone", "region", "echo", "traffic"};
+    static const char *const kinds[] = {"router", "switch", "host", "backbone", "region", "test"};
     mcf_topology *t = malloc(sizeof *t);
     char id[MCF_NAME], ip[16];
     int ok = t != NULL, titled = 0;

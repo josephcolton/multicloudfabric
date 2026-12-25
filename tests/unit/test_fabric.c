@@ -385,7 +385,7 @@ static void test_backbone(void)
           mcf_get32(last[SOURCE].data + 26) == address[RELAY] - 9);
 }
 
-/* A ping from an echo host. Returns the round trip in microseconds, or -1. */
+/* A ping from a test host. Returns the round trip in microseconds, or -1. */
 static int probe_port; /* 0 for a ping */
 static int64_t probe(const char *from, uint32_t to, int ttl, mcf_probe *result)
 {
@@ -459,9 +459,9 @@ static void test_tables(void)
     static mcf_learned e[MCF_MAX_LEARNED];
     static mcf_route_entry routes[MCF_MAX_IFACES + 1];
     mcf_probe r;
-    int echo1 = device_named("echo1"), s1 = device_named("s1"), r1 = device_named("r1");
+    int echo1 = device_named("test1"), s1 = device_named("s1"), r1 = device_named("r1");
     CHECK(!mcf_fabric_learned(f, echo1, e) && !mcf_fabric_learned(f, s1, e) && !mcf_fabric_learned(f, r1, e));
-    CHECK(probe("echo1", 0x0A00020A, 64, &r) == 0 && r.state == MCF_PROBE_REPLY);
+    CHECK(probe("test1", 0x0A00020A, 64, &r) == 0 && r.state == MCF_PROBE_REPLY);
     CHECK(mcf_fabric_learned(f, echo1, e) == 1 && e[0].ip == 0x0A000101 && e[0].known &&
           !memcmp(e[0].mac, t->ifaces[mcf_topology_find(t, "r1.int1")].mac, 6));
     CHECK(mcf_fabric_learned(f, r1, e) == 2 && e[0].ip == 0x0A00010A && e[1].ip == 0x0A000C02 &&
@@ -470,13 +470,13 @@ static void test_tables(void)
     mcf_fabric_forget(f, s1);
     mcf_fabric_forget(f, echo1);
     CHECK(!mcf_fabric_learned(f, s1, e) && !mcf_fabric_learned(f, echo1, e) && mcf_fabric_learned(f, r1, e) == 2);
-    CHECK(probe("echo1", 0x0A00020A, 64, &r) == 0 && mcf_fabric_learned(f, echo1, e) == 1); /* it asks again */
+    CHECK(probe("test1", 0x0A00020A, 64, &r) == 0 && mcf_fabric_learned(f, echo1, e) == 1); /* it asks again */
     /* While nobody answers, the entry has no MAC address, and then it goes. */
     mcf_fabric_probe(f, echo1, 0x0A000163, 64, 0, now * MS);
     CHECK(mcf_fabric_learned(f, echo1, e) == 2 && e[1].ip == 0x0A000163 && !e[1].known);
     mcf_fabric_forget(f, echo1); /* with a packet waiting */
     CHECK(!mcf_fabric_learned(f, echo1, e));
-    probe("echo1", 0x0A000163, 64, &r);
+    probe("test1", 0x0A000163, 64, &r);
     CHECK(r.state == MCF_PROBE_UNREACHABLE && !mcf_fabric_learned(f, echo1, e));
     /* A switch forgets after five minutes. */
     CHECK(mcf_fabric_learned(f, s1, e) == 2);
@@ -487,7 +487,7 @@ static void test_tables(void)
           routes[0].network == 0x0A000100 && routes[0].mask == 0xFFFFFF00);
     CHECK(has_route("r1", 0x0A000100, "int1", 0, 0, 0, 0) && has_route("r1", 0x0A000200, "int2", 0x0A000C02, 1, 0, 0));
     CHECK(mcf_fabric_routes(f, echo1, routes) == 2 && routes[0].direct && !routes[1].mask);
-    CHECK(has_route("echo1", 0, "int1", 0x0A000101, -1, 0, 0));
+    CHECK(has_route("test1", 0, "int1", 0x0A000101, -1, 0, 0));
     CHECK(!mcf_fabric_routes(f, s1, routes));
 }
 
@@ -561,7 +561,7 @@ static void test_tcp_probe(void)
     }
     probe_port = 22;
     CHECK(probe("e1", 0x0A000201, 64, &r) >= 0 && r.state == MCF_PROBE_REFUSED && r.from == 0x0A000201);
-    /* the far side of that router, and an echo host */
+    /* the far side of that router, and a test host */
     CHECK(probe("e1", 0x0A001701, 64, &r) >= 0 && r.state == MCF_PROBE_REFUSED && r.from == 0x0A001701);
     CHECK(probe("r2", 0x0A00010A, 64, &r) >= 0 && r.state == MCF_PROBE_REFUSED && r.from == 0x0A00010A);
     CHECK(probe("e1", 0x0A000201, 1, &r) >= 0 && r.state == MCF_PROBE_EXPIRED && r.from == 0x0A000101);
@@ -691,12 +691,12 @@ static void test_routing(const char *folder, uint8_t *end)
     size_t n;
     uint32_t given;
 
-    /* The example: every echo host reaches every other through two routers. */
+    /* The example: every test host reaches every other through two routers. */
     snprintf(path, sizeof path, "%s/three-routers.topology", folder);
     CHECK(mcf_topology_load(t, path));
     start();
     test_tables();
-    static const char *const echo[3] = {"echo1", "echo2", "echo3"};
+    static const char *const echo[3] = {"test1", "test2", "test3"};
     for (uint32_t a = 0; a < 3; a++)
         for (uint32_t b = 0; b < 3; b++) {
             uint32_t to = 0x0A00010A + b * 256;
@@ -704,13 +704,13 @@ static void test_routing(const char *folder, uint8_t *end)
             if (a != b)
                 CHECK(hop(echo[a], to, 1, 0x0A000101 + a * 256) && !hop(echo[a], to, 2, to) && hop(echo[a], to, 3, to));
         }
-    CHECK(hop("echo1", 0x0A00020A, 2, 0x0A000C02)); /* Router 2, by its side of the link */
-    CHECK(hop("echo1", 0x0A001701, 64, 0x0A001701)); /* any address of a router answers */
-    probe("echo1", 0x0A000901, 64, &r); /* no such network */
+    CHECK(hop("test1", 0x0A00020A, 2, 0x0A000C02)); /* Router 2, by its side of the link */
+    CHECK(hop("test1", 0x0A001701, 64, 0x0A001701)); /* any address of a router answers */
+    probe("test1", 0x0A000901, 64, &r); /* no such network */
     CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 0 && r.from == 0x0A000101);
-    probe("echo1", 0x0A000263, 64, &r); /* nobody there: Router 2 says so */
+    probe("test1", 0x0A000263, 64, &r); /* nobody there: Router 2 says so */
     CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 1 && r.from == 0x0A000C02);
-    probe("echo1", 0x0A000163, 64, &r); /* the same on its own network */
+    probe("test1", 0x0A000163, 64, &r); /* the same on its own network */
     CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 1 && r.from == 0x0A00010A);
 
     /* Routers can ping too, using the address of the side that leads there. */
@@ -798,7 +798,7 @@ static void test_routing(const char *folder, uint8_t *end)
         CHECK(mcf_fabric_probe_result(f).state == MCF_PROBE_REPLY && mcf_fabric_probe_result(f).from == 0x01010101);
     }
 
-    /* A VM uses an echo host: ping, and traceroute with UDP or TCP. */
+    /* A VM uses a test host: ping, and traceroute with UDP or TCP. */
     mac = t->ifaces[mcf_topology_find(t, "e1")].mac;
     clear();
     send(CLIENT, p, arp(p, CLIENT, 1, 0x0A000180, 0x0A00010A));
@@ -820,7 +820,7 @@ static void test_routing(const char *folder, uint8_t *end)
     send(CLIENT, p, ip(p, CLIENT, mac, MCF_ICMP, 0x0A000180, 0x0A0001FF, 0, 64));
     CHECK(received[CLIENT] == 4);
 
-    /* Damaged packets, also to the echo host and while it waits for an answer. */
+    /* Damaged packets, also to the test host and while it waits for an answer. */
     memcpy(gateway[0], mac, 6);
     memcpy(gateway[1], mac, 6);
     for (int i = 0; end && i < 200000; i++) {

@@ -20,7 +20,7 @@ typedef struct {
 
 mcf_routing *mcf_routing_new(const mcf_topology *t);
 void mcf_routing_free(mcf_routing *r);
-/* The way from a router, backbone or echo host to an address in the lab. */
+/* The way from a router, backbone or test host to an address in the lab. */
 mcf_route mcf_routing_find(const mcf_routing *r, int device, uint32_t ip);
 /* The nearest router with internet access, or -1. If that is another router,
  * 'way' is the way there. */

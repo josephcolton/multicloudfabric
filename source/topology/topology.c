@@ -118,11 +118,6 @@ int mcf_topology_peer(const mcf_topology *t, int iface)
     return t->links[link].a == iface ? t->links[link].b : t->links[link].a;
 }
 
-int mcf_is_simulated(const mcf_topology *t, int device)
-{
-    return t->devices[device].type == MCF_ECHO || t->devices[device].type == MCF_TRAFFIC;
-}
-
 int mcf_is_router(const mcf_topology *t, int device)
 {
     return t->devices[device].type == MCF_ROUTER || t->devices[device].type == MCF_BACKBONE;
@@ -293,8 +288,8 @@ static int parse_router_iface(parser *p, mcf_iface *f, const char *full_name, in
     return 1;
 }
 
-/* An echo or traffic host is simulated, so its address is in the file. */
-static int parse_echo_iface(parser *p, mcf_iface *f, const char *full_name, char **field, int count)
+/* A test host is simulated, so its address is in the file. */
+static int parse_test_iface(parser *p, mcf_iface *f, const char *full_name, char **field, int count)
 {
     uint8_t hash[32];
     for (int k = 2; k < count; k++) {
@@ -302,13 +297,13 @@ static int parse_echo_iface(parser *p, mcf_iface *f, const char *full_name, char
             if (!parse_address(p, f, field[k] + 8))
                 return 0;
         } else if (strncmp(field[k], "gateway=", 8) != 0) {
-            return fail(p, "'%s' is not a setting for an echo host or traffic host", field[k]);
+            return fail(p, "'%s' is not a setting for a test host", field[k]);
         } else if (!parse_ip(field[k] + 8, &f->gateway) || !f->gateway) {
             return fail(p, "'%s' is not a valid address", field[k] + 8);
         }
     }
     if (!f->address)
-        return fail(p, "an echo host or traffic host needs an address, like address=192.168.0.10/24");
+        return fail(p, "a test host needs an address, like address=192.168.0.10/24");
     if (f->gateway && ((f->gateway ^ f->address) & f->mask || f->gateway == f->address))
         return fail(p, "the gateway must be another address in the same subnet");
     mcf_sha256(full_name, strlen(full_name), hash);
@@ -326,9 +321,9 @@ static int parse_iface(parser *p, int device, char **field, int count)
                     MCF_IFACE_NAME - 1);
     if (find_iface(t, device, field[1]) >= 0)
         return fail(p, "'%s' already has an interface named '%s'", t->devices[device].name, field[1]);
-    for (int k = 0; mcf_is_simulated(t, device) && k < t->iface_count; k++)
+    for (int k = 0; t->devices[device].type == MCF_TEST && k < t->iface_count; k++)
         if (t->ifaces[k].device == device)
-            return fail(p, "an echo host or traffic host has only one interface");
+            return fail(p, "a test host has only one interface");
     int i = add_iface(p, device, field[1]);
     if (i < 0)
         return 0;
@@ -336,11 +331,11 @@ static int parse_iface(parser *p, int device, char **field, int count)
     n = strlen(f->name);
     if (t->devices[device].type == MCF_SWITCH && n > 1 && f->name[n - 1] == 'X')
         f->wildcard = 1;
-    if (mcf_is_router(t, device) || mcf_is_simulated(t, device)) {
+    if (mcf_is_router(t, device) || t->devices[device].type == MCF_TEST) {
         char name[MCF_DEVICE_NAME + MCF_IFACE_NAME + 1];
         snprintf(name, sizeof name, "%s.%s", t->devices[device].name, f->name);
-        if (mcf_is_simulated(t, device))
-            return parse_echo_iface(p, f, name, field, count);
+        if (t->devices[device].type == MCF_TEST)
+            return parse_test_iface(p, f, name, field, count);
         return parse_router_iface(p, f, name, 0, field, count);
     }
     if (count > 2)
@@ -897,8 +892,9 @@ static int parse_layout(parser *p, char **field, int count)
  * reservations and paths. */
 static int parse_line(parser *p, int pass, char *section, int *device, char *line)
 {
-    static const char *const kinds[] = {"routers", "switches", "hosts", "backbones", "echo-hosts", "traffic-hosts"};
-    static const mcf_device_type types[] = {MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_ECHO, MCF_TRAFFIC};
+    static const char *const kinds[] = {"routers", "switches", "hosts", "backbones", "test-hosts",
+                                         "echo-hosts", "traffic-hosts"}; /* what they were called before */
+    static const mcf_device_type types[] = {MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_TEST, MCF_TEST, MCF_TEST};
     enum { KINDS = sizeof kinds / sizeof *kinds };
     mcf_topology *t = p->t;
     char *field[MAX_FIELDS + 1];
@@ -982,9 +978,9 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
         return pass != 0 || parse_iface(p, *device, field, count);
     if (!strcmp(field[0], "-reserve") && (type == MCF_ROUTER || type == MCF_BACKBONE))
         return pass != 2 || parse_reservation(p, *device, field, count);
-    if (type == MCF_TRAFFIC && !strcmp(field[0], "-send"))
+    if (type == MCF_TEST && !strcmp(field[0], "-send"))
         return pass != 0 || parse_stream(p, *device, field, count);
-    if (type == MCF_TRAFFIC && !strcmp(field[0], "-listen"))
+    if (type == MCF_TEST && !strcmp(field[0], "-listen"))
         return pass != 0 || parse_listener(p, *device, field, count);
     return fail(p, "'%s' is not a setting for this kind of device", field[0]);
 }
@@ -1016,8 +1012,8 @@ static int check_neighbor(parser *p, int i, int k)
     return 1;
 }
 
-/* Echo and traffic hosts use the router on their network, unless they name a gateway. */
-static int check_echo(parser *p, int i)
+/* Test hosts use the router on their network, unless they name a gateway. */
+static int check_test(parser *p, int i)
 {
     mcf_topology *t = p->t;
     mcf_iface *f = &t->ifaces[i];
@@ -1116,7 +1112,7 @@ static int check(parser *p)
         }
     }
     for (int i = 0; i < t->iface_count; i++)
-        if (mcf_is_simulated(t, t->ifaces[i].device) && !check_echo(p, i))
+        if (t->devices[t->ifaces[i].device].type == MCF_TEST && !check_test(p, i))
             return 0;
     for (int i = 0; i < t->stream_count; i++)
         if (!check_stream(p, i))

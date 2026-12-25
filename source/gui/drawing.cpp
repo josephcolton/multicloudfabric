@@ -18,16 +18,14 @@ QIcon deviceIcon(mcf_device_type type)
 {
     static const QMap<mcf_device_type, QIcon> icons{
         {MCF_ROUTER, QIcon(":/icons/router.png")}, {MCF_SWITCH, QIcon(":/icons/switch.png")},
-        {MCF_HOST, QIcon(":/icons/host.png")}, {MCF_ECHO, QIcon(":/icons/echo.png")},
-        {MCF_TRAFFIC, QIcon(":/icons/traffic.png")}};
+        {MCF_HOST, QIcon(":/icons/host.png")}, {MCF_TEST, QIcon(":/icons/test.png")}};
     return icons.value(type);
 }
 
 static QColor edge(mcf_device_type type)
 {
     return type == MCF_ROUTER || type == MCF_BACKBONE ? QColor("#2b6cb0") :
-           type == MCF_HOST ? QColor("#7a7a7a") : type == MCF_ECHO ? QColor("#7b3fa0") :
-           type == MCF_TRAFFIC ? QColor("#00857a") : QColor("#8a5a00");
+           type == MCF_HOST ? QColor("#7a7a7a") : type == MCF_TEST ? QColor("#00857a") : QColor("#8a5a00");
 }
 
 /* How much of the way to the other end is inside a box, from 0 to 1. */
@@ -67,7 +65,7 @@ void Drawing::paint(QPainter &p, const QPalette &colors) const
     bold.setBold(true);
     for (const Box &b : boxes) {
         QRectF box = boxAt(b.middle);
-        bool host = b.type == MCF_HOST, square = host || b.type == MCF_ECHO || b.type == MCF_TRAFFIC;
+        bool host = b.type == MCF_HOST, square = host || b.type == MCF_TEST;
         p.setPen(b.chosen ? QPen(chosen, 4) : QPen(b.on ? QColor("#2e9e4f") : edge(b.type), host && !b.on ? 1.5 : 2.5));
         p.setBrush(colors.base());
         p.drawRoundedRect(box, square ? 3 : 14, square ? 3 : 14);

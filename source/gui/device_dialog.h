@@ -70,6 +70,7 @@ private:
     void clearTable();
     QString name() const; /* of the device, or of the interface of a host */
     const mcf_device *current() const;
+    bool hasTraffic(const mcf_device *d) const;
     int addressOwner(const QString &address) const; /* an interface, or -1 */
     int targetOwner(const QString &target) const;   /* the same, for the data of 'to' */
 

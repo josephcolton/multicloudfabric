@@ -63,10 +63,10 @@ For scripts, `link show` has the frame counts, and [link_sweep.py](docs/examples
 
 Press **New network** and choose **An empty drawing**, or choose a network and press **Edit**. Editing a network that is on turns it off first.
 
-1. Drag routers, switches, hosts and echo hosts to the drawing. A host is a place for a virtual machine.
+1. Drag routers, switches, hosts and test hosts to the drawing. A host is a place for a virtual machine.
 2. Press **Link**, then drag from one device to another. Press **Link** again when you are done.
 3. Click a device or link to change its settings, such as a router's internet access, or a link's delay. Click an empty place for the network's own settings, such as **Routing**: whether routers prefer the lowest hop count, the lowest latency or the highest throughput.
-4. Press **Save and start**. If the drawing has echo hosts, this button is **Save, start and test**, and opens the window for [pinging from one](#test-a-network-without-virtual-machines).
+4. Press **Save and start**. If the drawing has test hosts, this button is **Save, start and test**, and opens the window for [pinging from one](#test-a-network-without-virtual-machines).
 
 To remove a link, right-click it, or click it and press **Delete**. The panel on the right also lists the links of a device, each in a box that opens.
 
@@ -76,7 +76,7 @@ Devices get addresses as they are linked. Changing a router's address moves ever
 
 ## Test a network without virtual machines
 
-An **echo host** is a simulated machine that answers ping and traceroute. [three-routers.topology](docs/examples/three-routers.topology) has three routers, each linked to the other two, with a switch and an echo host on each. The installer puts it in the `MCFabric` folder in your documents.
+A **test host** is a simulated machine that answers ping and traceroute. [three-routers.topology](docs/examples/three-routers.topology) has three routers, each linked to the other two, with a switch and a test host on each. The installer puts it in the `MCFabric` folder in your documents.
 
 1. Open it on the **Networks** tab and press **Start**.
 2. Click a device on the map to open its window. While the network is off, double-click a device to turn the network on first. The right mouse button shows the same choices in a menu.
@@ -84,10 +84,10 @@ An **echo host** is a simulated machine that answers ping and traceroute. [three
 
 | Icon | On | Shows |
 | --- | --- | --- |
-| **Ping**, **Traceroute** | Routers, echo hosts | Whether another device answers, and the routers on the way to it |
-| **TCP ping** | Routers, echo hosts | How long a TCP port of a virtual machine or a server on the internet takes to answer, such as 22 for SSH, and whether it is open or closed |
-| **Routing table** | Routers, echo hosts | Where it sends packets for each network |
-| **ARP table** | Routers, echo hosts | The MAC address it knows for each IP address nearby |
+| **Ping**, **Traceroute** | Routers, test hosts | Whether another device answers, and the routers on the way to it |
+| **TCP ping** | Routers, test hosts | How long a TCP port of a virtual machine or a server on the internet takes to answer, such as 22 for SSH, and whether it is open or closed |
+| **Routing table** | Routers, test hosts | Where it sends packets for each network |
+| **ARP table** | Routers, test hosts | The MAC address it knows for each IP address nearby |
 | **MAC address table** | Switches | Which MAC addresses are at each port |
 
 The ARP and MAC address tables fill as traffic passes, and the window keeps them up to date. **Clear** empties one, to watch it fill again. A virtual machine keeps its own tables: use `ip route` and `ip neigh` in Ubuntu.
@@ -98,8 +98,8 @@ From scripts:
 
 ```text
 mcfabric-cli net start three-routers.topology
-mcfabric-cli net ping three-routers echo1 echo3
-mcfabric-cli net trace three-routers echo1 10.0.2.10
+mcfabric-cli net ping three-routers test1 test3
+mcfabric-cli net trace three-routers test1 10.0.2.10
 mcfabric-cli net routes three-routers r1
 mcfabric-cli net arp three-routers r1
 mcfabric-cli net macs three-routers s1
@@ -108,15 +108,15 @@ mcfabric-cli net clear three-routers s1
 
 ## Make traffic
 
-A **traffic host** is an echo host that can also send bulk traffic, and count what arrives. Use it to load a link, to see how other traffic fares beside it, or to check the graphs and recordings. It needs no virtual machine. In [cross-traffic.topology](docs/examples/cross-traffic.topology), a video of a steady speed and a TCP download share a slow link.
+A [test host](#test-a-network-without-virtual-machines) can also send bulk traffic, and count what arrives. Use it to load a link, to see how other traffic fares beside it, or to check the graphs and recordings. It needs no virtual machine. In [cross-traffic.topology](docs/examples/cross-traffic.topology), a video of a steady speed and a TCP download share a slow link.
 
-1. In the editor, drag **Traffic Host** to the drawing. Under **Traffic**, press **Send** to add a stream: where it goes, UDP, TCP or ICMP, its speed, and its ports. A new traffic host already listens at port 5001. Press **Listen** for more ports.
+1. In the editor, choose a **Test Host**. Under **Traffic**, press **Send** to add a stream: where it goes, UDP, TCP or ICMP, its speed, and its ports. A new test host already listens at port 5001. Press **Listen** for more ports.
 2. Start the network. Nothing is sent yet.
-3. Click a traffic host. **Start** begins one stream, and **Start all** everything in the network. The table shows the speed, what arrives, the losses and the delay.
+3. Click a test host, and choose **Traffic**. **Start** begins one stream, and **Start all** everything in the network. The table shows the speed, what arrives, the losses and the delay.
 
-TCP finds out by itself how fast it can send. A graph shows its congestion window while it does, and you can choose between **CUBIC**, **Reno** and **Tahoe**. To compare them, add a stream with each and choose one after the other in the table. See [how they differ](docs/topology_format.md#traffic-hosts).
+TCP finds out by itself how fast it can send. A graph shows its congestion window while it does, and you can choose between **CUBIC**, **Reno** and **Tahoe**. To compare them, add a stream with each and choose one after the other in the table. See [how they differ](docs/topology_format.md#test-hosts).
 
-A stream can go to a virtual machine too, and a virtual machine can send to a traffic host. Streams can be added and changed while the network is on. Those changes last until it is turned off.
+A stream can go to a virtual machine too, and a virtual machine can send to a test host. Streams can be added and changed while the network is on. Those changes last until it is turned off.
 
 From scripts:
 
@@ -129,7 +129,7 @@ mcfabric-cli traffic window cross-traffic bulk copy > window.csv           # its
 mcfabric-cli traffic stop cross-traffic
 ```
 
-The settings are those of [`[traffic-hosts]`](docs/topology_format.md#traffic-hosts).
+The settings are those of [`[test-hosts]`](docs/topology_format.md#test-hosts).
 
 ## Build and test
 
@@ -238,7 +238,7 @@ mcfabric-cli net ssh small-network client off
 - SSH goes straight to the VM, not over the network's links. Their settings do not slow it down, it does not add to their traffic, and it works even when the VM's cable is unplugged.
 - To the VM, it seems to come from a free address on its own network, the highest that MCFabric does not know to be in use. If you give a VM a fixed address, avoid the highest ones.
 - Only programs on this computer can use the port. It closes when the network stops.
-- `mcfabric-cli net tcpping small-network r1 server 22` measures how long a TCP port takes to answer, from SYN to SYN-ACK. An echo host can do it too. A closed port answers as well, so the test succeeds: each line ends in `open` or `closed`. If a script needs an open port, it must look for `open`.
+- `mcfabric-cli net tcpping small-network r1 server 22` measures how long a TCP port takes to answer, from SYN to SYN-ACK. A test host can do it too. A closed port answers as well, so the test succeeds: each line ends in `open` or `closed`. If a script needs an open port, it must look for `open`.
 - To compare MTUs, change a link between two routers. A VM is not told about a smaller MTU on its own network until it renews its address, so its large packets would only disappear.
 - For the highest speeds, use [jumbo frames](docs/topology_format.md#mtu): on one computer they raised the most that two VMs reached from 1.7 to 3.7 Gbps.
 - If a VM is too busy to take frames as fast as they arrive, it misses some. They are counted as MISSED in `net status`, not as lost or dropped in `link show`, because the link did deliver them. If the number grows during a test, the result shows the limit of this computer, not of the link.

@@ -929,8 +929,8 @@ void MainWindow::editNetwork()
     editor.exec();
     refresh();
     if (editor.startWanted()) {
-        QByteArray now = networkText(id); /* it may have got its echo hosts just now */
-        startNetwork(id, mcf_topology_parse(t.data(), now.constData()) && hasEchoHosts(*t));
+        QByteArray now = networkText(id); /* it may have got its test hosts just now */
+        startNetwork(id, mcf_topology_parse(t.data(), now.constData()) && hasTestHosts(*t));
     }
 }
 

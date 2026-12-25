@@ -18,7 +18,7 @@ static size_t last_length;
 static const char network[] =
     "[global]\nversion=1\n[routers]\nr1|R\n-iface|a|address=10.0.1.1/24\n-iface|b|address=10.0.2.1/24|dhcp=server\n"
     "[switches]\ns1|S\n-iface|intX\ns2|S\n-iface|intX\n[hosts]\nvm|V\n-iface|int1\n"
-    "[traffic-hosts]\ngen|G\n-iface|int1|address=10.0.1.10/24\n"
+    "[test-hosts]\ngen|G\n-iface|int1|address=10.0.1.10/24\n"
     "-send|web|sink|udp|rate=8mbps|size=986\n"
     "-send|bulk|sink.int1|udp|port=6000|from-port=7000|rate=4mbps|total=1mb\n"
     "-send|echoes|r1|icmp|rate=800kbps|size=986\n"
@@ -281,7 +281,7 @@ static void begin_tcp(const char *link, const char *settings)
     snprintf(text, sizeof text,
              "[global]\nversion=1\n[routers]\nr1|R\n-iface|a|address=10.0.1.1/24\n-iface|b|address=10.0.3.1/30\n"
              "r2|R\n-iface|a|address=10.0.2.1/24\n-iface|b|address=10.0.3.2/30\n"
-             "[traffic-hosts]\ngen|G\n-iface|int1|address=10.0.1.10/24\n-send|web|sink|tcp%s\n"
+             "[test-hosts]\ngen|G\n-iface|int1|address=10.0.1.10/24\n-send|web|sink|tcp%s\n"
              "sink|K\n-iface|int1|address=10.0.2.10/24\n-listen|tcp|5001\n"
              "[links]\ngen.int1|r1.a\nr1.b|r2.b|%s\nr2.a|sink.int1\n", settings, link);
     begin(text);

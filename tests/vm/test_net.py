@@ -333,7 +333,7 @@ def routers():
     text = (ROOT / "docs" / "examples" / "three-routers.topology").read_text()
     for old, new in (("-iface|int3|address=10.0.23.2/30", "-iface|int3|address=10.0.23.2/30\n-iface|int4|nat"),
                      ("[links]", "[hosts]\nclient|Client\n-iface|int1\n\n"
-                      "[traffic-hosts]\ngen|Generator\n-iface|int1|address=10.0.2.20/24\n-send|pings|client|icmp|rate=2mbps\n"
+                      "[test-hosts]\ngen|Generator\n-iface|int1|address=10.0.2.20/24\n-send|pings|client|icmp|rate=2mbps\n"
                       "-send|web|client|udp|rate=2mbps\n-listen|udp|5001|start=auto\n\n"
                       "[links]\nclient.int1|s1.intX\ngen.int1|s2.intX")):
         assert text.count(old) == 1
@@ -343,26 +343,26 @@ def routers():
     cli("net", "start", str(file))
     make("walker", ROUTERS)
     cli("net", "attach", NET, "client", "walker")
-    cli("net", "attach", NET, "echo1", "walker", ok=False, says="not a host")
+    cli("net", "attach", NET, "test1", "walker", ok=False, says="not a host")
     cli("vm", "start", "walker", "--headless")
-    # A VM's own firewall allows ping, so echo hosts can test it too.
+    # A VM's own firewall allows ping, so test hosts can test it too.
     found = results("walker")
     assert "10.0.1.128/24" in found["address"], found["address"]
-    assert "Reply from 10.0.1.128" in cli("net", "ping", NET, "echo2", "client")
-    assert re.search(r"3  10\.0\.1\.128", cli("net", "trace", NET, "echo3", "client"))
+    assert "Reply from 10.0.1.128" in cli("net", "ping", NET, "test2", "client")
+    assert re.search(r"3  10\.0\.1\.128", cli("net", "trace", NET, "test3", "client"))
     for router in ("r1", "r3"):  # one through the other, and one by itself
         assert "Reply from 91.189.92.22" in cli("net", "ping", NET, router, "91.189.92.22")
         assert "Reply from 10.0.1.128" in cli("net", "ping", NET, router, "client")
         assert "Reply from 91.189.92.22:443 in " in cli("net", "tcpping", NET, router, "91.189.92.22", "443")
-    for source in ("echo2", "r1"):
+    for source in ("test2", "r1"):
         for port, state in (("22", "open"), ("81", "closed")):  # both are answers
             found = cli("net", "tcpping", NET, source, "client", port)
             assert len(re.findall(rf"Reply from 10\.0\.1\.128:{port} in [\d.]+ ms: {state}", found)) == 4, found
-    cli("net", "tcpping", NET, "echo2", "10.0.1.99", ok=False, says="10.0.1.99 did not answer")
-    cli("net", "tcpping", NET, "echo2", "client", "0", ok=False, says="from 1 to 65535")
-    step("the VM, the routers and the echo hosts reached each other, and the internet")
+    cli("net", "tcpping", NET, "test2", "10.0.1.99", ok=False, says="10.0.1.99 did not answer")
+    cli("net", "tcpping", NET, "test2", "client", "0", ok=False, says="from 1 to 65535")
+    step("the VM, the routers and the test hosts reached each other, and the internet")
 
-    # A traffic host counts what the VM sent to it, and sends to the VM.
+    # A test host counts what the VM sent to it, and sends to the VM.
     assert re.search(r"running +300 packets", cli("traffic", "show", NET)), cli("traffic", "show", NET)
     cli("traffic", "start", NET, "gen")
     time.sleep(6)
@@ -376,7 +376,7 @@ def routers():
     cli("traffic", "send", NET, "gen", "out", "nobody", "udp", ok=False, says="no such device")
     cli("traffic", "stop", NET)
     assert "running" not in cli("traffic", "show", NET)
-    step("traffic went both ways between a traffic host and the VM")
+    step("traffic went both ways between a test host and the VM")
 
 
 def mtu():
@@ -447,7 +447,7 @@ def start_reachable(hosts):
 
 
 def stream(name):
-    """What the traffic host 'gen' has done: a dictionary of numbers."""
+    """What the test host 'gen' has done: a dictionary of numbers."""
     text = cli("traffic", "show", NET)
     m = re.search(rf"gen {name} -> \S+ +(\S+) +sent .*? in (\S+) s \(\S+ Mbps\), arrived (\S+ .B), sent again (\d+) of (\d+)", text)
     assert m, text
@@ -455,7 +455,7 @@ def stream(name):
 
 
 def tcp():
-    """Compares the TCP of traffic hosts with that of Linux, across a slow link."""
+    """Compares the TCP of test hosts with that of Linux, across a slow link."""
     global NET
     NET = "tcp"
     file = HOME / "tcp.topology"
@@ -479,7 +479,7 @@ client|Client
 -iface|int1
 server|Server
 -iface|int1
-[traffic-hosts]
+[test-hosts]
 gen|Generator
 -iface|int1|address=10.0.1.10/24
 sink|Sink
@@ -512,13 +512,13 @@ r1.b|r2.b
     s = stream("file")
     assert s["state"] == "done" and s["again"] > 10, s["text"]
     print(s["text"])
-    step("Linux received exactly what a traffic host sent, with losses on the way")
+    step("Linux received exactly what a test host sent, with losses on the way")
 
     # And the other way: a sink takes all that Linux sends.
     r = ssh_to("client", "python3 -c \"" + "import socket; c = socket.create_connection(('10.0.2.10', 5001)); c.sendall(bytes(5000000)); "
                "c.shutdown(1); print(c.recv(9))\"")
     assert r.stdout.strip() == b"b''", r
-    step("a traffic host took all that Linux sent, and both said goodbye")
+    step("a test host took all that Linux sent, and both said goodbye")
 
     # Alone, and then side by side, through a link with a queue of 100 ms.
     cli("link", "set", NET, "r1.b", "reset", "bandwidth=20mbps", "delay=20ms")
@@ -540,7 +540,7 @@ r1.b|r2.b
         mine = (frames() - before) * 1460 * 8 / (time.monotonic() - at) / 1e6
         window = cli("traffic", "window", NET, "gen", kind).splitlines()
         cli("traffic", "stop", NET, "gen", kind)
-        print(f"         {kind}: Linux alone {alone:.2f} Mbps, traffic host alone {ours:.2f}; together {theirs:.2f} and {mine:.2f}")
+        print(f"         {kind}: Linux alone {alone:.2f} Mbps, test host alone {ours:.2f}; together {theirs:.2f} and {mine:.2f}")
         assert window[0].startswith("seconds,window") and len(window) > 500
         assert 18 < alone < 19.5 and 18 < ours < 19.8 and 0.3 < theirs / mine < 3, (alone, ours, theirs, mine)
     step("alone and side by side, it is about as fast as the TCP of Linux")

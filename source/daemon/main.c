@@ -338,11 +338,10 @@ static void say_status(void)
     }
     for (int i = 0; i < topology->iface_count; i++) {
         const mcf_iface *x = &topology->ifaces[i];
-        if (!mcf_is_simulated(topology, x->device))
+        if (topology->devices[x->device].type != MCF_TEST)
             continue;
         mcf_format_ip(ip, x->address);
-        snprintf(line, sizeof line, "%s|%s.%s|%s|%s\n",
-                 topology->devices[x->device].type == MCF_ECHO ? "echo" : "traffic", topology->devices[x->device].name, x->name,
+        snprintf(line, sizeof line, "test|%s.%s|%s|%s\n", topology->devices[x->device].name, x->name,
                  topology->devices[x->device].label, ip);
         say(line);
     }
@@ -371,8 +370,8 @@ static const char *start_probe(const char *from, const char *to, const char *ttl
     uint32_t dest = find_address(to);
     if (find_device(from) >= 0)
         device = find_device(from);
-    if (device < 0 || (!mcf_is_simulated(topology, device) && topology->devices[device].type != MCF_ROUTER))
-        return "only an echo host, traffic host or router can send pings, and there is none of that name";
+    if (device < 0 || (topology->devices[device].type != MCF_TEST && topology->devices[device].type != MCF_ROUTER))
+        return "only a test host or router can send pings, and there is none of that name";
     if (!dest)
         return "that is not an address, or a device whose address is known";
     if (hops < 1 || hops > 64)
@@ -602,7 +601,7 @@ static const char *open_door(const char *host, const char *wanted)
     return "that port of this computer is in use";
 }
 
-/* --- Traffic hosts ------------------------------------------------------------ */
+/* --- Test hosts ------------------------------------------------------------ */
 
 static void say_traffic(void)
 {
@@ -647,8 +646,8 @@ static const char *traffic_request(char **word, int count)
     }
     const int on = !strcmp(word[0], "start"), all = count == 1;
     const int device = all ? -1 : find_device(word[1]);
-    if (!all && (device < 0 || topology->devices[device].type != MCF_TRAFFIC))
-        return "there is no traffic host of that name";
+    if (!all && (device < 0 || topology->devices[device].type != MCF_TEST))
+        return "there is no test host of that name";
     if (count <= 3 && (on || !strcmp(word[0], "stop")))
         return mcf_traffic_switch(traffic, device, count == 3 ? word[2] : NULL, on, mcf_clock_ns());
     if (count == 4 && !strcmp(word[0], "window")) {
@@ -726,7 +725,7 @@ static const char *obey(char **word, int count)
     } else if (count == 2 && !strcmp(word[0], "forget")) {
         int device = find_device(word[1]);
         if (device < 0 || topology->devices[device].type == MCF_HOST)
-            return "there is no router, switch or echo host of that name";
+            return "there is no router, switch or test host of that name";
         mcf_fabric_forget(fabric, device);
     } else if (count >= 2 && !strcmp(word[0], "capture")) {
         int i = mcf_topology_find(topology, word[1]);

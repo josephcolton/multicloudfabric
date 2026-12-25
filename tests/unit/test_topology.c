@@ -91,12 +91,12 @@ int main(int argc, char **argv)
     bad(B "-metrics|none.metrics|delay=ms|bandwidth=kbps\n", "write metrics like");
     bad(G "[backbones]\nc|C\n-region|a|dhcp=server\n", "needs 'address='");
 
-    /* Connected routers and echo hosts. */
+    /* Connected routers and test hosts. */
     snprintf(path, sizeof path, "%s/three-routers.topology", argv[1]);
     CHECK(mcf_topology_load(t, path));
     CHECK(t->routing == MCF_BY_HOPS && t->device_count == 9);
-    int echo = mcf_topology_find(t, "echo2");
-    CHECK(echo >= 0 && t->devices[t->ifaces[echo].device].type == MCF_ECHO &&
+    int echo = mcf_topology_find(t, "test2");
+    CHECK(echo >= 0 && t->devices[t->ifaces[echo].device].type == MCF_TEST &&
           t->ifaces[echo].address == 0x0A00020A && t->ifaces[echo].gateway == 0x0A000201);
 #define E(iface) R S "[echo-hosts]\ne|E\n-iface|int1" iface "\n[links]\nr1.int1|s1.intX\ne.int1|s1.intX\n"
     CHECK(mcf_topology_parse(t, E("|address=10.0.0.9/24|gateway=10.0.0.8")) && t->ifaces[2].gateway == 0x0A000008);
@@ -120,7 +120,7 @@ int main(int argc, char **argv)
     bad(G H "[links]\na.int1|b.int1|mtu=575\n", "from 576 to 9000");
     bad(G "routing=fast\n", "line 3: 'fast' is not a way");
     bad(E(""), "needs an address");
-    bad(E("|dhcp=server"), "not a setting for an echo host");
+    bad(E("|dhcp=server"), "not a setting for a test host");
     bad(E("|address=10.0.0.9/24|gateway=10.0.1.1"), "gateway must be");
     bad(E("|address=10.0.0.9/24|gateway=x"), "not a valid address");
     bad(E("|address=10.0.0.9/24\n-iface|int2|address=10.0.0.8/24"), "only one interface");

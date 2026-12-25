@@ -109,12 +109,10 @@ bool isCable(const mcf_topology &t, int link)
            t.devices[t.ifaces[t.links[link].b].device].type != MCF_BACKBONE;
 }
 
-bool isSimulated(mcf_device_type type) { return type == MCF_ECHO || type == MCF_TRAFFIC; }
-
-bool hasEchoHosts(const mcf_topology &t)
+bool hasTestHosts(const mcf_topology &t)
 {
     return std::any_of(t.devices, t.devices + t.device_count,
-                       [](const mcf_device &d) { return isSimulated(d.type); });
+                       [](const mcf_device &d) { return d.type == MCF_TEST; });
 }
 
 QString hostTitle(const mcf_topology &t, int iface)
