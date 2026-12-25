@@ -8,7 +8,7 @@
 /* Loads topology files. The format is described in docs/topology_format.md. */
 enum {
     MCF_MAX_DEVICES = 256, MCF_MAX_IFACES = 2048, MCF_MAX_LINKS = 1024,
-    MCF_MAX_REGIONS = 128, MCF_MAX_METRICS = 8,
+    MCF_MAX_REGIONS = 128, MCF_MAX_METRICS = 8, MCF_MAX_PRICES = 16,
     MCF_LOWEST_MTU = 576, MCF_MTU = 1500 /* the default, and the internet's */, MCF_HIGHEST_MTU = 9000,
     MCF_MAX_RESERVATIONS = 256, MCF_MAX_STREAMS = 256, MCF_MAX_LISTENERS = 256, MCF_MAX_FORWARDS = 256, MCF_MAX_EGRESS = 1024,
     MCF_LOWEST_SIZE = 64, MCF_TRAFFIC_PORT = 5001 /* unless another is given */, MCF_DEVICE_NAME = 41, MCF_IFACE_NAME = 16
@@ -47,7 +47,11 @@ typedef struct {
 
 typedef struct { int a, b; mcf_link_settings settings; } mcf_link;
 /* One direction between two regions. */
-typedef struct { mcf_link_settings settings; int has_delay, has_bandwidth; } mcf_region_path;
+typedef struct {
+    mcf_link_settings settings;
+    int has_delay, has_bandwidth, has_price;
+    double price; /* for each 10^9 bytes that leave this way */
+} mcf_region_path;
 typedef struct { int router, host_iface, router_iface; uint32_t address; } mcf_reservation;
 
 typedef enum { MCF_FLOW_UDP, MCF_FLOW_ICMP, MCF_FLOW_TCP, MCF_FLOW_TYPES } mcf_flow_type;
@@ -86,7 +90,7 @@ typedef struct {
     char name[81];
     mcf_routing_mode routing;
     unsigned mtu; /* of links and paths that do not say */
-    int device_count, iface_count, link_count, reservation_count, region_count, metrics_count;
+    int device_count, iface_count, link_count, reservation_count, region_count, metrics_count, prices_count;
     int stream_count, listener_count, forward_count, egress_count;
     char currency[8]; /* of egress costs, such as "USD" */
     mcf_device devices[MCF_MAX_DEVICES];
@@ -97,8 +101,11 @@ typedef struct {
     mcf_listener listeners[MCF_MAX_LISTENERS];
     mcf_forward forwards[MCF_MAX_FORWARDS];
     mcf_egress egress[MCF_MAX_EGRESS]; /* the first that fits counts */
-    mcf_region_path paths[MCF_MAX_REGIONS][MCF_MAX_REGIONS]; /* [from][to] */
+    /* [from][to]. From a region to itself is what its hosts send each other. */
+    mcf_region_path paths[MCF_MAX_REGIONS][MCF_MAX_REGIONS];
+    mcf_region_path internet[MCF_MAX_REGIONS]; /* only the price counts */
     char metrics[MCF_MAX_METRICS][1024]; /* metrics files, in file order */
+    char prices[MCF_MAX_PRICES][1024];   /* egress files, the same */
     char error[1400]; /* what is wrong and on which line */
 } mcf_topology;
 
@@ -126,8 +133,11 @@ void mcf_flow_format(char *out, size_t size, const mcf_flow *s);
 /* The same for fields such as "tcp", "8080", "server", "80". */
 const char *mcf_forward_read(mcf_forward *w, char **field, int count);
 const char *mcf_forward_problem(const mcf_topology *t, const mcf_forward *w); /* as mcf_flow_problem */
+/* The price from a region to another, itself or "internet", or NULL if there is none like that. */
+mcf_region_path *mcf_region_price(mcf_topology *t, const char *from, const char *to);
 /* Reads an egress cost from fields such as "client.int1", "server", "0.09". Returns what is wrong, or NULL. */
 const char *mcf_egress_read(const mcf_topology *t, mcf_egress *e, char **field, int count);
+int mcf_price_read(const char *s, double *price); /* such as "0.09" */
 int mcf_read_subnet(const char *s, uint32_t *network, uint32_t *mask); /* such as "10.0.0.0/8", or one address */
 /* The same for fields such as "udp", "5001". */
 const char *mcf_listener_read(mcf_listener *l, char **field, int count);

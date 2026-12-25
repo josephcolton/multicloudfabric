@@ -505,6 +505,13 @@ static int is_region(int iface)
     return topology->devices[topology->ifaces[iface].device].type == MCF_BACKBONE;
 }
 
+/* What traffic between two regions cost, or -1 if it has no price. */
+static double path_cost(int a, int b)
+{
+    const mcf_region_cost *c = mcf_book_region(mcf_fabric_egress(fabric), topology->ifaces[a].region, topology->ifaces[b].region);
+    return c->priced ? c->cost : -1;
+}
+
 static void say_links(void)
 {
     char end[2][MCF_DEVICE_NAME + MCF_IFACE_NAME + 1], clock[40];
@@ -525,7 +532,7 @@ static void say_links(void)
     for (int a = 0; a < topology->iface_count; a++)
         for (int b = 0; is_region(a) && b < topology->iface_count; b++)
             if (a != b && topology->ifaces[a].device == topology->ifaces[b].device)
-                say_pipe("path", region_of(a), region_of(b), mcf_fabric_path(fabric, a, b), -1);
+                say_pipe("path", region_of(a), region_of(b), mcf_fabric_path(fabric, a, b), path_cost(a, b));
     for (int i = 0; i < MAX_CAPTURES; i++)
         if (captures[i].file) {
             const mcf_iface *x = &topology->ifaces[captures[i].iface];
@@ -729,6 +736,29 @@ static const char *egress_request(char **word, int count)
                      e.set.to, e.set.price, e.bytes, e.cost);
             say(line);
         }
+        for (int a = 0; a < topology->iface_count; a++)
+            for (int b = -1; is_region(a) && b < topology->iface_count; b++) {
+                if (b >= 0 && topology->ifaces[a].device != topology->ifaces[b].device)
+                    continue;
+                const mcf_region_cost *c = mcf_book_region(book, topology->ifaces[a].region,
+                                                           b < 0 ? topology->region_count : topology->ifaces[b].region);
+                snprintf(line, sizeof line, "region|%s|%s|%.10g|%" PRIu64 "|%.9f\n", region_of(a), b < 0 ? "internet" : region_of(b),
+                         c->price, c->bytes, c->cost);
+                if (c->priced)
+                    say(line);
+            }
+        return NULL;
+    }
+    if (count == 4 && !strcmp(word[0], "set") && mcf_topology_region(topology, word[1]) >= 0) {
+        const int a = mcf_topology_region(topology, word[1]), b = mcf_topology_region(topology, word[2]);
+        double price;
+        if (!mcf_region_price(topology, word[1], word[2]))
+            return "those are not two regions of one backbone, or a region and 'internet'";
+        if (!mcf_price_read(word[3], &price))
+            return "the price for each GB must be a number such as 0.09";
+        mcf_region_cost *c = mcf_book_region(book, topology->ifaces[a].region, b < 0 ? topology->region_count : topology->ifaces[b].region);
+        c->price = price;
+        c->priced = 1;
         return NULL;
     }
     if (count == 1 && !strcmp(word[0], "clear")) {

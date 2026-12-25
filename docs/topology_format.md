@@ -115,8 +115,10 @@ A backbone is `name|Description`, followed by:
 | Line | Meaning |
 |---|---|
 | `-metrics\|file\|delay=rtt-ms\|bandwidth=kbps` | Metrics file for region pairs, and the units it uses. The path is relative to the topology file. |
+| `-egress\|aws.egress` | Egress file with the prices of one cloud. Several can be given. See [Prices](#prices-of-a-cloud). |
 | `-region\|name\|address=10.1.0.1/24\|dhcp=server` | Adds a region. Takes the same `address`, `dhcp`, `range` and `mac` settings as a router interface, plus `nat` (below). |
 | `-reserve\|host.interface\|address` | DHCP reservation, as on a router. |
+| `-oneway\|region\|region\|settings...` | The same as `-path`, but only from the first region to the second. |
 | `-path\|region\|region\|settings...` | Replaces metrics for one pair, in both directions. Takes the same settings as a link; any not given still come from the metrics file. |
 
 Units for `delay` are `rtt-ms` or `oneway-ms`; units for `bandwidth` are `kbps`, `mbps` or `gbps`.
@@ -128,7 +130,7 @@ Units for `delay` are `rtt-ms` or `oneway-ms`; units for `bandwidth` are `kbps`,
 - The metrics file is directional: `A|B` applies to traffic from A to B. With `rtt-ms`, each direction uses half of its own entry, so a ping measures the average of the two entries.
 - Every pair of listed regions needs an entry in both directions. A missing entry is an error unless a `-path` line sets both delay and bandwidth for that pair.
 - With no `-metrics` line, pairs without a `-path` line have no impairment.
-- `cost` is informational and does not affect forwarding. For costs, see [`[egress]`](#egress); backbones do not have them yet.
+- `cost` is informational and does not affect forwarding. What traffic costs is worked out from the egress files.
 - The file's `[metrics]` rules for combining paths, such as `ADD+1`, are not applied. The delay of a relay comes from the real relay VM.
 
 **Forwarding.**
@@ -137,6 +139,37 @@ Units for `delay` are `rtt-ms` or `oneway-ms`; units for `bandwidth` are `kbps`,
 - A region's gateway address is located in that region: pinging it from another region shows the full latency between them.
 - Traffic between hosts in the same region does not cross the backbone, so its metrics do not apply.
 - Each pair of regions has its own bandwidth limit in each direction, shared by all traffic between them.
+
+#### Prices of a cloud
+
+An egress file says what one cloud charges, such as [aws.egress](examples/aws.egress). `cloud=aws` in its `[global]` section means the regions whose names begin with `aws.`. Prices are for each `datasize`, such as `1000G`.
+
+```text
+[global]
+cloud=aws
+datasize=1000G
+currency=USD
+
+[area|africa]
+af-south-1
+
+[region|us-east-1]
+internet|90
+intra-region|20
+inter-region|20
+area|africa|50
+region|us-east-2|10
+```
+
+For traffic from a region, the most special price counts:
+
+1. To another cloud, or to the internet: `internet`. Every region needs this one.
+2. Between hosts in the same region: `intra-region`, or else `inter-region`.
+3. To another region of the same cloud: a `region` line for it; or else an `area` line for an area that it is in; or else `inter-region`; or else `internet`. If it is in several areas with a price, the area that comes last in the file counts.
+
+- Prices that depend on the amount, and free amounts, are not supported yet, and such a file is refused.
+- `[egress]` in the topology file can replace single prices, for each GB: `aws.us-east-1|gcp.us-east1|0.05`, or `internet` instead of the second region. This works without an egress file too.
+- `mcfabric-cli egress show` lists what was sent so far and what it cost.
 
 **Internet access.** Adding `nat` to a `-region` line gives hosts in that region internet access through the computer's own connection, for example to install software. It is off by default, so tests stay isolated.
 

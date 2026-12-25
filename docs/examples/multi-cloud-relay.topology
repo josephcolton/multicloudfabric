@@ -9,6 +9,9 @@ name=Multi-Cloud Relay
 [backbones]
 clouds|Cloud Backbone
 -metrics|summary-20250202-0000.metrics|delay=rtt-ms|bandwidth=kbps
+-egress|aws.egress                     # What each cloud charges. See: mcfabric-cli egress show
+-egress|azure.egress
+-egress|gcp.egress
 -region|aws.ap-south-2|address=10.1.0.1/24|dhcp=server          # Hyderabad
 -region|azure.qatarcentral|address=10.2.0.1/24|dhcp=server      # Doha
 -region|gcp.me-central1|address=10.3.0.1/24|dhcp=server         # Doha

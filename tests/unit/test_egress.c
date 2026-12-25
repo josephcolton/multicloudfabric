@@ -69,6 +69,7 @@ static void begin(const char *text)
     mcf_fabric_free(f);
     CHECK(mcf_topology_parse(t, text) || (puts(t->error), 0));
     f = mcf_fabric_new(t, &callbacks, NULL, 0xC0000203, 1);
+    left = 0;
     now = 1000 * (int64_t)MS;
     wait_for(300);
 }
@@ -177,11 +178,101 @@ static void test_reading(void)
     CHECK(mcf_topology_parse(t, "[global]\nversion=1\n") && !strcmp(t->currency, "USD"));
 }
 
-int main(void)
+/* The price for each GB between regions, from the egress files of the examples. */
+static double price(const char *from, const char *to)
+{
+    const mcf_region_path *path = mcf_region_price(t, from, to);
+    return path && path->has_price ? path->price : -1;
+}
+
+#define CLOUD "[global]\nversion=1\n%s[backbones]\ncloud|Cloud\n-region|aws.us-east-1|address=10.1.0.1/24\n-region|aws.us-east-2|address=10.2.0.1/24|nat\n" \
+    "-region|aws.ap-southeast-2|address=10.3.0.1/24\n-region|aws.ap-southeast-4|address=10.4.0.1/24\n-region|aws.af-south-1|address=10.5.0.1/24\n" \
+    "-region|gcp.us-central1|address=10.6.0.1/24\n-region|gcp.europe-west1|address=10.7.0.1/24\n-region|own.lab|address=10.8.0.1/24\n"
+
+static void test_cloud_prices(const char *folder)
+{
+    char text[4096], more[600];
+    snprintf(more, sizeof more, "-egress|%s/aws.egress\n-egress|%s/gcp.egress\n%%s", folder, folder);
+    char format[4096];
+    snprintf(format, sizeof format, CLOUD "%s", "", more);
+    snprintf(text, sizeof text, format, "[egress]\naws.us-east-1|gcp.us-central1|0.01\nown.lab|internet|0.5\n");
+    CHECK(mcf_topology_parse(t, text) || (puts(t->error), 0));
+    CHECK(same(price("aws.us-east-1", "internet"), 0.09) && same(price("aws.us-east-1", "gcp.europe-west1"), 0.09)); /* another cloud is the internet */
+    CHECK(same(price("aws.us-east-1", "aws.us-east-1"), 0.02) && same(price("aws.us-east-1", "aws.af-south-1"), 0.02));
+    CHECK(same(price("aws.us-east-1", "aws.us-east-2"), 0.01));       /* a region goes before inter-region */
+    CHECK(same(price("gcp.us-central1", "gcp.europe-west1"), 0.05));  /* an area, too */
+    CHECK(same(price("gcp.us-central1", "gcp.us-central1"), 0.01));
+    CHECK(same(price("aws.us-east-1", "gcp.us-central1"), 0.01) && same(price("own.lab", "internet"), 0.5)); /* the topology's own */
+    CHECK(price("own.lab", "aws.us-east-1") < 0 && !mcf_region_price(t, "aws.us-east-1", "nowhere"));
+
+    static const char *const wrong[][2] = {
+        {"[global]\ncloud=aws\n[region|us-east-1]\ninter-region|1\n", "no price from 'aws.us-east-1' to the internet"},
+        {"[global]\n[region|x]\ninternet|1\n", "which cloud"}, {"[global]\ncloud=none\n[region|x]\ninternet|1\n", "no region of that"},
+        {"[global]\ncloud=aws\ncurrency=EUR\n", "counts in USD"}, {"[global]\ncloud=aws\nfree=100G\n", "not supported yet"},
+        {"[global]\ncloud=aws\n[region|us-east-1]\ninternet|90|10T=85\n", "change with the amount"},
+        {"[global]\ncloud=aws\n[region|us-east-1]\ninternet|cheap\n", "not a number"}, {"[global]\ncloud=aws\n[region|us-east-1]\nmoon|1\n", "write a price like"},
+        {"[global]\ncloud=aws\n[moon|x]\n", "write [global]"}, {"cloud=aws\n", "does not belong"}, {"[global]\ncloud=aws\ndatasize=lots\n", "write a size"}};
+    for (size_t i = 0; i < sizeof wrong / sizeof *wrong; i++) {
+        FILE *file = fopen("test-prices.egress", "wb");
+        CHECK(file != NULL);
+        fputs(wrong[i][0], file);
+        fclose(file);
+        snprintf(text, sizeof text, CLOUD "-egress|test-prices.egress\n", "");
+        CHECK(!mcf_topology_parse(t, text) && strstr(t->error, wrong[i][1]) && strstr(t->error, "line "));
+    }
+    remove("test-prices.egress");
+    snprintf(text, sizeof text, CLOUD "-egress|nothing.egress\n", "");
+    CHECK(!mcf_topology_parse(t, text) && strstr(t->error, "cannot be opened"));
+    snprintf(text, sizeof text, CLOUD "[egress]\naws.us-east-1|moon|1\n", "");
+    CHECK(!mcf_topology_parse(t, text) && strstr(t->error, "price of a region"));
+
+    /* A path in one direction only. */
+    snprintf(text, sizeof text, CLOUD "-path|aws.us-east-1|gcp.us-central1|delay=5ms\n-oneway|aws.us-east-1|gcp.us-central1|delay=9ms\n", "");
+    CHECK(mcf_topology_parse(t, text));
+    CHECK(mcf_region_price(t, "aws.us-east-1", "gcp.us-central1")->settings.delay_us == 9000 &&
+          mcf_region_price(t, "gcp.us-central1", "aws.us-east-1")->settings.delay_us == 5000);
+}
+
+static mcf_region_cost cost(const char *from, const char *to)
+{
+    const int a = mcf_topology_region(t, from), b = mcf_topology_region(t, to);
+    return *mcf_book_region(mcf_fabric_egress(f), t->ifaces[a].region, b < 0 ? t->region_count : t->ifaces[b].region);
+}
+
+/* What crosses a cloud, stays in a region, or leaves for the internet. */
+static void test_cloud(void)
+{
+    static const uint8_t mac[6] = {0x52, 0x54, 0, 0, 0, 1};
+    char text[4096];
+    uint8_t p[80] = {0};
+    snprintf(text, sizeof text, CLOUD
+             "[hosts]\nvm|V\n-iface|int1\n[test-hosts]\na|A\n-iface|int1|address=10.1.0.10/24\n-send|x|b|udp|rate=8mbps|total=1mb\n-send|y|c|udp|rate=8mbps|total=1mb\n"
+             "b|B\n-iface|int1|address=10.6.0.10/24\nc|C\n-iface|int1|address=10.1.0.11/24\n-listen|udp|5001|start=auto\n"
+             "[links]\na.int1|aws.us-east-1.intX\nc.int1|aws.us-east-1.intX\nb.int1|gcp.us-central1.intX\nvm.int1|aws.us-east-2.intX\n"
+             "[egress]\naws.us-east-1|gcp.us-central1|0.09\naws.us-east-1|aws.us-east-1|0.02\naws.us-east-2|internet|0.08\n", "");
+    begin(text);
+    run_stream("x", 2000);
+    CHECK(cost("aws.us-east-1", "gcp.us-central1").bytes == billed(1000000) &&
+          same(cost("aws.us-east-1", "gcp.us-central1").cost, (double)billed(1000000) * 0.09 / 1e9));
+    CHECK(!cost("aws.us-east-1", "aws.us-east-1").bytes && !cost("gcp.us-central1", "aws.us-east-1").priced);
+    run_stream("y", 2000);
+    CHECK(cost("aws.us-east-1", "aws.us-east-1").bytes >= billed(1000000)); /* and answers to its ping */
+    CHECK(cost("aws.us-east-1", "aws.us-east-1").bytes < billed(1000000) + 500);
+    left = 0;
+    mcf_ip_header(p, t->ifaces[mcf_topology_region(t, "aws.us-east-2")].mac, mac, MCF_UDP, 0x0A020032, 0x01010101, 40);
+    mcf_fabric_from_host(f, mcf_topology_find(t, "vm"), p, 74, now);
+    CHECK(left == 1 && cost("aws.us-east-2", "internet").bytes == 60);
+    mcf_book_clear(mcf_fabric_egress(f));
+    CHECK(!cost("aws.us-east-2", "internet").bytes && cost("aws.us-east-2", "internet").price == 0.08);
+}
+
+int main(int argc, char **argv)
 {
     t = malloc(sizeof *t);
-    if (!t)
+    if (!t || argc < 2)
         return 1;
+    test_cloud_prices(argv[1]);
+    test_cloud();
     test_rules();
     test_losses();
     test_vm();

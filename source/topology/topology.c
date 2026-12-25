@@ -541,12 +541,13 @@ static int own_region(parser *p, int backbone, const char *name)
     return i;
 }
 
-static int parse_path(parser *p, int backbone, char **field, int count)
+/* In both directions, or only in the first. */
+static int parse_path(parser *p, int backbone, char **field, int count, int both)
 {
     mcf_topology *t = p->t;
     int a, b;
     if (count < 4)
-        return fail(p, "write a path like -path|aws.us-east-1|gcp.us-east1|rtt=20ms");
+        return fail(p, "write a path like %s|aws.us-east-1|gcp.us-east1|delay=20ms", field[0]);
     if ((a = own_region(p, backbone, field[1])) < 0 || (b = own_region(p, backbone, field[2])) < 0)
         return 0;
     if (a == b)
@@ -554,7 +555,7 @@ static int parse_path(parser *p, int backbone, char **field, int count)
     a = t->ifaces[a].region;
     b = t->ifaces[b].region;
     mcf_region_path *ends[2] = {&t->paths[a][b], &t->paths[b][a]};
-    for (int k = 0; k < 2; k++) {
+    for (int k = 0; k < 1 + both; k++) {
         if (!parse_settings(p, &ends[k]->settings, field + 3, count - 3))
             return 0;
         for (int i = 3; i < count; i++) {
@@ -655,6 +656,196 @@ static int parse_metrics(parser *p, int backbone, char **field, int count)
     ok = read_metrics(p, f, field[1], backbone, delay, bandwidth);
     fclose(f);
     return ok;
+}
+
+/* --- Prices of a cloud ------------------------------------------------------------ */
+
+/* An egress file has the prices for one cloud. Its [region|...] sections say what
+ * traffic from there costs: to the "internet", which is also the price to other clouds;
+ * "intra-region"; "inter-region", to the other regions of this cloud; to an "area" of it,
+ * which goes before that; or to one "region", which goes before all. */
+typedef struct { char area[MCF_DEVICE_NAME], region[MCF_DEVICE_NAME]; } area_member;
+typedef struct { char from[MCF_DEVICE_NAME], kind[16], to[MCF_DEVICE_NAME]; double price; } price_rule;
+typedef struct {
+    char cloud[MCF_DEVICE_NAME];
+    double size; /* that prices are for */
+    area_member *members;
+    price_rule *rules;
+    int member_count, rule_count, member_limit, rule_limit;
+} price_book;
+
+static void *grow(void *all, int count, int *limit, size_t size)
+{
+    if (count < *limit)
+        return all;
+    *limit = *limit ? *limit * 2 : 256;
+    return realloc(all, (size_t)*limit * size);
+}
+
+static int read_prices(parser *p, FILE *f, const char *name, price_book *b)
+{
+    static const char *const units[] = {"m", "g", "t", NULL};
+    static const double scale[] = {1e6, 1e9, 1e12};
+    char line[1024], *field[MAX_FIELDS + 1], kind[8] = "", what[MCF_DEVICE_NAME] = "";
+    int number = 0;
+    b->size = 1e12;
+    while (fgets(line, sizeof line, f)) {
+        const char *const start = !number ? "\xEF\xBB\xBF" : "";
+        number++;
+        char *s = *start && !strncmp(line, start, 3) ? line + 3 : line;
+        const int count = s[0] == ';' ? 0 : split(s, field);
+        if (!count)
+            continue;
+        if (field[0][0] == '[') {
+            char *last = field[count - 1];
+            const size_t n = strlen(last);
+            if (count > 2 || last[n - 1] != ']')
+                return fail(p, "line %d of %s is not a valid section", number, name);
+            last[n - 1] = '\0';
+            snprintf(kind, sizeof kind, "%s", field[0] + 1);
+            snprintf(what, sizeof what, "%s", count > 1 ? field[1] : "");
+            if (strcmp(kind, count > 1 ? "area" : "global") != 0 && (count < 2 || strcmp(kind, "region") != 0))
+                return fail(p, "line %d of %s: write [global], [area|NAME] or [region|NAME]", number, name);
+        } else if (!strcmp(kind, "global")) {
+            if (!strncmp(field[0], "cloud=", 6))
+                snprintf(b->cloud, sizeof b->cloud, "%s", field[0] + 6);
+            else if (!strncmp(field[0], "datasize=", 9)) {
+                for (char *c = field[0]; *c; c++)
+                    *c = (char)tolower((unsigned char)*c);
+                if (!with_unit(field[0] + 9, units, scale, &b->size) || b->size <= 0)
+                    return fail(p, "line %d of %s: write a size like datasize=1000G", number, name);
+            } else if (!strncmp(field[0], "currency=", 9)) {
+                if (strcmp(field[0] + 9, p->t->currency) != 0)
+                    return fail(p, "%s has prices in %s, but this network counts in %s; write currency=%s in [global]", name,
+                                field[0] + 9, p->t->currency, field[0] + 9);
+            } else if (!strncmp(field[0], "free=", 5)) {
+                return fail(p, "line %d of %s: free amounts are not supported yet", number, name);
+            }
+        } else if (!strcmp(kind, "area") && count == 1) {
+            area_member *all = grow(b->members, b->member_count, &b->member_limit, sizeof *all);
+            if (!all)
+                return fail(p, "there is not enough memory for %s", name);
+            b->members = all;
+            snprintf(all[b->member_count].area, sizeof all->area, "%s", what);
+            snprintf(all[b->member_count++].region, sizeof all->region, "%s", field[0]);
+        } else if (!strcmp(kind, "region")) {
+            const int named = !strcmp(field[0], "area") || !strcmp(field[0], "region");
+            char *end = NULL;
+            price_rule *all = grow(b->rules, b->rule_count, &b->rule_limit, sizeof *all);
+            if (!all)
+                return fail(p, "there is not enough memory for %s", name);
+            b->rules = all;
+            price_rule *r = &all[b->rule_count++];
+            if (count > 2 + named)
+                return fail(p, "line %d of %s: prices that change with the amount are not supported yet", number, name);
+            if (count < 2 + named || (!named && strcmp(field[0], "internet") != 0 && strcmp(field[0], "inter-region") != 0 &&
+                                      strcmp(field[0], "intra-region") != 0))
+                return fail(p, "line %d of %s: write a price like internet|90, inter-region|20, area|europe|50 or region|us-east-1|10",
+                            number, name);
+            r->price = isdigit((unsigned char)field[count - 1][0]) ? strtod(field[count - 1], &end) : -1;
+            if (r->price < 0 || *end)
+                return fail(p, "line %d of %s has a price that is not a number", number, name);
+            snprintf(r->from, sizeof r->from, "%s", what);
+            snprintf(r->kind, sizeof r->kind, "%s", field[0]);
+            snprintf(r->to, sizeof r->to, "%s", named ? field[1] : "");
+        } else {
+            return fail(p, "line %d of %s does not belong there", number, name);
+        }
+    }
+    return b->cloud[0] || fail(p, "%s does not say which cloud it is for, like cloud=aws", name);
+}
+
+/* The last price of this kind from a region, or -1. */
+static double find_price(const price_book *b, const char *from, const char *kind, const char *to)
+{
+    for (int i = b->rule_count - 1; i >= 0; i--)
+        if (!strcmp(b->rules[i].from, from) && !strcmp(b->rules[i].kind, kind) && !strcmp(b->rules[i].to, to))
+            return b->rules[i].price;
+    return -1;
+}
+
+/* From a region to another of the same cloud, or to itself. */
+static double price_within(const price_book *b, const char *from, const char *to)
+{
+    const int same = !strcmp(from, to);
+    double price = find_price(b, from, "internet", ""), found = find_price(b, from, "inter-region", "");
+    if (same && find_price(b, from, "intra-region", "") >= 0)
+        return find_price(b, from, "intra-region", "");
+    price = found >= 0 ? found : price;
+    if (same && found >= 0)
+        return price;
+    for (int i = 0; i < b->member_count; i++) /* the last area that has a price */
+        if (!strcmp(b->members[i].region, to) && (found = find_price(b, from, "area", b->members[i].area)) >= 0)
+            price = found;
+    if (!same && (found = find_price(b, from, "region", to)) >= 0)
+        price = found;
+    return price;
+}
+
+static void set_price(mcf_region_path *path, double price, double size)
+{
+    path->price = price * 1e9 / size;
+    path->has_price = 1;
+}
+
+static int apply_prices(parser *p, int backbone, const char *file, const price_book *b)
+{
+    mcf_topology *t = p->t;
+    const size_t n = strlen(b->cloud);
+    int used = 0;
+    for (int a = 0; a < t->iface_count; a++) {
+        const mcf_iface *x = &t->ifaces[a];
+        if (x->device != backbone)
+            continue;
+        const char *from = t->devices[t->ifaces[mcf_topology_peer(t, a)].device].name;
+        if (strncmp(from, b->cloud, n) != 0 || from[n] != '.')
+            continue;
+        const double internet = find_price(b, from + n + 1, "internet", "");
+        if (internet < 0)
+            return fail(p, "%s has no price from '%s' to the internet, which every region needs", file, from);
+        if (t->internet[x->region].has_price)
+            return fail(p, "'%s' already has prices from another file", from);
+        used = 1;
+        set_price(&t->internet[x->region], internet, b->size);
+        for (int k = 0; k < t->iface_count; k++) {
+            if (t->ifaces[k].device != backbone)
+                continue;
+            const char *to = t->devices[t->ifaces[mcf_topology_peer(t, k)].device].name;
+            const int own = !strncmp(to, b->cloud, n) && to[n] == '.';
+            set_price(&t->paths[x->region][t->ifaces[k].region], own ? price_within(b, from + n + 1, to + n + 1) : internet, b->size);
+        }
+    }
+    return used || fail(p, "%s has the prices of '%s', but there is no region of that here", file, b->cloud);
+}
+
+static int parse_prices(parser *p, int backbone, char **field, int count)
+{
+    mcf_topology *t = p->t;
+    price_book b = {0};
+    if (count != 2)
+        return fail(p, "write the prices of a cloud like -egress|aws.egress");
+    if (t->prices_count == MCF_MAX_PRICES)
+        return fail(p, "there are more than %d egress files", MCF_MAX_PRICES);
+    const int absolute = field[1][0] == '/' || field[1][0] == '\\' || (field[1][0] && field[1][1] == ':');
+    char *path = t->prices[t->prices_count++];
+    if (snprintf(path, sizeof t->prices[0], "%s%s", absolute ? "" : p->folder, field[1]) >= (int)sizeof t->prices[0])
+        return fail(p, "the path of the egress file is too long");
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return fail(p, "the egress file '%s' cannot be opened", path);
+    const int ok = read_prices(p, f, field[1], &b) && apply_prices(p, backbone, field[1], &b);
+    fclose(f);
+    free(b.members);
+    free(b.rules);
+    return ok;
+}
+
+mcf_region_path *mcf_region_price(mcf_topology *t, const char *from, const char *to)
+{
+    const int a = mcf_topology_region(t, from), b = mcf_topology_region(t, to);
+    if (a < 0 || (b < 0 && strcmp(to, "internet") != 0) || (b >= 0 && t->ifaces[a].device != t->ifaces[b].device))
+        return NULL;
+    return b < 0 ? &t->internet[t->ifaces[a].region] : &t->paths[t->ifaces[a].region][t->ifaces[b].region];
 }
 
 /* Every pair must be known, so that a misspelled region is not simply fast. */
@@ -1020,7 +1211,11 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
         if (!strcmp(field[0], "-metrics"))
             return pass != 1 || parse_metrics(p, *device, field, count);
         if (!strcmp(field[0], "-path"))
-            return pass != 2 || parse_path(p, *device, field, count);
+            return pass != 2 || parse_path(p, *device, field, count, 1);
+        if (!strcmp(field[0], "-oneway"))
+            return pass != 2 || parse_path(p, *device, field, count, 0);
+        if (!strcmp(field[0], "-egress"))
+            return pass != 1 || parse_prices(p, *device, field, count);
     } else if (!strcmp(field[0], "-iface"))
         return pass != 0 || parse_iface(p, *device, field, count);
     if (!strcmp(field[0], "-reserve") && (type == MCF_ROUTER || type == MCF_BACKBONE))
@@ -1132,7 +1327,6 @@ int mcf_read_subnet(const char *s, uint32_t *network, uint32_t *mask)
 const char *mcf_egress_read(const mcf_topology *t, mcf_egress *e, char **field, int count)
 {
     uint32_t network, mask;
-    char *end;
     if (count != 3 || strlen(field[1]) >= sizeof e->to)
         return "write an egress cost like client.int1|server|0.09, for each GB; or with 'default' for all other destinations";
     e->iface = mcf_topology_find(t, field[0]);
@@ -1147,15 +1341,31 @@ const char *mcf_egress_read(const mcf_topology *t, mcf_egress *e, char **field, 
         if (wrong)
             return wrong;
     }
-    e->price = isdigit((unsigned char)field[2][0]) ? strtod(field[2], &end) : -1;
-    if (e->price < 0 || *end || e->price > 1e6)
+    if (!mcf_price_read(field[2], &e->price))
         return "the price for each GB must be a number such as 0.09";
     return NULL;
+}
+
+int mcf_price_read(const char *s, double *price)
+{
+    char *end = NULL;
+    *price = isdigit((unsigned char)s[0]) ? strtod(s, &end) : -1;
+    return *price >= 0 && !*end && *price <= 1e6;
 }
 
 static int parse_egress(parser *p, char **field, int count)
 {
     mcf_topology *t = p->t;
+    if (mcf_topology_region(t, field[0]) >= 0) { /* one price of a cloud, instead of that in its file */
+        mcf_region_path *path = count == 3 ? mcf_region_price(t, field[0], field[1]) : NULL;
+        double price;
+        if (!path)
+            return fail(p, "write a price of a region like aws.us-east-1|gcp.us-east1|0.09, or with 'internet'");
+        if (!mcf_price_read(field[2], &price))
+            return fail(p, "the price for each GB must be a number such as 0.09");
+        set_price(path, price, 1e9);
+        return 1;
+    }
     if (t->egress_count == MCF_MAX_EGRESS)
         return fail(p, "there are more than %d egress costs", MCF_MAX_EGRESS);
     mcf_egress *e = &t->egress[t->egress_count];

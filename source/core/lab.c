@@ -190,12 +190,17 @@ static int use_new_topology(mcf_vm_manager *m, const char *id)
     return ok || mcf_vm_fail(m, "cannot write %s", final);
 }
 
-/* Copies a topology for a network to run from. The metrics files it uses are
- * copied too, and the copy refers to those. */
+/* Copies a topology for a network to run from. The metrics and egress files it uses
+ * are copied too, and the copy refers to those. */
 static int copy_topology(mcf_vm_manager *m, const char *file, const char *id, const mcf_topology *t)
 {
     char path[MCF_PATH], line[1100], name[32];
-    int count = 0, ok = 1;
+    int count = 0, prices = 0, ok = 1;
+    for (int i = 0; ok && i < t->prices_count; i++) {
+        snprintf(name, sizeof name, "%d.egress", i + 1);
+        ok = lab_path(m, path, id, name) &&
+             (mcf_copy_file(t->prices[i], path) || mcf_vm_fail(m, "cannot copy %s", t->prices[i]));
+    }
     for (int i = 0; ok && i < t->metrics_count; i++) {
         snprintf(name, sizeof name, "%d.metrics", i + 1);
         ok = lab_path(m, path, id, name) &&
@@ -209,6 +214,8 @@ static int copy_topology(mcf_vm_manager *m, const char *file, const char *id, co
         char *second = first ? strchr(first + 1, '|') : NULL;
         if (!strncmp(s, "-metrics", 8) && second)
             fprintf(out, "-metrics|%d.metrics%s", ++count, second);
+        else if (!strncmp(s, "-egress", 7) && first)
+            fprintf(out, "-egress|%d.egress\n", ++prices);
         else
             fputs(line, out);
     }
@@ -277,7 +284,7 @@ int mcf_lab_save(mcf_vm_manager *m, const char *id, const char *text)
     mcf_lock *lock = NULL;
     FILE *out = NULL;
     int ok = t && mcf_valid_name(m, id) && (mcf_topology_parse(t, text) || mcf_vm_fail(m, "%s", t->error)) &&
-             (!t->metrics_count || mcf_vm_fail(m, "a network with a metrics file cannot be saved here")) &&
+             ((!t->metrics_count && !t->prices_count) || mcf_vm_fail(m, "a network with metrics or egress files cannot be saved here")) &&
              (lock = prepare_lab(m, id)) != NULL && lab_path(m, path, id, "new.topology");
     if (ok) {
         out = fopen(path, "wb");
@@ -352,7 +359,7 @@ static void remove_lab_file(const char *name, void *context)
     char path[MCF_PATH];
     int ours = !strcmp(name, "active.topology") || !strcmp(name, "new.topology") ||
                !strcmp(name, "network.log") || (n > 5 && !strcmp(name + n - 5, ".sock")) ||
-               (n > 8 && !strcmp(name + n - 8, ".metrics"));
+               (n > 8 && !strcmp(name + n - 8, ".metrics")) || (n > 7 && !strcmp(name + n - 7, ".egress"));
     if (ours && mcf_path(path, "%s/%s", (char *)context, name))
         mcf_remove_file(path);
 }

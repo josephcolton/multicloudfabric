@@ -248,6 +248,12 @@ def main():
         print(f"         {queue} ms queue: average {float(r['busy'][0]):.0f} ms in a download "
               f"at {float(r['filled'][0]) * 8e-6:.2f} Mbps")
     print(cli("link", "show", NET))
+    costs = cli("egress", "show", NET)
+    print(costs)
+    # To another cloud, the price is that to the internet. Relays pay for what they send on.
+    for a, b, price in ((AWS, GCP, "0.1093"), (GCP, AWS, "0.11"), (AZURE, GCP, "0.099")):
+        if not re.search(rf"{a} +{b} +{price} +\S+ MB +\d+\.\d+ USD", costs):
+            problems.append(f"the price from {a} to {b} is not {price}")
     record("longest", "stop")
     # Only the pings before the download did not queue: the shortest ones.
     between("407 ms path alone, ms by MCFabric's clock", path_alone("longest", 0.02), 407.25, 407.45)

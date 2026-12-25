@@ -18,6 +18,8 @@ struct mcf_book {
     entry entries[MCF_MAX_EGRESS]; /* those of an interface are together */
     int count;
     int first[MCF_MAX_IFACES]; /* the first entry of each interface, or -1 */
+    int regions;
+    mcf_region_cost *cloud;    /* a row for each region sent from, with one more for the internet */
 };
 
 static void refresh(mcf_book *b, entry *e)
@@ -86,13 +88,41 @@ mcf_book *mcf_book_new(const mcf_topology *t, mcf_egress_find find, void *contex
         return NULL;
     b->find = find;
     b->context = context;
+    b->regions = t->region_count;
+    b->cloud = calloc((size_t)b->regions * ((size_t)b->regions + 1) + 1, sizeof *b->cloud);
+    if (!b->cloud) {
+        free(b);
+        return NULL;
+    }
+    for (int from = 0; from < b->regions; from++)
+        for (int to = 0; to <= b->regions; to++) {
+            const mcf_region_path *path = to < b->regions ? &t->paths[from][to] : &t->internet[from];
+            *mcf_book_region(b, from, to) = (mcf_region_cost){.priced = path->has_price, .price = path->price};
+        }
     find_first(b);
     for (int i = 0; i < t->egress_count; i++)
         mcf_book_set(b, &t->egress[i]);
     return b;
 }
 
-void mcf_book_free(mcf_book *b) { free(b); }
+void mcf_book_free(mcf_book *b)
+{
+    if (b)
+        free(b->cloud);
+    free(b);
+}
+
+mcf_region_cost *mcf_book_region(mcf_book *b, int from, int to) { return &b->cloud[(size_t)from * ((size_t)b->regions + 1) + (size_t)to]; }
+
+void mcf_book_add_region(mcf_book *b, int from, int to, const uint8_t *frame, size_t length)
+{
+    mcf_region_cost *c = mcf_book_region(b, from, to);
+    if (!c->priced || length < MCF_ETH + MCF_IP_HEADER || mcf_get16(frame + 12) != MCF_TYPE_IP || mcf_get32(frame + 30) >> 28 >= 14)
+        return;
+    const uint32_t bytes = mcf_get16(frame + 16);
+    c->bytes += bytes;
+    c->cost += bytes * c->price / 1e9;
+}
 
 static int fits(const entry *e, uint32_t dest)
 {
@@ -127,6 +157,11 @@ void mcf_book_clear(mcf_book *b)
         b->entries[i].now.bytes = 0;
         b->entries[i].now.cost = 0;
     }
+    for (int from = 0; from < b->regions; from++)
+        for (int to = 0; to <= b->regions; to++) {
+            mcf_book_region(b, from, to)->bytes = 0;
+            mcf_book_region(b, from, to)->cost = 0;
+        }
 }
 
 int mcf_book_rule(const mcf_book *b, int i, mcf_egress_status *out)
