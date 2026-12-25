@@ -24,6 +24,7 @@ class QToolBar;
 class Design;
 class DeviceDialog;
 class LinkDialog;
+class LinkStats;
 enum class Tool;
 class NetworkPage;
 class StatsPage;
@@ -121,6 +122,7 @@ private:
     QTabWidget *tabs;
     NetworkPage *networkPage;
     StatsPage *statsPage;
+    LinkStats *linkStats;
     QToolBar *bar;
     QMenu *recentMenu;
     QStackedWidget *pages;

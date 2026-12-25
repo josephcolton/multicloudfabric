@@ -45,7 +45,7 @@ MCFabric keeps its own copy of a topology file. After changing the file in a tex
 
 Click a link on the map, set its delay, jitter, loss, bandwidth or [MTU](docs/topology_format.md#mtu), and press **Use these settings**. The change works at once, and the virtual machines and their programs keep running. **Unplug the cable** cuts the link, and **Back to normal** returns to the settings that the network was saved with.
 
-**Record traffic** saves every frame on the link, and **Open in Wireshark** shows them, also while it records. Wireshark is free, from [wireshark.org](https://www.wireshark.org). Recordings are in `MCFabric/Recordings` in your documents. One stops by itself at 500 MB, or when the window closes. At a host's link, it shows what the virtual machine sends and receives.
+The **Statistics** tab of that window shows how busy the link is, in [graphs](#see-how-busy-the-links-are). **Record traffic** saves every frame on the link, and **Open in Wireshark** shows them, also while it records. Wireshark is free, from [wireshark.org](https://www.wireshark.org). Recordings are in `MCFabric/Recordings` in your documents. One stops by itself at 500 MB, or when the window closes. At a host's link, it shows what the virtual machine sends and receives.
 
 The changes last until the network is turned off. Routers keep the routes that they chose when the network started. To repeat a test under many conditions, use a script: see [Run experiments](#run-experiments).
 
@@ -55,7 +55,7 @@ The **Statistics** tab shows the traffic, saturation, latency and lost frames of
 
 - Saturation is how much of the link's bandwidth is used, so only links with a bandwidth limit have one.
 - Latency is the time that frames spend on the link, one way: its delay, and the wait for their turn when it is full. It is not known while nothing passes.
-- It starts to measure when you open the tab, and goes on while you use the other tabs, so that you can change a link and see the effect. **Pause** stops it. Nothing is kept when MCFabric closes.
+- It starts to measure when you open the tab, here or in the window of a link, and goes on while you do other things, so that you can change a link and see the effect. **Pause** stops it. Nothing is kept when MCFabric closes.
 
 For scripts, `link show` has the frame counts, and [link_sweep.py](docs/examples/link_sweep.py) saves the results of tests.
 

@@ -9,19 +9,21 @@
 #include <QSharedPointer>
 #include <QTimer>
 
-#include "gui/networks.h"
+#include "gui/link_stats.h"
 
 class LinkForm;
+class LinkGraphs;
 class QComboBox;
 class QLabel;
 class QPushButton;
+class QTabWidget;
 
-/* Changes the links of a network while it is on. The changes are not kept when it
+/* Changes the links of a network while it is on, and shows how busy they are. The changes are not kept when it
  * is turned off, because the topology stays as it is. */
 class LinkDialog : public QDialog {
     Q_OBJECT
 public:
-    LinkDialog(const mcf_vm_manager &manager, const NetInfo &net, QWidget *parent = nullptr);
+    LinkDialog(const mcf_vm_manager &manager, const NetInfo &net, LinkStats *stats, QWidget *parent = nullptr);
     void choose(const QString &iface); /* the link at either end */
     QString networkId() const { return net.id; }
     /* Brings it up to date. Returns false if it cannot be, because the network has changed. */
@@ -37,11 +39,17 @@ private:
     void change(const QStringList &words);
     void showState();
     void showBusy();
+    void showGraphs();
 
     mcf_vm_manager manager;
     NetInfo net;
     QSharedPointer<const mcf_topology> topology;
+    LinkStats *stats;
     QComboBox *link; /* the name of one end as data */
+    QComboBox *range;
+    QTabWidget *tabs;
+    LinkGraphs *graphs;
+    QPushButton *pause;
     LinkForm *form;
     QLabel *state, *counts, *busy, *recorded;
     QPushButton *apply, *reset, *cable, *recorder, *opener;
