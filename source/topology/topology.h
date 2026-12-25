@@ -50,17 +50,23 @@ typedef struct { int a, b; mcf_link_settings settings; } mcf_link;
 typedef struct { mcf_link_settings settings; int has_delay, has_bandwidth; } mcf_region_path;
 typedef struct { int router, host_iface, router_iface; uint32_t address; } mcf_reservation;
 
+typedef enum { MCF_FLOW_UDP, MCF_FLOW_ICMP, MCF_FLOW_TCP, MCF_FLOW_TYPES } mcf_flow_type;
+typedef enum { MCF_CUBIC, MCF_RENO, MCF_TAHOE, MCF_TCP_KINDS } mcf_tcp_kind; /* how TCP avoids congestion */
+extern const char *const mcf_flow_names[MCF_FLOW_TYPES], *const mcf_tcp_names[MCF_TCP_KINDS]; /* as in files */
+
 /* Packets that a traffic host sends, and a port where it counts them. */
 typedef struct {
     int device;
     char name[24], to[MCF_DEVICE_NAME + MCF_IFACE_NAME]; /* a device, interface or address */
-    int icmp;                 /* or else UDP */
+    mcf_flow_type type;
+    mcf_tcp_kind tcp;
     unsigned port, from_port; /* 0: chosen by itself */
     unsigned size;            /* of its IP packets; 0: as large as fits */
-    uint64_t rate_bps, total; /* bytes to send, or 0 to go on until it is stopped */
+    uint64_t rate_bps;        /* 0, for TCP: as fast as it can */
+    uint64_t total;           /* bytes to send, or 0 to go on until it is stopped */
     int at_start;             /* whether it starts together with the network */
 } mcf_flow;
-typedef struct { int device; unsigned port; int at_start; } mcf_listener;
+typedef struct { int device, tcp; unsigned port; int at_start; } mcf_listener;
 
 /* What routers look for in a way: few hops, little delay, or much bandwidth. */
 typedef enum { MCF_BY_HOPS, MCF_BY_LATENCY, MCF_BY_THROUGHPUT, MCF_ROUTINGS } mcf_routing_mode;

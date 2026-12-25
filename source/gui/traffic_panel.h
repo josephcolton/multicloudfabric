@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #pragma once
 
+#include <QList>
 #include <QMap>
+#include <QPointF>
 #include <QWidget>
 
 #include "gui/networks.h"
 
+class Graph;
 class QLabel;
 class QPushButton;
 class QTableWidget;
@@ -19,9 +22,13 @@ public:
     /* The answer to the request "traffic", or why there is none. */
     void take(const QStringList &lines, const QString &error);
     void complain(const QString &error); /* about what was wanted last */
+    /* The answer to 'momentsWanted'. */
+    void takeMoments(const QString &name, const QStringList &lines);
 
 signals:
     void wanted(const QString &request); /* such as "traffic|start|gen|web" */
+    /* How the window of a TCP stream went since a time in microseconds. */
+    void momentsWanted(const QString &name, qint64 since);
 
 private:
     struct Row {
@@ -34,6 +41,8 @@ private:
     void change(bool edit, bool listens);
     void fill();
     int chosen() const; /* a row, or -1 */
+    QString shown() const; /* the TCP stream in the graph: the chosen one, or else the first; or empty */
+    void draw();
 
     NetInfo net;
     QString device;
@@ -41,6 +50,10 @@ private:
     QMap<QString, QString> notes; /* by name */
     double clock = 0;
     QString problem;
+    QString graphed; /* the stream that the points are of */
+    QList<QPointF> window, threshold;
+    qint64 latest = 0; /* the time of the last point */
+    Graph *graph;
     QTableWidget *table;
     QLabel *state;
     QPushButton *addFlow, *addPort, *edit, *remove, *startAll, *stopAll;

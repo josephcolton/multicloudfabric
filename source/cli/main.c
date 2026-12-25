@@ -73,17 +73,22 @@ static const char usage[] =
     "                              the same between two regions of a backbone\n";
 static const char more_usage[] = /* a compiler need not take longer strings */
     "  traffic show NETWORK        show what traffic hosts send and count\n"
-    "  traffic send NETWORK HOST NAME TO udp|icmp [SETTING...]\n"
+    "  traffic send NETWORK HOST NAME TO udp|tcp|icmp [SETTING...]\n"
     "                              add or change a stream of packets from a traffic host to\n"
     "                              TO, a device or address in the network. A setting is\n"
-    "                              rate=5mbps, total=100mb, size=1000, or with UDP port=5001\n"
-    "                              or from-port=6000\n"
-    "  traffic listen NETWORK HOST udp PORT\n"
+    "                              rate=5mbps, total=100mb or size=1000; with UDP and TCP\n"
+    "                              port=5001 or from-port=6000; and with TCP cc=cubic,\n"
+    "                              cc=reno or cc=tahoe, its congestion control\n"
+    "  traffic listen NETWORK HOST udp|tcp PORT\n"
     "                              count what comes to a port of a traffic host\n"
     "  traffic start NETWORK [HOST [NAME]]\n"
     "  traffic stop NETWORK [HOST [NAME]]\n"
     "                              start or stop all, those of a host, or one, naming a\n"
     "                              listener like udp/5001\n"
+    "  traffic window NETWORK HOST NAME\n"
+    "                              print the last minute of a TCP stream, for a spreadsheet:\n"
+    "                              seconds, congestion window and slow start threshold in\n"
+    "                              packets, and round trip in ms\n"
     "  traffic remove NETWORK HOST NAME\n"
     "                              forget a stream or listener\n"
     "  capture start NETWORK HOST FILE\n"
@@ -465,10 +470,10 @@ static const char *bytes_text(char out[24], const char *digits)
 /* Prints a line of the traffic. The rates are averages since each began. */
 static void print_traffic(void *context, char *line)
 {
-    char *field[14], *s = line, what[80], sent[24], got[24];
+    char *field[19], *s = line, what[80], sent[24], got[24];
     int n = 0;
     (void)context;
-    for (; s && n < 14; n++) {
+    for (; s && n < 19; n++) {
         field[n] = s;
         if ((s = strchr(s, '|')) != NULL)
             *s++ = '\0';
@@ -483,12 +488,31 @@ static void print_traffic(void *context, char *line)
         printf("%-40s %-8s sent %s in %.1f s (%.3f Mbps)", what, field[5], bytes_text(sent, field[7]), seconds,
                seconds > 0 ? strtod(field[7], NULL) * 8e-6 / seconds : 0);
         if (strcmp(field[8], "-") != 0)
-            printf(", arrived %s, lost %s of %s packets, %.1f ms", bytes_text(got, field[9]), field[10], field[6],
+            printf(", arrived %s, %s %s of %s packets, %.1f ms", bytes_text(got, field[9]),
+                   n == 19 ? "sent again" : "lost", field[10], field[6],
                    packets > 0 ? strtod(field[11], NULL) / packets / 1000 : 0);
         printf("\n%-40s %s\n", "", field[4]);
         if (n > 13 && field[13][0])
             printf("%-40s Note: %s.\n", "", field[13]);
+        if (n == 19 && !strcmp(field[5], "running"))
+            printf("%-40s %s, window %s packets, round trip %s ms, %s timeouts\n", "", field[14], field[15], field[17], field[18]);
     }
+}
+
+static void print_window(void *context, char *line)
+{
+    double at, window, threshold, rtt;
+    double *first = context;
+    if (sscanf(line, "window|%lf|%lf|%lf|%lf", &at, &window, &threshold, &rtt) != 4)
+        return;
+    if (*first < 0) {
+        puts("seconds,window,threshold,rtt_ms");
+        *first = at;
+    }
+    printf("%.3f,%.2f,", (at - *first) / 1e6, window);
+    if (threshold >= 0) /* it is not known before the first loss */
+        printf("%.2f", threshold);
+    printf(",%.3f\n", rtt);
 }
 
 static int traffic_command(int argc, char **argv)
@@ -498,6 +522,14 @@ static int traffic_command(int argc, char **argv)
     char first[24];
     if (argc == 2 && !strcmp(argv[0], "show"))
         return finish(request(argv[1], "traffic", NULL, 0, print_traffic), "", "");
+    if (argc == 4 && !strcmp(argv[0], "window")) {
+        double begin = -1;
+        if (strpbrk(argv[2], "|\n") || strpbrk(argv[3], "|\n") || strlen(argv[2]) + strlen(argv[3]) > 100)
+            return finish(mcf_vm_fail(&manager, "there is no TCP stream of that name"), "", "");
+        char text[256];
+        snprintf(text, sizeof text, "traffic|window|%s|%s|0", argv[2], argv[3]);
+        return finish(mcf_lab_request(&manager, argv[1], text, print_window, &begin), "", "");
+    }
     for (size_t i = 0; argc > 0 && i < sizeof kinds / sizeof *kinds; i++)
         if (!strcmp(argv[0], kinds[i].name) && argc >= kinds[i].least && argc <= kinds[i].most) {
             snprintf(first, sizeof first, "traffic|%s", argv[0]);

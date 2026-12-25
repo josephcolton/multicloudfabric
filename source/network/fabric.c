@@ -646,7 +646,8 @@ static void to_router(mcf_fabric *f, int device, int iface, uint8_t *p, size_t n
         route(f, device, iface, p, n);
         return;
     }
-    if (p[23] == MCF_TCP && !fragment && hear_tcp(f, device, iface, p, n, l4))
+    if (p[23] == MCF_TCP && !fragment && (hear_tcp(f, device, iface, p, n, l4) ||
+                                          mcf_traffic_hear(f->traffic, device, p, n, l4, f->now_ns)))
         return;
     if (n >= l4 + 8 && !fragment && (p[23] == MCF_UDP || p[23] == MCF_TCP)) {
         uint16_t port = mcf_get16(p + l4 + 2);
@@ -986,8 +987,8 @@ void mcf_fabric_run(mcf_fabric *f, int64_t now)
     while (mcf_fabric_next(f) <= now) {
         int64_t next = mcf_traffic_next(f->traffic);
         if (next < mcf_shaper_next(&f->shaper)) {
-            set_time(f, now - next > MCF_QUEUE_NS ? now : next); /* it does not make up for much */
-            mcf_traffic_run(f->traffic, now);
+            set_time(f, mcf_traffic_time(f->traffic, now));
+            mcf_traffic_run(f->traffic, f->now_ns);
             continue;
         }
         mcf_shaped_frame *s = mcf_shaper_pop(&f->shaper, next < now ? next : now);

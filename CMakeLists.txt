@@ -18,6 +18,7 @@ add_library(mcfabric STATIC
   source/network/fabric.c
   source/network/routing.c
   source/network/shaper.c
+  source/network/tcp.c
   source/network/traffic.c
   source/network/transport/frame_stream.c
   source/network/transport/wire.c
@@ -36,6 +37,7 @@ if(WIN32)
   target_link_options(mcfabric PUBLIC -Wl,--stack,8388608)
 else()
   target_compile_definitions(mcfabric PUBLIC _POSIX_C_SOURCE=200809L)
+  target_link_libraries(mcfabric PUBLIC m)
 endif()
 
 add_executable(mcf-wire source/tools/mcf_wire.c)

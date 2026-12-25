@@ -76,20 +76,31 @@ sink|Consumer
 -listen|udp|5001
 ```
 
-`-send|name|destination|type|settings...` describes a stream. The destination is a device, an interface such as `client.int1`, or an address in this network. Traffic is never sent to the internet. The type is `udp` or `icmp`, which sends pings, so that the same amount comes back.
+`-send|name|destination|type|settings...` describes a stream. The destination is a device, an interface such as `client.int1`, or an address in this network. Traffic is never sent to the internet. The type is `udp`; `tcp`; or `icmp`, which sends pings, so that the same amount comes back.
 
 | Setting | Meaning |
 |---|---|
-| `rate=5mbps` | Its speed, from `1kbps` to `10gbps`. Default: `1mbps`. All headers count, as in a link's `bandwidth`. |
-| `total=100mb` | Stops after this much, in `kb`, `mb`, `gb` or `tb`. Default: goes on until it is stopped. |
+| `rate=5mbps` | Its speed, from `1kbps` to `10gbps`. Default: `1mbps`, or with TCP as fast as it can. All headers count, as in a link's `bandwidth`. |
+| `total=100mb` | Stops after this much, in `kb`, `mb`, `gb` or `tb`. With TCP, headers do not count, so this is the size of a file. Default: goes on until it is stopped. |
 | `size=1000` | The size of each packet, from 64 to 9000 bytes, as an MTU counts it. Default: as large as fits. If a packet is too large for a link on the way, the next ones are smaller. |
-| `port=5001` | With UDP, the port that it goes to. Default: 5001. |
-| `from-port=6000` | With UDP, the port that it comes from. Default: one for each stream, from 30000. |
+| `cc=cubic` | With TCP, how it avoids congestion: `cubic`, `reno` or `tahoe`. See below. Default: `cubic`. |
+| `port=5001` | With UDP and TCP, the port that it goes to. Default: 5001. |
+| `from-port=6000` | With UDP and TCP, the port that it comes from. Default: one for each stream, from 30000. |
 | `start=auto` | Starts together with the network. Otherwise it waits until it is started. |
 
-`-listen|udp|port` counts what comes to a port, also from virtual machines, and can have `start=auto` too. To other ports, and while it is stopped, the answer is "port unreachable".
+`-listen|udp|port` or `-listen|tcp|port` takes and counts what comes to a port, also from virtual machines, and can have `start=auto` too. To other ports, and while it is stopped, the answer is "port unreachable".
 
-A traffic host knows what arrives of a UDP stream only if that goes to another traffic host. A stream begins with one ping, so that the devices on the way know each other's MAC addresses; if nobody answers that, it begins after a second.
+TCP begins with slow start: each packet that arrives lets it send two more, until one is lost. The ways to avoid congestion differ in what they do then:
+
+| `cc=` | After a loss | Until the next one |
+|---|---|---|
+| `tahoe` | Begins anew with a window of one packet, and slow start until half of the former window. | One packet more for each round trip. |
+| `reno` | Halves the window. | The same. |
+| `cubic` | Lowers the window to 70%. | Quickly back to near where the loss was, slowly past that, and then faster and faster. This is what Linux, Windows and macOS use. |
+
+Reno and CUBIC use selective acknowledgments, as in Linux, and begin with a window of 10 packets. Tahoe has none and begins with one, as in 1988. If a retransmission is lost too and no later packet shows that, they wait for a timeout and begin anew with one packet. They are written for MCFabric and have been compared with those of Linux, but do not have all of its refinements, such as leaving slow start before the first loss. For measurements to publish, use virtual machines.
+
+A traffic host knows what arrives of a UDP stream only if that goes to another traffic host. Of a TCP stream, it knows this from the acknowledgments. A UDP or ICMP stream begins with one ping, so that the devices on the way know each other's MAC addresses; if nobody answers that, it begins after a second.
 
 ### `[backbones]`
 
@@ -217,7 +228,7 @@ DHCP leases are tracked by MAC address, not by the client ID the guest sends. Cl
 ## Not in version 1
 
 - VLANs.
-- TCP streams from traffic hosts.
+- Vegas and BBR for the TCP streams of traffic hosts.
 
 ## Still to be designed
 
