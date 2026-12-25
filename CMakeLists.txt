@@ -82,6 +82,7 @@ if(MCF_GUI)
   set(CMAKE_AUTOMOC ON)
   find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Concurrent Test)
   add_library(mcfabric-ui STATIC
+    source/gui/cloud_catalog.cpp
     source/gui/design.cpp
     source/gui/device_dialog.cpp
     source/gui/drawing.cpp
@@ -101,14 +102,19 @@ if(MCF_GUI)
     source/gui/networks.cpp
     source/gui/new_network_dialog.cpp
     source/gui/new_vm_dialog.cpp
+    source/gui/region_table.cpp
     source/gui/stats_page.cpp
     source/gui/traffic_forms.cpp
     source/gui/traffic_panel.cpp
     source/gui/vm_chooser.cpp
     source/gui/vms.cpp)
   target_link_libraries(mcfabric-ui PUBLIC mcfabric Qt6::Widgets Qt6::Concurrent)
+  set_source_files_properties(docs/examples/summary-20250202-0000.metrics PROPERTIES QT_RESOURCE_ALIAS measured.metrics)
+  qt_add_resources(mcfabric-ui clouds PREFIX /clouds BASE docs/examples FILES
+    docs/examples/summary-20250202-0000.metrics
+    docs/examples/aws.egress docs/examples/azure.egress docs/examples/gcp.egress)
   qt_add_resources(mcfabric-ui icons PREFIX /icons BASE source/gui/icons FILES
-    source/gui/icons/router.png source/gui/icons/switch.png source/gui/icons/host.png
+    source/gui/icons/cloud.png source/gui/icons/router.png source/gui/icons/switch.png source/gui/icons/host.png
     source/gui/icons/test.png source/gui/icons/link.png
     source/gui/icons/ping.png source/gui/icons/tcp.png source/gui/icons/trace.png source/gui/icons/routes.png
     source/gui/icons/flows.png
@@ -127,7 +133,7 @@ if(MCF_GUI)
   add_dependencies(test-gui mcfabric-gui mcfabricd) # both programs copy the same libraries
   # Two halves that can run at the same time. Both need the VM that newVmForm makes.
   add_test(NAME gui_network COMMAND test-gui - newVmForm network)
-  add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library traffic egress rememberPage)
+  add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library traffic egress cloud rememberPage)
   set_tests_properties(gui_network gui_forms PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
   foreach(program mcfabric-gui test-gui)
     target_link_libraries(${program} PRIVATE mcfabric-ui)

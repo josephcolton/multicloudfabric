@@ -527,8 +527,8 @@ void MainWindow::updateActions()
     startVmsAction->setEnabled(netIdle && !vmsFor(*net, VmAction::Start).isEmpty());
     shutDownVmsAction->setEnabled(netIdle && !vmsFor(*net, VmAction::ShutDown).isEmpty());
     stopNetAction->setEnabled(netIdle && net->running);
-    editNetAction->setEnabled(netIdle && net->topology && Design::canRead(*net->topology));
-    exportNetAction->setEnabled(netIdle && net->topology && !net->topology->metrics_count && !net->topology->prices_count);
+    editNetAction->setEnabled(netIdle && net->topology);
+    exportNetAction->setEnabled(netIdle && net->topology);
     deleteNetAction->setEnabled(netIdle && !net->running);
     deleteNetAction->setToolTip(net && net->running ? tr("Stop the network first. Then it can be deleted.") : tr("Delete the network"));
     const VmInfo *vm = tabs->currentIndex() == 0 ? selected() : nullptr;
@@ -931,8 +931,9 @@ void MainWindow::editNetwork()
     /* Read again, since this may be newer than what is shown. */
     QByteArray text = networkText(id);
     auto t = QSharedPointer<mcf_topology>::create();
-    if (!mcf_topology_parse(t.data(), text.constData())) {
-        QMessageBox::warning(this, tr("MCFabric"), QString::fromUtf8(t->error));
+    mcf_vm_manager m = manager;
+    if (!mcf_lab_load(&m, id.toUtf8().constData(), t.data())) { /* from its folder, where its metrics and egress files are */
+        QMessageBox::warning(this, tr("MCFabric"), QString::fromUtf8(m.message));
         return;
     }
     remember(recentNetworks, id);
@@ -981,6 +982,8 @@ void MainWindow::exportTopology()
     if (!net)
         return;
     QByteArray text = networkText(net->id);
+    if (net->topology->metrics_count || net->topology->prices_count) /* one file has to be enough */
+        text = Design::read(QString::fromUtf8(text), *net->topology).text();
     QString file = QFileDialog::getSaveFileName(this, tr("Export the topology of %1").arg(net->id),
         QDir(topologyFolder()).filePath(net->id + ".topology"), tr("Topology files (*.topology)"));
     if (file.isEmpty())

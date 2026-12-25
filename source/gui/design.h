@@ -14,7 +14,8 @@ extern "C" {
 /*
  * A network being drawn. It can be copied, which is how changes are undone. It
  * gives devices addresses that fit as they are linked, and is saved as a
- * topology file. Backbones cannot be drawn.
+ * topology file. The regions of a cloud (a backbone) are drawn as one device, and take
+ * the place of its interfaces.
  */
 class Design {
 public:
@@ -31,12 +32,19 @@ public:
         QString iface;  /* like ".int1", if it is needed */
         QStringList words;
     };
+    /* What packets meet between regions of a cloud. */
+    struct Way {
+        QString from, to; /* 'to' can be the same region or "internet", for which only the price counts */
+        QStringList settings; /* as in the file, such as "delay=5ms" */
+        QString price; /* for each GB, or empty if it is free */
+    };
     struct Device {
         int id = 0;
         mcf_device_type type = MCF_HOST;
         QString name, label;
         QPoint at; /* its middle */
-        QList<Iface> ifaces; /* a switch has none here, since its ports are made as needed */
+        QList<Iface> ifaces; /* a switch has none here, since its ports are made as needed; a cloud has its regions */
+        QList<Way> ways; /* only of a cloud, and only those that are not free or unlimited */
         QList<Flow> flows; /* these three are only for test hosts */
         QList<QStringList> listeners; /* such as "udp", "5001" */
         QList<Flow> forwards; /* ports that go on to 'to'. The words are its name (unused), the name of that, and the rest. */
@@ -66,8 +74,6 @@ public:
     QList<Link> links;
     QList<Egress> egress; /* in the order of the file, because the first that fits counts */
 
-    /* Can this topology be drawn? */
-    static bool canRead(const mcf_topology &t);
     /* Reads the text of a topology file that has no mistakes. */
     static Design read(const QString &text, const mcf_topology &t);
     QByteArray text() const;
@@ -92,8 +98,13 @@ public:
 
     int add(mcf_device_type type, const QPoint &at);
     void remove(int id); /* a device or a link */
-    /* Links two devices. Returns why that is not possible, or nothing. */
-    QString connect(int a, int b);
+    /* Links two devices, at this region if one is a cloud. Returns why that is not possible, or nothing. */
+    QString connect(int a, int b, const QString &region = QString());
+    /* Adds a region with what is known about it, or returns why that is not possible. */
+    QString addRegion(int cloud, const QString &name);
+    void removeRegion(int cloud, const QString &name);
+    Way way(int cloud, const QString &from, const QString &to) const; /* also one that has no settings */
+    void setWay(int cloud, const Way &way);
     /* Changes a router's address, and moves the others on its network along. */
     void setAddress(const End &router, const QString &address);
     void setDhcp(const End &router, bool on);

@@ -17,14 +17,14 @@ QRectF Drawing::boxAt(const QPointF &middle)
 QIcon deviceIcon(mcf_device_type type)
 {
     static const QMap<mcf_device_type, QIcon> icons{
-        {MCF_ROUTER, QIcon(":/icons/router.png")}, {MCF_SWITCH, QIcon(":/icons/switch.png")},
+        {MCF_BACKBONE, QIcon(":/icons/cloud.png")}, {MCF_ROUTER, QIcon(":/icons/router.png")}, {MCF_SWITCH, QIcon(":/icons/switch.png")},
         {MCF_HOST, QIcon(":/icons/host.png")}, {MCF_TEST, QIcon(":/icons/test.png")}};
     return icons.value(type);
 }
 
 static QColor edge(mcf_device_type type)
 {
-    return type == MCF_ROUTER || type == MCF_BACKBONE ? QColor("#2b6cb0") :
+    return type == MCF_ROUTER ? QColor("#2b6cb0") : type == MCF_BACKBONE ? QColor("#3a8fd0") :
            type == MCF_HOST ? QColor("#7a7a7a") : type == MCF_TEST ? QColor("#00857a") : QColor("#8a5a00");
 }
 
@@ -140,14 +140,29 @@ static double place(int device, int depth, const QMap<int, QList<int>> &below, d
     return column;
 }
 
+int drawnAs(const mcf_topology &t, int device)
+{
+    if (t.devices[device].type == MCF_REGION)
+        for (int i = 0; i < t.iface_count; i++)
+            if (const int peer = t.ifaces[i].device == device ? mcf_topology_peer(&t, i) : -1; peer >= 0 && t.devices[t.ifaces[peer].device].type == MCF_BACKBONE)
+                return t.ifaces[peer].device;
+    return device;
+}
+
 QList<QPointF> placeDevices(const mcf_topology &t)
 {
     QList<QPointF> at(t.device_count);
     bool all = true;
     for (int d = 0; d < t.device_count; d++) {
         at[d] = QPointF(t.devices[d].x, t.devices[d].y);
-        all = all && t.devices[d].placed;
+        all = all && (t.devices[d].placed || t.devices[d].type == MCF_REGION);
     }
+    /* A cloud is drawn as one, with its regions inside. */
+    QList<int> drawn(t.device_count);
+    for (int d = 0; d < t.device_count; d++)
+        drawn[d] = drawnAs(t, d);
+    for (int d = 0; all && d < t.device_count; d++)
+        at[d] = at[drawn[d]];
     if (all)
         return at;
     QList<int> roots;
@@ -156,7 +171,7 @@ QList<QPointF> placeDevices(const mcf_topology &t)
             roots.append(t.ifaces[i].device);
     for (int wanted = 0; wanted < 3; wanted++) /* routers, then switches, then the rest */
         for (int d = 0; d < t.device_count; d++)
-            if (wanted == 0 ? mcf_is_router(&t, d) : wanted == 1 ? mcf_is_switch(&t, d) : 1)
+            if (t.devices[d].type != MCF_REGION && (wanted == 0 ? mcf_is_router(&t, d) : wanted == 1 ? mcf_is_switch(&t, d) : 1))
                 roots.append(d);
     /* Below each device goes what is linked to it and is not nearer to the
      * top already, so routers in a ring end up next to each other. */
@@ -171,16 +186,19 @@ QList<QPointF> placeDevices(const mcf_topology &t)
         while (!queue.isEmpty()) {
             int device = queue.takeFirst();
             for (int i = 0; i < t.iface_count; i++) {
-                int peer = t.ifaces[i].device == device ? mcf_topology_peer(&t, i) : -1;
-                if (peer < 0 || found[t.ifaces[peer].device])
+                const int peer = drawn[t.ifaces[i].device] == device ? mcf_topology_peer(&t, i) : -1;
+                const int next = peer < 0 ? device : drawn[t.ifaces[peer].device];
+                if (next == device || found[next])
                     continue;
-                found[t.ifaces[peer].device] = true;
-                below[device].append(t.ifaces[peer].device);
-                queue.append(t.ifaces[peer].device);
+                found[next] = true;
+                below[device].append(next);
+                queue.append(next);
             }
         }
         place(root, 0, below, &columns, &at);
     }
+    for (int d = 0; d < t.device_count; d++)
+        at[d] = at[drawn[d]];
     return at;
 }
 

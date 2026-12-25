@@ -59,6 +59,18 @@ The **Statistics** tab shows the traffic, saturation, latency and lost frames of
 
 For scripts, `link show` has the frame counts, and [link_sweep.py](docs/examples/link_sweep.py) saves the results of tests.
 
+### Use clouds
+
+A **Cloud** is one device with regions of AWS, Azure, Google, or your own. Hosts, test hosts and switches are linked to a region, and traffic between regions meets a measured delay and bandwidth, and costs what the cloud charges. [three-clouds.topology](docs/examples/three-clouds.topology) has one region of each.
+
+1. In the editor, drag **Cloud** to the drawing. Under **Regions**, type a name or place such as `Virginia`, choose it, and press **Add**.
+2. Link hosts to the cloud, and choose the region that each is in.
+3. **Between regions** shows the delay, the bandwidth and the price from each region to each other, inside it, and to the internet. Double-click a line to change it.
+
+While the network is on, click the cloud to see how much went where and what it cost so far. The delays, bandwidths and prices can be changed there too, until the network is turned off.
+
+The delays were measured in February 2025 and the prices are list prices from April 2025. Prices that fall with the amount and free amounts are not included. To use other data, write a topology file with your own [metrics and egress files](docs/topology_format.md#prices-of-a-cloud), and open it.
+
 ### See what traffic costs
 
 Clouds charge for data that leaves. To model that, click a link and open **Egress cost**, or set it for the link in the editor. **Add** a price per GB for each destination, and one for **Everywhere else**. As in a firewall, the first line that fits counts.
@@ -88,7 +100,7 @@ To remove a link, right-click it, or click it and press **Delete**. The panel on
 
 Devices get addresses as they are linked. Changing a router's address moves everything on that network along. **Undo** takes back any change.
 
-**Save** changes the network in MCFabric, but not the topology file it was opened from. To share a network or hand it in, use **File > Export topology**. To delete a network, right-click it in the list and choose **Delete**. It must be off. Comments in a topology file are not kept once the network has been edited. Networks with cloud backbones cannot be drawn.
+**Save** changes the network in MCFabric, but not the topology file it was opened from. To share a network or hand it in, use **File > Export topology**. To delete a network, right-click it in the list and choose **Delete**. It must be off. Comments in a topology file are not kept once the network has been edited.
 
 ## Test a network without virtual machines
 
@@ -238,7 +250,7 @@ mcfabric-cli capture start small-network client client.pcap    # open it in Wire
 mcfabric-cli capture stop small-network client
 ```
 
-A backbone connects cloud regions, using delays and bandwidths from a metrics file. See [multi-cloud-relay.topology](docs/examples/multi-cloud-relay.topology). To change the path between two regions:
+A backbone, which the graphical program calls a cloud, connects cloud regions, using delays and bandwidths from a metrics file. See [multi-cloud-relay.topology](docs/examples/multi-cloud-relay.topology). To change the path between two regions:
 
 ```text
 mcfabric-cli path set multi-cloud-relay aws.ap-south-2 gcp.me-central1 rtt=200ms

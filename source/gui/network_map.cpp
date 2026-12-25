@@ -63,7 +63,7 @@ QPoint NetworkMap::corner() const
 int NetworkMap::deviceAt(const QPoint &at) const
 {
     for (int d = int(spots.size()) - 1; d >= 0; d--)
-        if (Drawing::boxAt(spots[d]).contains(at - corner()))
+        if (Drawing::boxAt(spots[d]).contains(at - corner()) && drawnAs(*net.topology, d) == d)
             return d;
     return -1;
 }
@@ -98,7 +98,7 @@ void NetworkMap::explain(const QPoint &at, const QPoint &onScreen)
     QToolTip::showText(onScreen, type == MCF_HOST ? tr("Click to choose, create or start its virtual machine") :
                                  !net.running ? tr("The network is off. Double-click to turn it on and open this.") :
                                  mcf_is_switch(net.topology.data(), d) ? tr("Click to see its MAC address table") :
-                                 type == MCF_BACKBONE ? tr("Click to see its tables") :
+                                 type == MCF_BACKBONE ? tr("Click to see its regions, and what traffic between them costs") :
                                  type == MCF_TEST ? tr("Click to ping or send traffic from here") :
                                                         tr("Click to ping from here, or see its tables"), this);
 }
@@ -140,8 +140,10 @@ QList<Drawing::Line> NetworkMap::lines() const
 {
     const mcf_topology &t = *net.topology;
     QList<Drawing::Line> all;
+    QList<int> online; /* a cloud can have several regions with internet access */
     for (int i = 0; i < t.iface_count; i++)
-        if (t.ifaces[i].nat) {
+        if (t.ifaces[i].nat && !online.contains(t.ifaces[i].device)) {
+            online.append(t.ifaces[i].device);
             Drawing::Line line;
             line.from = cloud;
             line.to = spots[t.ifaces[i].device];
@@ -150,8 +152,10 @@ QList<Drawing::Line> NetworkMap::lines() const
             all.append(line);
         }
     for (int i = 0; i < t.link_count; i++) {
+        if (!isCable(t, i)) /* inside a cloud */
+            continue;
         Drawing::Line line;
-        QString addresses[2];
+        QString addresses[2], region;
         line.on = net.running;
         line.dashed = true;
         for (int k = 0; k < 2; k++) {
@@ -160,10 +164,12 @@ QList<Drawing::Line> NetworkMap::lines() const
             (k ? line.to : line.from) = spots[x.device];
             if (t.devices[x.device].type == MCF_HOST && !net.hosts.value(ifaceName(t, iface)).connected)
                 line.on = false;
+            if (t.devices[x.device].type == MCF_REGION)
+                region = QString::fromUtf8(t.devices[x.device].name);
             if (mcf_is_router(&t, x.device))
                 addresses[k] = QString("%1/%2").arg(addressText(x.address)).arg(qPopulationCount(x.mask));
         }
-        line.note = linkNote(addresses[0], addresses[1]);
+        line.note = region.isEmpty() ? linkNote(addresses[0], addresses[1]) : region;
         all.append(line);
     }
     Drawing::spread(all);
@@ -176,8 +182,11 @@ int NetworkMap::linkAt(const QPoint &at) const
         return -1;
     const mcf_topology &t = *net.topology;
     const QList<Drawing::Line> all = lines();
-    int i = Drawing::lineAt(all, at - corner()) - int(all.size() - t.link_count);
-    return i >= 0 && isCable(t, i) ? i : -1;
+    QList<int> cables;
+    for (int i = 0; i < t.link_count; i++)
+        if (isCable(t, i))
+            cables.append(i);
+    return cables.value(Drawing::lineAt(all, at - corner()) - (all.size() - cables.size()), -1);
 }
 
 void NetworkMap::paintEvent(QPaintEvent *)
@@ -188,6 +197,8 @@ void NetworkMap::paintEvent(QPaintEvent *)
     Drawing d;
     for (int device = 0; device < t.device_count; device++) {
         const mcf_device &x = t.devices[device];
+        if (x.type == MCF_REGION)
+            continue;
         Drawing::Box box;
         box.middle = spots[device];
         box.type = x.type;
@@ -212,7 +223,12 @@ void NetworkMap::paintEvent(QPaintEvent *)
         } else {
             box.lines.append(x.type == MCF_ROUTER ? tr("Router") : x.type == MCF_SWITCH ? tr("Switch") :
                              x.type == MCF_TEST ? tr("Test host") :
-                             x.type == MCF_BACKBONE ? tr("Backbone") : tr("Region"));
+                             tr("Cloud"));
+            int regions = 0;
+            for (int i = 0; x.type == MCF_BACKBONE && i < t.iface_count; i++)
+                regions += t.ifaces[i].device == device;
+            if (regions)
+                box.lines.append(regions == 1 ? tr("1 region") : tr("%1 regions").arg(regions));
             for (int i = 0; x.type == MCF_TEST && i < t.iface_count; i++)
                 if (t.ifaces[i].device == device)
                     box.lines.append(addressText(t.ifaces[i].address));

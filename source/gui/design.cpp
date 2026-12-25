@@ -7,26 +7,25 @@
 #include <QRegularExpression>
 #include <QSharedPointer>
 
+#include "gui/cloud_catalog.h"
 #include "gui/drawing.h"
 #include "gui/networks.h"
 
 struct Kind { mcf_device_type type; const char *section, *name; };
 static const Kind kinds[] = {{MCF_ROUTER, "routers", "r"}, {MCF_SWITCH, "switches", "s"},
-                             {MCF_HOST, "hosts", "host"}, {MCF_TEST, "test-hosts", "test"}};
+                             {MCF_HOST, "hosts", "host"}, {MCF_TEST, "test-hosts", "test"},
+                             {MCF_BACKBONE, "clouds", "cloud"}};
 
 QString typeName(mcf_device_type type)
 {
     return type == MCF_ROUTER ? QObject::tr("Router") : type == MCF_SWITCH ? QObject::tr("Switch") :
-           type == MCF_TEST ? QObject::tr("Test Host") : QObject::tr("Host");
+           type == MCF_TEST ? QObject::tr("Test Host") : type == MCF_BACKBONE ? QObject::tr("Cloud") : QObject::tr("Host");
 }
 
 /* --- Reading and writing ----------------------------------------------------- */
 
-bool Design::canRead(const mcf_topology &t)
-{
-    return std::none_of(t.devices, t.devices + t.device_count,
-                        [](const mcf_device &d) { return d.type == MCF_BACKBONE; });
-}
+/* It gives its networks addresses: a router, or a cloud, whose regions each have one. */
+static bool routes(mcf_device_type type) { return type == MCF_ROUTER || type == MCF_BACKBONE; }
 
 Design Design::read(const QString &text, const mcf_topology &t)
 {
@@ -68,9 +67,13 @@ Design Design::read(const QString &text, const mcf_topology &t)
                     x.type = kind.type;
             if (section == "echo-hosts" || section == "traffic-hosts") /* what they were called before */
                 x.type = MCF_TEST;
+            if (section == "backbones")
+                x.type = MCF_BACKBONE;
             x.name = field[0];
             x.label = field.value(1, field[0]);
-            x.at = places[d.devices.size()].toPoint();
+            for (int i = 0; i < t.device_count; i++)
+                if (x.name == QString::fromUtf8(t.devices[i].name))
+                    x.at = places[i].toPoint();
             d.devices.append(x);
         } else if (field[0] == "-reserve") {
             reserved.append({field[1], field[2]});
@@ -80,6 +83,8 @@ Design Design::read(const QString &text, const mcf_topology &t)
             forwards.append({d.devices.last().id, field.mid(1)});
         } else if (field[0] == "-listen") {
             d.devices.last().listeners.append(field.mid(1));
+        } else if (field[0] == "-path" || field[0] == "-oneway" || field[0] == "-metrics" || field[0] == "-egress") {
+            continue; /* what these mean together is taken from the topology */
         } else if (d.devices.last().type != MCF_SWITCH) {
             Iface i;
             i.name = field[1];
@@ -106,6 +111,10 @@ Design Design::read(const QString &text, const mcf_topology &t)
         for (const Device &x : std::as_const(d.devices)) {
             if (x.name == name)
                 return End{x.id, x.ifaces.value(0).name};
+            if (x.type == MCF_BACKBONE)
+                for (const Iface &region : x.ifaces)
+                    if (region.name == name.section('.', 0, -2))
+                        return End{x.id, region.name};
             if (x.name == name.section('.', 0, -2))
                 return End{x.id, x.type == MCF_SWITCH ? QString() : name.section('.', -1)};
         }
@@ -119,9 +128,24 @@ Design Design::read(const QString &text, const mcf_topology &t)
     for (const Send &s : std::as_const(forwards))
         d.find(s.from)->forwards.append(d.forward(s.words));
     for (const QStringList &field : std::as_const(costs))
-        d.egress.append({end(field[0]), d.flow({QString(), field[1]}), field[2]});
+        if (mcf_topology_region(&t, field[0].toUtf8().constData()) < 0)
+            d.egress.append({end(field[0]), d.flow({QString(), field[1]}), field[2]});
     for (const QStringList &field : std::as_const(links))
         d.links.append({d.next++, {end(field[0]), end(field[1])}, field.mid(2)});
+    for (Device &x : d.devices)
+        for (const Iface &a : x.type == MCF_BACKBONE ? x.ifaces : QList<Iface>()) {
+            QStringList to{"internet"};
+            for (const Iface &b : std::as_const(x.ifaces))
+                to.append(b.name);
+            for (const QString &b : std::as_const(to)) {
+                /* It only looks there. */
+                const mcf_region_path *path = mcf_region_price(const_cast<mcf_topology *>(&t), a.name.toUtf8().constData(), b.toUtf8().constData());
+                Way w{a.name, b, a.name == b || b == "internet" ? QStringList() : settingsText(path->settings),
+                      path->has_price ? QString::number(path->price, 'g', 10) : QString()};
+                if (!w.settings.isEmpty() || !w.price.isEmpty())
+                    x.ways.append(w);
+            }
+        }
     return d;
 }
 
@@ -142,17 +166,24 @@ QByteArray Design::text() const
             if (d.type == MCF_SWITCH)
                 section += "-iface|intX\n";
             for (const Iface &i : d.ifaces) {
-                section += "-iface|" + i.name;
+                const bool region = d.type == MCF_BACKBONE;
+                section += (region ? "-region|" : "-iface|") + i.name;
                 if (i.nat)
                     section += "|nat";
-                if (d.type == MCF_ROUTER || d.type == MCF_TEST)
-                    section += i.nat ? QString() : "|address=" + i.address;
+                if (routes(d.type) || d.type == MCF_TEST)
+                    section += i.nat && !region ? QString() : "|address=" + i.address;
                 if (i.dhcp)
                     section += "|dhcp=server";
                 for (const auto &[name, value] : {std::pair("range", i.range), {"mac", i.mac}, {"gateway", i.gateway}})
                     if (!value.isEmpty())
                         section += QString("|%1=%2").arg(name, value);
                 section += '\n';
+            }
+            for (const Way &w : d.ways) {
+                const Way back = way(d.id, w.to, w.from);
+                const bool same = back.settings == w.settings;
+                if (!w.settings.isEmpty() && (!same || w.from < w.to))
+                    section += QString("%1|%2|%3|%4\n").arg(same ? "-path" : "-oneway", w.from, w.to, w.settings.join('|'));
             }
             for (const Flow &flow : d.flows)
                 section += "-send|" + flowWords(flow).join('|') + '\n';
@@ -173,13 +204,20 @@ QByteArray Design::text() const
     for (const Link &link : links) {
         QStringList field;
         for (const End &end : link.end)
-            field.append(find(end.device)->name + "." + (end.iface.isEmpty() ? "intX" : end.iface));
+            field.append(find(end.device)->type == MCF_BACKBONE ? end.iface + ".intX" :
+                         find(end.device)->name + "." + (end.iface.isEmpty() ? "intX" : end.iface));
         out += (field + link.settings).join('|') + "\n";
     }
-    if (!egress.isEmpty())
+    QString costs;
+    for (const Device &d : devices)
+        for (const Way &w : d.ways)
+            if (!w.price.isEmpty())
+                costs += QString("%1|%2|%3\n").arg(w.from, w.to, w.price);
+    if (!egress.isEmpty() || !costs.isEmpty())
         out += "\n[egress]                   # The price of each GB that leaves there, by destination\n";
     for (const Egress &e : egress)
         out += QString("%1.%2|%3|%4\n").arg(find(e.from.device)->name, e.from.iface, egressTo(e), e.price);
+    out += costs;
     return (out + layout).toUtf8();
 }
 
@@ -255,8 +293,8 @@ QString Design::problem() const
             return QObject::tr("The name of %1 can only have letters, digits, dots, hyphens and underscores, and "
                                "must start with a letter or digit.").arg(title);
         for (const Iface &i : d.ifaces) {
-            if ((d.type == MCF_TEST || (d.type == MCF_ROUTER && !i.nat)) && !readAddress(i.address, &ip, &prefix))
-                return QObject::tr("%1 needs an address like 192.168.0.1/24.").arg(title);
+            if ((d.type == MCF_TEST || d.type == MCF_BACKBONE || (d.type == MCF_ROUTER && !i.nat)) && !readAddress(i.address, &ip, &prefix))
+                return QObject::tr("%1 needs an address like 192.168.0.1/24.").arg(d.type == MCF_BACKBONE ? i.name : title);
             if (!i.reserved.isEmpty() && !readAddress(i.reserved, &ip, nullptr))
                 return QObject::tr("Write the reserved address of %1 like 192.168.0.10, or leave it empty.").arg(title);
         }
@@ -329,15 +367,15 @@ QList<Design::End> Design::lan(const End &from, QList<int> *between) const
         }
     };
     visit(from);
-    for (const Link &link : links)
-        for (int k = 0; k < 2; k++)
-            if (link.end[k] == from)
-                visit(link.end[!k]);
-    for (int i = 0; i < switches.size(); i++)
+    /* Everything linked to those, until there is nothing new. A region has any number of links, as a switch. */
+    for (qsizetype i = 0, s = 0; i < found.size() || s < switches.size();) {
+        const bool atSwitch = i == found.size();
+        const End here = atSwitch ? End{switches[s++], QString()} : found[i++];
         for (const Link &link : links)
             for (int k = 0; k < 2; k++)
-                if (link.end[k].device == switches[i])
+                if (atSwitch ? link.end[k].device == here.device : link.end[k] == here)
                     visit(link.end[!k]);
+    }
     if (between)
         *between = switches;
     return found;
@@ -365,7 +403,7 @@ QString Design::freeSubnet(int prefix) const
         int other;
         for (const Device &d : devices)
             for (const Iface &i : d.ifaces)
-                if (d.type == MCF_ROUTER && readAddress(i.address, &ip, &other))
+                if (routes(d.type) && readAddress(i.address, &ip, &other))
                     used = used || !((ip ^ net) & maskOf(qMin(24, other)));
         if (!used)
             return QString("%1/%2").arg(addressText(net + 1)).arg(prefix);
@@ -454,7 +492,7 @@ void Design::settle(const End &reference)
     serve(r);
     for (const End &end : all) {
         Iface *i = iface(end);
-        if (end == reference || find(end.device)->type != MCF_ROUTER)
+        if (end == reference || !routes(find(end.device)->type))
             continue;
         move(i, 1);
         i->dhcp = i->dhcp && !served;
@@ -463,7 +501,7 @@ void Design::settle(const End &reference)
          * does it instead, whose range leaves out its own address. */
         if (i->dhcp && std::any_of(taken.cbegin(), taken.cend(), [&](quint32 x) { return x >= first && x <= last; })) {
             i->dhcp = false;
-            r->dhcp = find(reference.device)->type == MCF_ROUTER;
+            r->dhcp = routes(find(reference.device)->type);
             settle(reference);
             return;
         }
@@ -498,7 +536,7 @@ void Design::settle(const End &reference)
     /* A test host that chose the subnet may be in the router's DHCP range. */
     if (find(reference.device)->type == MCF_TEST)
         for (const End &end : all)
-            if (find(end.device)->type == MCF_ROUTER) {
+            if (routes(find(end.device)->type)) {
                 settle(end);
                 break;
             }
@@ -515,7 +553,7 @@ void Design::setAddress(const End &router, const QString &address)
 void Design::setDhcp(const End &router, bool on)
 {
     for (const End &end : lan(router))
-        if (Iface *i = iface(end); find(end.device)->type == MCF_ROUTER)
+        if (Iface *i = iface(end); routes(find(end.device)->type))
             i->dhcp = on && end == router;
     settle(router);
 }
@@ -597,8 +635,8 @@ void Design::separate()
 {
     QList<End> routers;
     for (const Device &d : std::as_const(devices))
-        for (const Iface &i : d.type == MCF_ROUTER ? d.ifaces : QList<Iface>())
-            if (!i.nat)
+        for (const Iface &i : routes(d.type) ? d.ifaces : QList<Iface>())
+            if (!i.nat || d.type == MCF_BACKBONE)
                 routers.append({d.id, i.name});
     for (int b = 1; b < routers.size(); b++)
         for (int a = 0; a < b; a++) {
@@ -617,7 +655,73 @@ void Design::separate()
         }
 }
 
-QString Design::connect(int a, int b)
+QString Design::addRegion(int cloud, const QString &name)
+{
+    static const QRegularExpression good("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,39}\\z");
+    Device *d = find(cloud);
+    if (!good.match(name).hasMatch() || name.endsWith('.') || name == "internet" || name == "default")
+        return QObject::tr("The name of a region can only have letters, digits, dots, hyphens and underscores.");
+    for (const Device &x : std::as_const(devices)) {
+        bool used = x.name.compare(name, Qt::CaseInsensitive) == 0;
+        for (const Iface &i : x.type == MCF_BACKBONE ? x.ifaces : QList<Iface>())
+            used = used || i.name.compare(name, Qt::CaseInsensitive) == 0;
+        if (used)
+            return QObject::tr("There is already something called %1.").arg(name);
+    }
+    Iface region;
+    region.name = name;
+    region.address = freeSubnet(24);
+    region.dhcp = true;
+    d = find(cloud);
+    d->ifaces.append(region);
+    const QList<Iface> all = d->ifaces;
+    const auto learn = [&](const QString &from, const QString &to) {
+        const double price = CloudCatalog::price(from, to);
+        setWay(cloud, {from, to, CloudCatalog::settings(from, to), price < 0 ? QString() : QString::number(price, 'g', 10)});
+    };
+    for (const Iface &other : all) {
+        learn(name, other.name);
+        if (other.name != name)
+            learn(other.name, name);
+    }
+    learn(name, "internet");
+    return QString();
+}
+
+void Design::removeRegion(int cloud, const QString &name)
+{
+    links.removeIf([&](const Link &l) { return l.end[0] == End{cloud, name} || l.end[1] == End{cloud, name}; });
+    Device *d = find(cloud);
+    d->ifaces.removeIf([&](const Iface &i) { return i.name == name; });
+    d->ways.removeIf([&](const Way &w) { return w.from == name || w.to == name; });
+}
+
+Design::Way Design::way(int cloud, const QString &from, const QString &to) const
+{
+    for (const Way &w : find(cloud)->ways)
+        if (w.from == from && w.to == to)
+            return w;
+    return {from, to, {}, {}};
+}
+
+void Design::setWay(int cloud, const Way &way)
+{
+    Device *d = find(cloud);
+    d->ways.removeIf([&](const Way &w) { return w.from == way.from && w.to == way.to; });
+    if (!way.settings.isEmpty() || !way.price.isEmpty())
+        d->ways.append(way);
+    /* In a fixed order, so that a file is written in the same way each time. */
+    const auto place = [d](const QString &name) {
+        for (int i = 0; i < d->ifaces.size(); i++)
+            if (d->ifaces[i].name == name)
+                return i;
+        return -1; /* the internet */
+    };
+    std::stable_sort(d->ways.begin(), d->ways.end(), [&](const Way &x, const Way &y) {
+        return std::pair(place(x.from), place(x.to)) < std::pair(place(y.from), place(y.to)); });
+}
+
+QString Design::connect(int a, int b, const QString &region)
 {
     const int side[2] = {a, b};
     End end[2];
@@ -631,6 +735,16 @@ QString Design::connect(int a, int b)
     for (int k = 0; k < 2; k++) {
         const Device *d = find(side[k]);
         end[k].device = side[k];
+        if (d->type == MCF_BACKBONE) {
+            const mcf_device_type other = find(side[!k])->type;
+            if (other != MCF_HOST && other != MCF_TEST && other != MCF_SWITCH)
+                return QObject::tr("A cloud can be linked to hosts, test hosts and switches, but not yet to routers or other clouds.");
+            end[k].iface = d->ifaces.size() == 1 ? d->ifaces[0].name : region;
+            if (!iface(end[k]))
+                return d->ifaces.isEmpty() ? QObject::tr("Add a region to %1 first: click it, and choose one on the right.").arg(d->label) :
+                                             QObject::tr("Choose a region of %1 for the link.").arg(d->label);
+            continue;
+        }
         for (const Iface &i : d->ifaces)
             if (end[k].iface.isEmpty() && !i.nat && !linked({d->id, i.name}))
                 end[k].iface = i.name;
@@ -649,6 +763,20 @@ QString Design::connect(int a, int b)
             return QObject::tr("%1 and %2 are already on the same network. Another link would make a loop.")
                 .arg(find(a)->label, find(b)->label);
     }
+
+    /* A region already has a router, that of its cloud. */
+    int regions = 0, routers = 0;
+    for (int k = 0; k < 2; k++) {
+        const mcf_device_type type = find(side[k])->type;
+        const QList<End> there = type == MCF_SWITCH || type == MCF_BACKBONE ? lan(type == MCF_SWITCH ? End{side[k], QString()} : end[k]) : QList<End>();
+        routers += type == MCF_ROUTER;
+        for (const End &e : there) {
+            regions += find(e.device)->type == MCF_BACKBONE;
+            routers += find(e.device)->type == MCF_ROUTER;
+        }
+    }
+    if (regions > 1 || (regions && routers))
+        return QObject::tr("A region of a cloud has its own router, so it cannot share a network with another router or region.");
 
     bool fresh[2] = {false, false};
     for (int k = 0; k < 2; k++) {
@@ -678,7 +806,7 @@ QString Design::connect(int a, int b)
         mcf_device_type type = find(e.device)->type;
         if (type == MCF_ROUTER && isNew)
             router = e;
-        else if (type == MCF_ROUTER && !reference.device)
+        else if (routes(type) && !reference.device)
             reference = e;
         else if (type == MCF_TEST && !tester.device)
             tester = e;
@@ -692,7 +820,7 @@ QString Design::connect(int a, int b)
         bool used = !readAddress(iface(tester)->address, &ip, &prefix);
         for (const Device &d : std::as_const(devices))
             for (const Iface &i : d.ifaces)
-                if (!used && d.type == MCF_ROUTER && readAddress(i.address, &other, &otherPrefix))
+                if (!used && routes(d.type) && readAddress(i.address, &other, &otherPrefix))
                     used = !((ip ^ other) & maskOf(qMin(prefix, otherPrefix)));
         if (!used || !router.device)
             reference = tester;

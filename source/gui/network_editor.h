@@ -94,6 +94,7 @@ private:
     QList<FlowTarget> targets(int device) const; /* for what it sends */
     /* The egress costs at these ends of a link, or of a router's internet access. */
     EgressPanel *egressPanel(const QList<Design::End> &ends);
+    QWidget *cloudPanel(const Design::Device &d);
     void trafficBoxes(const Design::Device &d, QVBoxLayout *layout);
     void editFlow(int device, int at); /* the one at this place, or a new one if that is -1 */
     void editListener(int device, int at);

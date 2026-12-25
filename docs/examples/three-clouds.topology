@@ -1,0 +1,64 @@
+# Three regions of three clouds, with measured delays between them and their list prices.
+# The app sends to a mirror and to a customer, and each cloud charges for what leaves it.
+# Start it in the window of a test host, or with:
+#   mcfabric-cli traffic start three-clouds
+#   mcfabric-cli egress show three-clouds
+[global]
+version=1
+name=Three Clouds
+routing=hops
+
+[test-hosts]
+app|App
+-iface|int1|address=192.168.0.10/24
+-send|copy|mirror|tcp|cc=cubic|port=5001|total=10mb
+-send|download|user|tcp|cc=cubic|port=5001|total=10mb
+-listen|udp|5001
+-listen|tcp|5001
+
+mirror|Mirror
+-iface|int1|address=192.168.1.10/24
+-send|download|user|tcp|cc=cubic|port=5001|total=10mb
+-listen|udp|5001
+-listen|tcp|5001
+-forward|tcp|8080|user|5001
+
+user|Customer
+-iface|int1|address=192.168.2.10/24
+-listen|udp|5001
+-listen|tcp|5001
+
+[clouds]
+clouds|Clouds
+-region|aws.us-east-1|address=192.168.0.1/24|dhcp=server
+-region|azure.westeurope|address=192.168.1.1/24|dhcp=server
+-region|gcp.asia-east1|address=192.168.2.1/24|dhcp=server
+-oneway|aws.us-east-1|azure.westeurope|delay=40.745ms|bandwidth=5mbps
+-path|aws.us-east-1|gcp.asia-east1|delay=94.5ms|bandwidth=5mbps
+-oneway|azure.westeurope|aws.us-east-1|delay=40.75ms|bandwidth=5mbps
+-path|azure.westeurope|gcp.asia-east1|delay=101.5ms|bandwidth=5mbps
+
+[links]
+app.int1|aws.us-east-1.intX
+mirror.int1|azure.westeurope.intX
+user.int1|gcp.asia-east1.intX
+
+[egress]                   # The price of each GB that leaves there, by destination
+aws.us-east-1|internet|0.09
+aws.us-east-1|aws.us-east-1|0.02
+aws.us-east-1|azure.westeurope|0.09
+aws.us-east-1|gcp.asia-east1|0.09
+azure.westeurope|internet|0.072
+azure.westeurope|aws.us-east-1|0.072
+azure.westeurope|azure.westeurope|0.02
+azure.westeurope|gcp.asia-east1|0.072
+gcp.asia-east1|internet|0.11
+gcp.asia-east1|aws.us-east-1|0.11
+gcp.asia-east1|azure.westeurope|0.11
+gcp.asia-east1|gcp.asia-east1|0.01
+
+[layout]                   # Where devices are drawn
+app|120|200
+mirror|380|200
+user|640|200
+clouds|380|60

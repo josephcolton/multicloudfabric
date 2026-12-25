@@ -106,7 +106,9 @@ Reno and CUBIC use selective acknowledgments, as in Linux, and begin with a wind
 
 A test host knows what arrives of a UDP stream only if that goes to another test host. Of a TCP stream, it knows this from the acknowledgments. A UDP or ICMP stream begins with one ping, so that the devices on the way know each other's MAC addresses; if nobody answers that, it begins after a second.
 
-### `[backbones]`
+### `[backbones]` or `[clouds]`
+
+Both names mean the same. The graphical program calls it a cloud, draws it as one device, and fills in what is known about the regions of AWS, Azure and Google.
 
 A backbone emulates the network between cloud regions. Each region acts as a small LAN with its own gateway. The backbone connects every listed region directly to every other, so a VM in one region can reach any other region with that pair's latency.
 
