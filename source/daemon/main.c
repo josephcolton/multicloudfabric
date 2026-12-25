@@ -30,7 +30,7 @@ typedef struct {
     int iface;
     mcf_socket listener, peer;
     mcf_stream *in, *out; /* only while connected */
-    uint64_t dropped;
+    uint64_t missed; /* frames that the VM was too slow to take */
     char path[80];
     /* For SSH from this computer. It goes straight to the VM, not over the
      * lab's links, so that slow or cut links do not get in its way. */
@@ -62,8 +62,8 @@ static void to_host(void *context, int iface, const uint8_t *frame, size_t lengt
     (void)context;
     host_port *p = &ports[port_of[iface]];
     /* Like a real network, drop frames that the VM is too slow to take. */
-    if (p->peer == MCF_NO_SOCKET || !mcf_stream_put_frame(p->out, frame, length))
-        p->dropped++;
+    if (p->peer != MCF_NO_SOCKET && !mcf_stream_put_frame(p->out, frame, length))
+        p->missed++;
 }
 
 static void to_internet(void *context, int device, const uint8_t *frame, size_t length)
@@ -319,7 +319,7 @@ static void say_status(void)
                  "host|%s.%s|%s|%s|%s|%s|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "\n",
                  topology->devices[x->device].name, x->name, topology->devices[x->device].label,
                  p->peer != MCF_NO_SOCKET ? "connected" : "empty", s.ip ? ip : "-",
-                 s.has_mac ? mac : "-", s.frames_in, s.frames_out, p->dropped);
+                 s.has_mac ? mac : "-", s.frames_in, s.frames_out, p->missed);
         say(line);
         if (p->door) {
             snprintf(line, sizeof line, "ssh|%s.%s|%d\n", topology->devices[x->device].name, x->name,

@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Uses the windows as a person would, without showing them. VMs are created
  * with the real qemu-img, but are not started. With a folder as argument, it
- * also saves pictures of the windows there. */
+ * also saves pictures of the windows there. After it, the names of tests can
+ * follow, to run only those: "network" needs "newVmForm" before it. */
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
@@ -920,10 +921,15 @@ private slots:
         QVERIFY(find<QLabel>(w, "networkAdvice")->text().contains("Test"));
         /* The editor saves, starts the network and opens the test window. */
         bool tested = false, done = false;
-        edit([this](NetworkEditor &e) {
+        edit([&](NetworkEditor &e) {
             auto *start = find<QPushButton>(e, "start");
             QVERIFY(start->text().contains("test") && start->isEnabled());
+            auto *canvas = find<NetworkCanvas>(e, "canvas");
+            const QPoint place = canvas->freeSpot(), s1 = placeDevices(*w.findChild<NetworkPage *>()->selected()->topology)[3].toPoint();
             QTest::mouseClick(find<QPushButton>(e, "addHost"), Qt::LeftButton);
+            QTest::mouseClick(find<QPushButton>(e, "link"), Qt::LeftButton);
+            QTest::mouseClick(canvas, Qt::LeftButton, {}, place);
+            QTest::mouseClick(canvas, Qt::LeftButton, {}, s1);
             QTest::mouseClick(start, Qt::LeftButton);
         });
         auto *wait = new QTimer(qApp);
@@ -1184,6 +1190,32 @@ private slots:
         QTest::mouseClick(find<QPushButton>(*linker, "reset"), Qt::LeftButton);
         QTRY_COMPARE(now(), "no impairment");
         QTRY_VERIFY(delay->isEnabled() && delay->value() == 0 && loss->value() == 0);
+        /* A host that asks its router a lot and never takes the answers is too busy. */
+        linker->choose("host1.int1");
+        QVERIFY(find<QComboBox>(*linker, "link")->currentText().contains("Host 1"));
+        auto *busy = find<QLabel>(*linker, "linkBusy");
+        QVERIFY(!busy->isVisible());
+        QTest::qWait(1700);
+        QVERIFY(!find<QLabel>(*tester, "hostCable")->text().contains("missed"));
+        mcf_socket plug = mcf_net_connect_file((home.path() + "/networks/three-routers/host1.int1.sock").toUtf8().constData());
+        QVERIFY(plug != MCF_NO_SOCKET);
+        const QByteArray question = QByteArray::fromHex("0000002a" "ffffffffffff" "020000000032" "0806"
+                                                        "0001080006040001" "020000000032" "0a000132" "000000000000" "0a000101").repeated(1000);
+        qsizetype sent = 0;
+        QTimer asking;
+        connect(&asking, &QTimer::timeout, this, [&] {
+            for (int n, i = 0; i < 20 && (n = mcf_net_send(plug, question.constData() + sent, size_t(question.size() - sent))) > 0; i++)
+                sent = (sent + n) % question.size();
+        });
+        asking.start(5);
+        QTRY_VERIFY_WITH_TIMEOUT(busy->isVisible(), 20000);
+        QVERIFY(busy->text().contains("Too busy: Host 1."));
+        QTRY_VERIFY(find<QLabel>(*linker, "linkCounts")->text().contains("too busy to take"));
+        picture(*linker, "link-busy");
+        asking.stop();
+        mcf_net_close(plug);
+        QTRY_VERIFY_WITH_TIMEOUT(!busy->isVisible(), 10000);
+        QVERIFY(find<QLabel>(*linker, "linkCounts")->text().contains("too busy to take")); /* what happened stays */
         /* The right button has a menu, also at a switch. */
         QMenu *menu = menuAt("echo2");
         QVERIFY(menu && menu->actions()[0]->text() == "Ping..." && menu->actions()[2]->text() == "Routing table...");
@@ -1278,12 +1310,14 @@ private slots:
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
-    QApplication::setApplicationName("MCFabric test"); /* so that real settings are left alone */
-    QApplication::setOrganizationName("MCFabric test");
-    if (argc > 1)
+    const QStringList only = QApplication::arguments().mid(2);
+    /* So that real settings are left alone, and those of other tests at the same time. */
+    QApplication::setApplicationName("MCFabric test"); /* short, as it is part of the path of sockets */
+    QApplication::setOrganizationName("MCFabric test " + only.value(only.size() - 1));
+    if (argc > 1 && strcmp(argv[1], "-")) /* a folder, or "-" for none */
         pictures = argv[1];
     TestGui test;
-    return QTest::qExec(&test, QStringList{argv[0]});
+    return QTest::qExec(&test, QStringList{argv[0]} + only);
 }
 
 #include "test_gui.moc"

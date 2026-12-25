@@ -37,7 +37,8 @@ static const char usage[] =
     "\n"
     "  net check FILE              look for mistakes in a topology file\n"
     "  net start FILE              start the network described by a topology file\n"
-    "  net status [NETWORK]        show which VMs are connected, and their addresses\n"
+    "  net status [NETWORK]        show which VMs are connected, their addresses, and how\n"
+    "                              many frames each has missed because it was too busy\n"
     "  net stop NETWORK\n"
     "  net delete NETWORK [--yes]  forget a stopped network; the file is kept\n"
     "  net attach NETWORK HOST VM  plug a stopped VM in at one of the hosts\n"
@@ -352,15 +353,16 @@ static void print_host(void *context, char *line)
             *s++ = '\0';
     }
     if (n == 2 && !strcmp(field[0], "network")) {
-        printf("%s (%s) is running\n\n%-22s %-22s %-16s %-10s %s\n", field[1], (char *)context,
-               "HOST", "LABEL", "VM", "CABLE", "ADDRESS");
+        printf("%s (%s) is running\n\n%-22s %-22s %-16s %-10s %8s  %s\n", field[1], (char *)context,
+               "HOST", "LABEL", "VM", "CABLE", "MISSED", "ADDRESS");
     } else if (n == 9 && !strcmp(field[0], "host")) {
         snprintf(net, sizeof net, "%s/%s", (char *)context, field[1]);
         if (!mcf_vm_find_by_net(&manager, net, "", vm))
             strcpy(vm, "-");
-        printf("%-22s %-22s %-16s %-10s %s\n", field[1], field[2], vm, field[3], field[4]);
+        /* The address stays last, where scripts look for it. */
+        printf("%-22s %-22s %-16s %-10s %8s  %s\n", field[1], field[2], vm, field[3], field[8], field[4]);
     } else if (n == 4 && !strcmp(field[0], "echo")) {
-        printf("%-22s %-22s %-16s %-10s %s\n", field[1], field[2], "(echo host)", "connected", field[3]);
+        printf("%-22s %-22s %-16s %-10s %8s  %s\n", field[1], field[2], "(echo host)", "connected", "-", field[3]);
     } else if (n == 3 && !strcmp(field[0], "ssh")) {
         printf("%-22s SSH from this computer: 127.0.0.1 port %s\n", "", field[2]);
     }

@@ -20,6 +20,7 @@ static void readHost(void *context, char *line)
     status.connected = field[3] == "connected";
     if (field[4] != "-")
         status.address = field[4];
+    status.missed = field.value(8).toULongLong();
     static_cast<NetInfo *>(context)->hosts[field[1]] = status;
 }
 

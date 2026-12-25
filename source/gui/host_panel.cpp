@@ -144,7 +144,8 @@ void HostPanel::display(const NetInfo &net, const QString &iface, const QList<Vm
                                              tr("%1 of memory, %2 processors").arg(memory).arg(vm->settings.cpus)) + "\n" +
                    (!net.running ? tr("The network is off") :
                     !status.connected ? tr("Not connected to the network") :
-                    status.address.isEmpty() ? tr("Connected to the network") : tr("Connected, address %1").arg(status.address)));
+                    status.address.isEmpty() ? tr("Connected to the network") : tr("Connected, address %1").arg(status.address)) +
+                   (net.running && status.missed ? "\n" + tr("Frames missed because it was too busy: %1").arg(status.missed) : QString()));
     QStringList parts{view.facts, view.advice};
     if (vm->state != MCF_VM_STOPPED && !working)
         parts.append(tr("To change its settings, or use another virtual machine here, turn it off first."));

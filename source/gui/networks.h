@@ -14,6 +14,7 @@ extern "C" {
 struct HostStatus {
     bool connected = false;
     QString address; /* empty until it is known */
+    quint64 missed = 0; /* frames that its VM was too busy to take */
 };
 
 struct NetInfo {

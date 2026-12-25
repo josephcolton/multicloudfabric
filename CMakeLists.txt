@@ -109,8 +109,10 @@ if(MCF_GUI)
   target_link_libraries(test-gui PRIVATE Qt6::Test)
   target_compile_definitions(test-gui PRIVATE EXAMPLES="${CMAKE_SOURCE_DIR}/docs/examples")
   add_dependencies(test-gui mcfabric-gui mcfabricd) # both programs copy the same libraries
-  add_test(NAME gui COMMAND test-gui)
-  set_tests_properties(gui PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
+  # Two halves that can run at the same time. Both need the VM that newVmForm makes.
+  add_test(NAME gui_network COMMAND test-gui - newVmForm network)
+  add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library rememberPage)
+  set_tests_properties(gui_network gui_forms PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
   foreach(program mcfabric-gui test-gui)
     target_link_libraries(${program} PRIVATE mcfabric-ui)
     target_compile_options(${program} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${gui_warnings}>")
