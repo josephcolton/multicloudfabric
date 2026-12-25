@@ -12,7 +12,7 @@
  */
 #define MCF_FRAME_HEADER 4u
 #define MCF_FRAME_MIN 14u    /* Ethernet header */
-#define MCF_FRAME_MAX 1518u  /* 1500-byte MTU + Ethernet header + VLAN tag */
+#define MCF_FRAME_MAX 9018u  /* 9000-byte MTU + Ethernet header + VLAN tag */
 /* What a guest may send if somebody raised its MTU: 65535 and the same headers. */
 #define MCF_FRAME_LARGEST 65553u
 #define MCF_STREAM_CAPACITY (256u * 1024u)

@@ -389,7 +389,7 @@ static int parse_mtu(const char *setting, unsigned *mtu)
     unsigned value = 0;
     char rest;
     if (strncmp(setting, "mtu=", 4) != 0 || !isdigit((unsigned char)setting[4]) ||
-        sscanf(setting + 4, "%5u%c", &value, &rest) != 1 || value < MCF_LOWEST_MTU || value > MCF_MTU)
+        sscanf(setting + 4, "%5u%c", &value, &rest) != 1 || value < MCF_LOWEST_MTU || value > MCF_HIGHEST_MTU)
         return 0;
     *mtu = value;
     return 1;
@@ -470,7 +470,7 @@ static int parse_settings(parser *p, mcf_link_settings *s, char **field, int cou
     for (int i = 0; i < count; i++) {
         if (!strncmp(field[i], "mtu=", 4) && !parse_mtu(field[i], &s->mtu))
             return fail(p, "'%s' is not a valid MTU; write a number from %d to %d", field[i] + 4,
-                        MCF_LOWEST_MTU, MCF_MTU);
+                        MCF_LOWEST_MTU, MCF_HIGHEST_MTU);
         if (!mcf_settings_apply(s, field[i]))
             return fail(p, "'%s' is not a valid link setting", field[i]);
         delays += !strncmp(field[i], "delay=", 6) || !strncmp(field[i], "rtt=", 4);
@@ -812,7 +812,7 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
         if (count == 1 && !strncmp(field[0], "mtu=", 4))
             return parse_mtu(field[0], &t->mtu) ||
                    fail(p, "'%s' is not a valid MTU; write a number from %d to %d", field[0] + 4,
-                        MCF_LOWEST_MTU, MCF_MTU);
+                        MCF_LOWEST_MTU, MCF_HIGHEST_MTU);
         return fail(p, "'%s' is not a global setting", field[0]);
     }
     if (!strcmp(section, "links"))

@@ -31,6 +31,8 @@ target_compile_options(mcfabric PRIVATE -Wall -Wextra -Wpedantic -Wconversion -W
 if(WIN32)
   target_compile_definitions(mcfabric PUBLIC _WIN32_WINNT=0x0A00)
   target_link_libraries(mcfabric PUBLIC ws2_32 bcrypt winmm)
+  # A packet can pass many routers in nested calls. Linux gives this much by itself.
+  target_link_options(mcfabric PUBLIC -Wl,--stack,8388608)
 else()
   target_compile_definitions(mcfabric PUBLIC _POSIX_C_SOURCE=200809L)
 endif()

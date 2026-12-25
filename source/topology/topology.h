@@ -9,7 +9,7 @@
 enum {
     MCF_MAX_DEVICES = 256, MCF_MAX_IFACES = 2048, MCF_MAX_LINKS = 1024,
     MCF_MAX_REGIONS = 128, MCF_MAX_METRICS = 8,
-    MCF_LOWEST_MTU = 576, MCF_MTU = 1500, /* the default is also the highest */
+    MCF_LOWEST_MTU = 576, MCF_MTU = 1500 /* the default, and the internet's */, MCF_HIGHEST_MTU = 9000,
     MCF_MAX_RESERVATIONS = 256, MCF_DEVICE_NAME = 41, MCF_IFACE_NAME = 16
 };
 

@@ -32,7 +32,7 @@ LinkForm::LinkForm(unsigned mtu, QWidget *parent) : QWidget(parent), usualMtu(mt
         {"jitter", tr("Jitter:"), "ms", tr(" ms"), tr("none"), "0ms", 0, 0, 60000},
         {"loss", tr("Loss:"), "%", tr(" %"), tr("none"), "0%", 0, 0, 100},
         {"bandwidth", tr("Bandwidth:"), "mbps", tr(" Mbps"), tr("unlimited"), "unlimited", 0, 0, 100000},
-        {"mtu", tr("MTU:"), "", tr(" bytes"), "", QString("%1").arg(mtu), MCF_LOWEST_MTU, double(mtu), MCF_MTU}};
+        {"mtu", tr("MTU:"), "", tr(" bytes"), "", QString("%1").arg(mtu), MCF_LOWEST_MTU, double(mtu), MCF_HIGHEST_MTU}};
     for (const Kind &k : kinds) {
         auto *box = new NumberField;
         box->setObjectName(k.name);

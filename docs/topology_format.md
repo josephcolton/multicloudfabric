@@ -24,7 +24,7 @@ A topology file describes devices and how they are connected. It is plain text, 
 | `version=1` | Format version. Required. |
 | `name=` | Display name. |
 | `routing=hops`, `routing=latency` or `routing=throughput` | How connected routers choose the way, for the whole network. Default: `hops`. See [Routing](#routing). |
-| `mtu=1400` | The MTU of every link and backbone path that does not set its own, from 576 to 1500. Default: 1500. See [MTU](#mtu). |
+| `mtu=1400` | The MTU of every link and backbone path that does not set its own, from 576 to 9000. Default: 1500. See [MTU](#mtu). |
 
 ### `[routers]`, `[switches]`, `[hosts]`
 
@@ -137,7 +137,7 @@ The MTU is the size of the largest IP packet that fits through a link. On real e
 - **DHCP** tells VMs the smallest MTU on their network, and Ubuntu uses it. A VM with a fixed address must be told by hand, for example with `sudo ip link set DEVICE mtu 1400`.
 - When a link is changed while the network runs, VMs learn a new MTU only when they renew their address, after up to half an hour, or restart. Routers use the new value at once.
 - Packets from the internet are always split when they are too big, because MCFabric cannot tell the sender.
-- Jumbo frames, which are larger than 1500 bytes, are not supported. If a VM sends one, it is dropped.
+- **Jumbo frames** are larger than 1500 bytes. Set `mtu=9000` in `[global]` to use them in the whole network. A VM uses them only if every link of its own network allows them, including those of other hosts on the same switch. The internet takes packets of at most 1500 bytes, so routers split larger ones or tell their sender. Pings to the internet get no answer above about 1400 bytes, whatever the MTU.
 
 To see it work: `tracepath -n ADDRESS` finds the MTU of a path, and `ping -M do -s 1372 ADDRESS` sends 1400-byte packets that must not be split.
 

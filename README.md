@@ -200,6 +200,7 @@ mcfabric-cli net ssh small-network client off
 - To the VM, it seems to come from a free address on its own network, the highest that MCFabric does not know to be in use. If you give a VM a fixed address, avoid the highest ones.
 - Only programs on this computer can use the port. It closes when the network stops.
 - To compare MTUs, change a link between two routers. A VM is not told about a smaller MTU on its own network until it renews its address, so its large packets would only disappear.
+- For the highest speeds, use [jumbo frames](docs/topology_format.md#mtu): on one computer they raised the most that two VMs reached from 1.7 to 3.7 Gbps.
 - If a VM is too busy to take frames as fast as they arrive, it misses some. They are counted as MISSED in `net status`, not as lost or dropped in `link show`, because the link did deliver them. If the number grows during a test, the result shows the limit of this computer, not of the link.
 - `link set small-network client reset delay=50ms` first returns to the topology file's settings, so that conditions do not add up.
 
