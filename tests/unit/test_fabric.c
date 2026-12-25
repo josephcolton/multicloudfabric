@@ -235,6 +235,7 @@ static void test_links(void)
     send(SERVER, p, n);
     send(SERVER, p, n);
     CHECK(arrival(OTHER) == 5800 && arrival(OTHER) == 6600 && captures == 2 && up->passed == 2);
+    CHECK(up->bytes == 2000 && up->delayed_us == 5800 + 6600);
 
     /* A burst fills the queue to 100 ms of traffic; the rest is dropped. */
     now += 1000;

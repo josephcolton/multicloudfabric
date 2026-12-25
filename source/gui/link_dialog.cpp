@@ -2,17 +2,25 @@
 #include "gui/link_dialog.h"
 
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QDialogButtonBox>
+#include <QDir>
+#include <QFileInfo>
 #include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMessageBox>
+#include <QProcess>
 #include <QPushButton>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QtConcurrent>
 
 #include "gui/link_form.h"
 
-enum { ReadMs = 1000, PictureSize = 40, BusyMs = 5000 };
+enum { ReadMs = 1000, PictureSize = 40, BusyMs = 5000, MostMB = 500 };
 
 static void keepLine(void *context, char *line)
 {
@@ -51,7 +59,15 @@ LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *par
     reset->setToolTip(tr("Use the settings that the network was saved with"));
     cable = new QPushButton;
     cable->setObjectName("cable");
-    for (QPushButton *b : {reset, cable})
+    recorder = new QPushButton;
+    recorder->setObjectName("record");
+    opener = new QPushButton(tr("Open in &Wireshark"));
+    opener->setObjectName("openRecording");
+    recorded = new QLabel;
+    recorded->setObjectName("recorded");
+    recorded->setWordWrap(true);
+    recorded->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    for (QPushButton *b : {reset, cable, recorder, opener})
         b->setAutoDefault(false);
     state = new QLabel;
     state->setObjectName("linkState");
@@ -76,6 +92,10 @@ LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *par
     row->addWidget(reset);
     row->addWidget(cable);
     row->addStretch();
+    auto *tape = new QHBoxLayout;
+    tape->addWidget(recorder);
+    tape->addWidget(opener);
+    tape->addStretch();
     auto *close = new QDialogButtonBox(QDialogButtonBox::Close);
     close->button(QDialogButtonBox::Close)->setAutoDefault(false);
     connect(close, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -87,10 +107,12 @@ LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *par
     layout->addWidget(state);
     layout->addWidget(counts);
     layout->addWidget(busy);
+    layout->addLayout(tape);
+    layout->addWidget(recorded);
     layout->addStretch();
     layout->addWidget(note);
     layout->addWidget(close);
-    resize(480, 500);
+    resize(480, 570);
 
     connect(form, &LinkForm::changed, this, [this] {
         edited = true;
@@ -98,6 +120,8 @@ LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *par
     });
     connect(apply, &QPushButton::clicked, this, [this] { change(form->settings()); });
     connect(reset, &QPushButton::clicked, this, [this] { change({"reset"}); });
+    connect(recorder, &QPushButton::clicked, this, &LinkDialog::record);
+    connect(opener, &QPushButton::clicked, this, &LinkDialog::openRecording);
     connect(cable, &QPushButton::clicked, this, [this] { change({down ? "up" : "down"}); });
     auto start = [this] {
         asked++;
@@ -111,6 +135,14 @@ LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *par
     connect(&timer, &QTimer::timeout, this, &LinkDialog::read);
     timer.start(ReadMs);
     start();
+}
+
+LinkDialog::~LinkDialog()
+{
+    for (const QString &end : std::as_const(mine))
+        (void)QtConcurrent::run([m = manager, id = net.id.toUtf8(), request = "capture|" + end.toUtf8()]() mutable {
+            mcf_lab_request(&m, id.constData(), request.constData(), nullptr, nullptr);
+        });
 }
 
 void LinkDialog::choose(const QString &iface)
@@ -174,9 +206,14 @@ void LinkDialog::read()
     ask("links", [this](const QStringList &lines) {
         const QString here = link->currentData().toString();
         QStringList text;
+        recording.clear();
         for (const QString &line : lines) {
             const QStringList f = line.split('|');
-            if (f.size() != 7 || f[0] != "link" || (f[1] != here && f[2] != here))
+            if (f[0] == "capture" && f.size() >= 4) {
+                recording[f[1]] = f[2].toULongLong();
+                files[f[1]] = line.section('|', 3);
+            }
+            if (f.size() < 7 || f[0] != "link" || (f[1] != here && f[2] != here))
                 continue;
             text.append(tr("%1 to %2: %3 delivered, %4 lost, %5 dropped").arg(f[1], f[2], f[4], f[5], f[6]));
             if (const quint64 missed = net.hosts.value(f[2]).missed)
@@ -192,6 +229,7 @@ void LinkDialog::read()
             }
             filled = true;
         }
+        mine.removeIf([this](const QString &end) { return !recording.contains(end); }); /* it was full, or ended elsewhere */
         counts->setText(tr("Frames since the network was turned on:") + "\n" + text.join('\n'));
         showState();
     });
@@ -207,6 +245,60 @@ void LinkDialog::change(const QStringList &words)
         edited = false;
         read();
     });
+}
+
+/* At a host if there is one, because that shows what its VM sees. */
+QString LinkDialog::recordedEnd() const
+{
+    const int i = mcf_topology_find(topology.data(), link->currentData().toString().toUtf8().constData());
+    if (i < 0 || topology->ifaces[i].link < 0)
+        return QString();
+    const mcf_link &l = topology->links[topology->ifaces[i].link];
+    const bool second = topology->devices[topology->ifaces[l.b].device].type == MCF_HOST &&
+                        topology->devices[topology->ifaces[l.a].device].type != MCF_HOST;
+    return ifaceName(*topology, second ? l.b : l.a);
+}
+
+void LinkDialog::record()
+{
+    const QString end = recordedEnd();
+    QString request = "capture|" + end;
+    if (recording.contains(end)) {
+        mine.removeAll(end);
+    } else {
+        const QString folder = QSettings().value("recordingFolder", QStandardPaths::writableLocation(
+            QStandardPaths::DocumentsLocation) + "/MCFabric/Recordings").toString();
+        const QString file = QString("%1/%2 %3 %4.pcap").arg(folder, net.id, end, QDateTime::currentDateTime().toString("yyyy-MM-dd HH-mm-ss"));
+        if (!QDir().mkpath(folder)) {
+            QMessageBox::warning(this, tr("MCFabric"), tr("The folder %1 cannot be created.").arg(QDir::toNativeSeparators(folder)));
+            return;
+        }
+        /* It ends by itself, so that a forgotten one does not fill the disk. */
+        request += QString("|%1|%2").arg(file).arg(qint64(MostMB) * 1000000);
+        mine.append(end);
+    }
+    asked++;
+    working = true;
+    showState();
+    ask(request, [this](const QStringList &) {
+        working = false;
+        read();
+    });
+}
+
+void LinkDialog::openRecording()
+{
+    const QString file = files.value(recordedEnd());
+    QString program = QStandardPaths::findExecutable("wireshark");
+    if (program.isEmpty())
+        program = QStandardPaths::findExecutable("wireshark", {qEnvironmentVariable("ProgramFiles", "C:/Program Files") + "/Wireshark",
+                                                               "/Applications/Wireshark.app/Contents/MacOS"});
+    if (!program.isEmpty() && QProcess::startDetached(program, {QDir::toNativeSeparators(file)}))
+        return;
+    QMessageBox::information(this, tr("Wireshark is needed"),
+        tr("Wireshark was not found on this computer. It is free, from wireshark.org.\n\nThe recording is kept in %1")
+            .arg(QDir::toNativeSeparators(file)));
+    QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(file).absolutePath()));
 }
 
 /* Says so while a VM at either end misses frames. The link cannot be blamed for those. */
@@ -235,6 +327,15 @@ void LinkDialog::showState()
     reset->setEnabled(can);
     cable->setEnabled(can);
     cable->setText(down ? tr("&Plug the cable in") : tr("Un&plug the cable"));
+    const QString end = recordedEnd(), file = files.value(end);
+    const bool on = net.running && recording.contains(end);
+    recorder->setEnabled(can);
+    recorder->setText(on ? tr("&Stop recording") : tr("&Record traffic"));
+    recorder->setToolTip(tr("Save every frame on this link to a file for Wireshark"));
+    opener->setEnabled(!file.isEmpty());
+    recorded->setVisible(!file.isEmpty());
+    recorded->setText(on ? tr("<b>Recording: %1 frames.</b> It stops by itself at %2 MB, or when this window closes.").arg(recording[end]).arg(MostMB) :
+                           tr("Saved in %1").arg(QDir::toNativeSeparators(file).toHtmlEscaped()));
     state->setText(!net.running ? tr("The network is off. Turn it on to try other settings.") :
                    working ? tr("Changing...") : !filled ? tr("Reading...") :
                    down ? tr("<b>The cable is unplugged.</b> Nothing passes.") :

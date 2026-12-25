@@ -10,8 +10,8 @@
 NetworkMap::NetworkMap(QWidget *parent) : QWidget(parent)
 {
     setAccessibleName(tr("Map of the network"));
-    setAccessibleDescription(tr("The table below lists the same hosts and connections. Test, in the toolbar, opens the "
-                                "same window as pressing a device."));
+    setAccessibleDescription(tr("The table below lists the same hosts and connections. The menu of a device opens the "
+                                "same window as pressing it."));
     setMouseTracking(true);
 }
 
@@ -88,7 +88,7 @@ void NetworkMap::explain(const QPoint &at, const QPoint &onScreen)
     int d = deviceAt(at);
     if (d < 0) {
         if (linkAt(at) >= 0)
-            QToolTip::showText(onScreen, net.running ? tr("Click to change this link: delay, jitter, loss, bandwidth and MTU") :
+            QToolTip::showText(onScreen, net.running ? tr("Click to change this link, or to record its traffic") :
                                tr("The network is off. Press Edit to change this link."), this);
         else
             QToolTip::hideText();

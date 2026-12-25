@@ -21,13 +21,15 @@ typedef struct {
     uint64_t passed, lost, dropped; /* frames: delivered, lost on purpose, or
                                        dropped because of a full queue, a cut,
                                        or being too big */
+    uint64_t bytes, delayed_us; /* of the frames delivered: their size, and the time
+                                   that they spent here, all together */
     int64_t free_at, last_due;
     size_t in_flight; /* bytes */
     unsigned frames;
 } mcf_pipe;
 
 typedef struct {
-    int64_t due;
+    int64_t due, since; /* since: when it came */
     uint64_t order;
     mcf_pipe *pipe;
     int target; /* for the caller */

@@ -45,6 +45,8 @@ MCFabric keeps its own copy of a topology file. After changing the file in a tex
 
 Click a link on the map, set its delay, jitter, loss, bandwidth or [MTU](docs/topology_format.md#mtu), and press **Use these settings**. The change works at once, and the virtual machines and their programs keep running. **Unplug the cable** cuts the link, and **Back to normal** returns to the settings that the network was saved with.
 
+**Record traffic** saves every frame on the link, and **Open in Wireshark** shows them, also while it records. Wireshark is free, from [wireshark.org](https://www.wireshark.org). Recordings are in `MCFabric/Recordings` in your documents. One stops by itself at 500 MB, or when the window closes. At a host's link, it shows what the virtual machine sends and receives.
+
 The changes last until the network is turned off. Routers keep the routes that they chose when the network started. To repeat a test under many conditions, use a script: see [Run experiments](#run-experiments).
 
 ## Draw a network
@@ -153,6 +155,7 @@ mcfabric-cli net start small-network.topology
 mcfabric-cli net attach small-network server server1  # the VM must be stopped
 mcfabric-cli net start-vms small-network              # or one: vm start server1
 mcfabric-cli net status small-network                 # who is connected, and their addresses
+mcfabric-cli net shutdown-vms small-network           # and wait until they are off
 mcfabric-cli net stop small-network
 ```
 
