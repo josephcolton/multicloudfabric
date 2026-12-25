@@ -43,6 +43,7 @@
 #include "gui/network_editor.h"
 #include "gui/link_dialog.h"
 #include "gui/network_page.h"
+#include "gui/stats_page.h"
 #include "gui/new_network_dialog.h"
 #include "gui/new_vm_dialog.h"
 
@@ -198,6 +199,14 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     tabs->setDocumentMode(true);
     tabs->addTab(pages, tr("Virtual machines"));
     tabs->addTab(networkPage, tr("Networks"));
+    statsPage = new StatsPage(manager);
+    tabs->addTab(statsPage, tr("Statistics"));
+    connect(statsPage, &StatsPage::networkChosen, networkPage, &NetworkPage::select);
+    connect(statsPage, &StatsPage::linkWanted, this, &MainWindow::changeLink);
+    connect(networkPage, &NetworkPage::selectionChanged, this, [this] {
+        if (const NetInfo *net = networkPage->selected())
+            statsPage->choose(net->id);
+    });
     connect(tabs, &QTabWidget::currentChanged, this, &MainWindow::fillToolbar);
     layout->addWidget(tabs, 1);
     setCentralWidget(all);
@@ -416,6 +425,9 @@ void MainWindow::display(const QList<VmInfo> &now)
     }
     pages->setCurrentIndex(vms.isEmpty() ? 1 : 2);
     networkPage->display(networks, vms, busy);
+    statsPage->display(networks);
+    if (const NetInfo *net = networkPage->selected())
+        statsPage->choose(net->id);
     showInTester();
     if (!chooseNext.isEmpty()) {
         networkPage->select(chooseNext);
@@ -495,7 +507,7 @@ void MainWindow::selectVm(const QString &name)
 void MainWindow::updateActions()
 {
     const NetInfo *net = networkPage->selected();
-    bool netIdle = net && tabs->currentIndex() == 1 && !busy.contains(networkKey(net->id));
+    bool netIdle = net && tabs->currentIndex() != 0 && !busy.contains(networkKey(net->id));
     startNetAction->setEnabled(netIdle && !net->running && net->topology);
     startVmsAction->setEnabled(netIdle && !vmsFor(*net, VmAction::Start).isEmpty());
     shutDownVmsAction->setEnabled(netIdle && !vmsFor(*net, VmAction::ShutDown).isEmpty());
@@ -1234,6 +1246,7 @@ QString MainWindow::useFolder(const QString &folder)
     if (!mcf_vm_manager_open(&other, folder.toUtf8().constData()))
         return QString::fromUtf8(other.message);
     manager = other;
+    statsPage->setManager(manager);
     QSettings().setValue("folder", folder);
     networks.clear();
     shuttingDown.clear();

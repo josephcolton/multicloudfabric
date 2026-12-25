@@ -1245,6 +1245,35 @@ private slots:
         QVERIFY(mcf_lab_test(&manager, "three-routers", "echo2", "10.0.2.1", MCF_PING, 0, noLine, nullptr));
         QVERIFY(QFileInfo(home.filePath("full.pcap")).size() < 500);
         QVERIFY(!mcf_lab_request(&manager, "three-routers", "capture|r2.int1", nullptr, nullptr));
+        /* The statistics begin when their page is opened, and see what a link does. */
+        auto *stats = find<QTableWidget>(w, "statsLinks");
+        QCOMPARE(stats->rowCount(), 0);
+        QVERIFY(mcf_lab_request(&manager, "three-routers", "link|r1.int1|delay=25ms|bandwidth=1mbps", nullptr, nullptr));
+        tabs->setCurrentIndex(2);
+        QCOMPARE(find<QComboBox>(w, "statsNetwork")->currentText(), "three-routers");
+        QTRY_VERIFY(stats->rowCount() >= 9);
+        int limited = -1;
+        for (int i = 0; i < stats->rowCount(); i++)
+            if (stats->item(i, 2)->text() != "no limit")
+                limited = limited < 0 ? i : 1000;
+        QVERIFY(limited >= 0 && limited < 1000 && stats->item(limited, 0)->text().contains("Router 1") && stats->item(limited, 0)->text().contains("Switch 1"));
+        stats->selectRow(limited);
+        QTRY_COMPARE(stats->item(limited, 1)->text(), "0 bps");
+        QCOMPARE(stats->item(limited, 3)->text(), "-"); /* no frames, no latency */
+        QVERIFY(mcf_lab_test(&manager, "three-routers", "echo1", "10.0.1.1", MCF_PING, 0, noLine, nullptr));
+        QTRY_VERIFY(stats->item(limited, 3)->text().startsWith("2") && stats->item(limited, 3)->text().endsWith(" ms"));
+        QVERIFY(stats->item(limited, 1)->text() != "0 bps" && stats->item(limited, 2)->text().endsWith("%"));
+        QTRY_VERIFY(find<QWidget>(w, "statsTraffic")->accessibleDescription().contains("highest"));
+        picture(w, "statistics");
+        find<QPushButton>(w, "statsPause")->click();
+        QVERIFY(find<QLabel>(w, "statsState")->text().startsWith("Paused"));
+        find<QPushButton>(w, "statsPause")->click();
+        linker->choose("r2.int1");
+        find<QPushButton>(w, "statsChange")->click();
+        QVERIFY(find<QComboBox>(*linker, "link")->currentText().contains("Switch 1"));
+        QVERIFY(mcf_lab_request(&manager, "three-routers", "link|r1.int1|reset", nullptr, nullptr));
+        QTRY_COMPARE(stats->item(limited, 2)->text(), "no limit");
+        tabs->setCurrentIndex(1);
         /* A host that asks its router a lot and never takes the answers is too busy. */
         linker->choose("host1.int1");
         QVERIFY(find<QComboBox>(*linker, "link")->currentText().contains("Host 1"));
@@ -1348,7 +1377,7 @@ private slots:
     void rememberPage()
     {
         QSettings().remove("page");
-        for (int page : {0, 1, 0}) {
+        for (int page : {0, 1, 2, 0}) {
             MainWindow w(manager);
             auto *tabs = find<QTabWidget>(w, "tabs");
             QCOMPARE(tabs->currentIndex(), QSettings().value("page").toInt());

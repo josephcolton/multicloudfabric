@@ -49,6 +49,16 @@ Click a link on the map, set its delay, jitter, loss, bandwidth or [MTU](docs/to
 
 The changes last until the network is turned off. Routers keep the routes that they chose when the network started. To repeat a test under many conditions, use a script: see [Run experiments](#run-experiments).
 
+### See how busy the links are
+
+The **Statistics** tab shows the traffic, saturation, latency and lost frames of each link, once a second. Choose a link to see its graphs, with the present, average and highest values of each direction.
+
+- Saturation is how much of the link's bandwidth is used, so only links with a bandwidth limit have one.
+- Latency is the time that frames spend on the link, one way: its delay, and the wait for their turn when it is full. It is not known while nothing passes.
+- It starts to measure when you open the tab, and goes on while you use the other tabs, so that you can change a link and see the effect. **Pause** stops it. Nothing is kept when MCFabric closes.
+
+For scripts, `link show` has the frame counts, and [link_sweep.py](docs/examples/link_sweep.py) saves the results of tests.
+
 ## Draw a network
 
 Press **New network** and choose **An empty drawing**, or choose a network and press **Edit**. Editing a network that is on turns it off first.

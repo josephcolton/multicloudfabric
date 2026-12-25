@@ -26,6 +26,7 @@ class DeviceDialog;
 class LinkDialog;
 enum class Tool;
 class NetworkPage;
+class StatsPage;
 
 /* The virtual machines and networks, and what can be done with them. */
 class MainWindow : public QMainWindow {
@@ -119,6 +120,7 @@ private:
     QPointer<LinkDialog> linker; /* the same */
     QTabWidget *tabs;
     NetworkPage *networkPage;
+    StatsPage *statsPage;
     QToolBar *bar;
     QMenu *recentMenu;
     QStackedWidget *pages;
