@@ -18,7 +18,7 @@ typedef struct {
     int line, version;
     const char *folder; /* metrics files are relative to this */
     int metrics_line[MCF_MAX_DEVICES];
-    int device_line[MCF_MAX_DEVICES], iface_line[MCF_MAX_IFACES], link_line[MCF_MAX_LINKS];
+    int device_line[MCF_MAX_DEVICES], iface_line[MCF_MAX_IFACES], link_line[MCF_MAX_LINKS], stream_line[MCF_MAX_STREAMS];
 } parser;
 
 static int fail(parser *p, const char *format, ...)
@@ -114,6 +114,11 @@ int mcf_topology_peer(const mcf_topology *t, int iface)
     if (link < 0)
         return -1;
     return t->links[link].a == iface ? t->links[link].b : t->links[link].a;
+}
+
+int mcf_is_simulated(const mcf_topology *t, int device)
+{
+    return t->devices[device].type == MCF_ECHO || t->devices[device].type == MCF_TRAFFIC;
 }
 
 int mcf_is_router(const mcf_topology *t, int device)
@@ -286,7 +291,7 @@ static int parse_router_iface(parser *p, mcf_iface *f, const char *full_name, in
     return 1;
 }
 
-/* An echo host is simulated, so its address is in the file. */
+/* An echo or traffic host is simulated, so its address is in the file. */
 static int parse_echo_iface(parser *p, mcf_iface *f, const char *full_name, char **field, int count)
 {
     uint8_t hash[32];
@@ -295,15 +300,15 @@ static int parse_echo_iface(parser *p, mcf_iface *f, const char *full_name, char
             if (!parse_address(p, f, field[k] + 8))
                 return 0;
         } else if (strncmp(field[k], "gateway=", 8) != 0) {
-            return fail(p, "'%s' is not a setting for an echo host", field[k]);
+            return fail(p, "'%s' is not a setting for an echo host or traffic host", field[k]);
         } else if (!parse_ip(field[k] + 8, &f->gateway) || !f->gateway) {
             return fail(p, "'%s' is not a valid address", field[k] + 8);
         }
     }
     if (!f->address)
-        return fail(p, "an echo host needs an address, like address=192.168.0.10/24");
+        return fail(p, "an echo host or traffic host needs an address, like address=192.168.0.10/24");
     if (f->gateway && ((f->gateway ^ f->address) & f->mask || f->gateway == f->address))
-        return fail(p, "the gateway must be another address in the echo host's subnet");
+        return fail(p, "the gateway must be another address in the same subnet");
     mcf_sha256(full_name, strlen(full_name), hash);
     memcpy(f->mac, "\x02\x4D\x43", 3);
     memcpy(f->mac + 3, hash, 3);
@@ -319,9 +324,9 @@ static int parse_iface(parser *p, int device, char **field, int count)
                     MCF_IFACE_NAME - 1);
     if (find_iface(t, device, field[1]) >= 0)
         return fail(p, "'%s' already has an interface named '%s'", t->devices[device].name, field[1]);
-    for (int k = 0; t->devices[device].type == MCF_ECHO && k < t->iface_count; k++)
+    for (int k = 0; mcf_is_simulated(t, device) && k < t->iface_count; k++)
         if (t->ifaces[k].device == device)
-            return fail(p, "an echo host has only one interface");
+            return fail(p, "an echo host or traffic host has only one interface");
     int i = add_iface(p, device, field[1]);
     if (i < 0)
         return 0;
@@ -329,10 +334,10 @@ static int parse_iface(parser *p, int device, char **field, int count)
     n = strlen(f->name);
     if (t->devices[device].type == MCF_SWITCH && n > 1 && f->name[n - 1] == 'X')
         f->wildcard = 1;
-    if (mcf_is_router(t, device) || t->devices[device].type == MCF_ECHO) {
+    if (mcf_is_router(t, device) || mcf_is_simulated(t, device)) {
         char name[MCF_DEVICE_NAME + MCF_IFACE_NAME + 1];
         snprintf(name, sizeof name, "%s.%s", t->devices[device].name, f->name);
-        if (t->devices[device].type == MCF_ECHO)
+        if (mcf_is_simulated(t, device))
             return parse_echo_iface(p, f, name, field, count);
         return parse_router_iface(p, f, name, 0, field, count);
     }
@@ -711,6 +716,118 @@ static int parse_reservation(parser *p, int router, char **field, int count)
     return 1;
 }
 
+/* --- Traffic ---------------------------------------------------------------- */
+
+static int read_port(const char *s, unsigned *port)
+{
+    char rest;
+    return isdigit((unsigned char)s[0]) && sscanf(s, "%5u%c", port, &rest) == 1 && *port >= 1 && *port <= 65535;
+}
+
+const char *mcf_flow_read(mcf_flow *s, char **field, int count)
+{
+    static const char *const rates[] = {"kbps", "mbps", "gbps", NULL}, *const sizes[] = {"kb", "mb", "gb", "tb", NULL};
+    static const double scale[] = {1e3, 1e6, 1e9, 1e12};
+    double x;
+    char rest;
+    s->port = MCF_TRAFFIC_PORT;
+    s->rate_bps = 1000000;
+    if (count < 3 || strlen(field[1]) >= sizeof s->to)
+        return "write a stream like -send|web|sink|udp|rate=5mbps|port=5001";
+    if (!valid_name(field[0], sizeof s->name, 1))
+        return "the name of a stream can have up to 23 letters, digits, dots and hyphens";
+    strcpy(s->name, field[0]);
+    strcpy(s->to, field[1]);
+    s->icmp = !strcmp(field[2], "icmp");
+    if (!s->icmp && strcmp(field[2], "udp") != 0)
+        return "a stream is either 'udp' or 'icmp'";
+    for (int i = 3; i < count; i++) {
+        const char *value = strchr(field[i], '=');
+        const size_t n = value ? (size_t)(value++ - field[i]) : 0;
+        if (n == 4 && !strncmp(field[i], "rate", n)) {
+            if (!with_unit(value, rates, scale, &x) || x < 1000 || x > 1e10)
+                return "the rate of a stream must be from 1kbps to 10gbps";
+            s->rate_bps = (uint64_t)(x + 0.5);
+        } else if (n == 5 && !strncmp(field[i], "total", n)) {
+            if (!with_unit(value, sizes, scale, &x) || x < 1000)
+                return "write the total like total=100mb";
+            s->total = (uint64_t)(x + 0.5);
+        } else if (n == 4 && !strncmp(field[i], "size", n)) {
+            if (!isdigit((unsigned char)*value) || sscanf(value, "%5u%c", &s->size, &rest) != 1 || s->size < MCF_LOWEST_SIZE ||
+                s->size > MCF_HIGHEST_MTU)
+                return "the size of packets must be from 64 to 9000 bytes";
+        } else if (!s->icmp && ((n == 4 && !strncmp(field[i], "port", n)) || (n == 9 && !strncmp(field[i], "from-port", n)))) {
+            if (!read_port(value, n == 4 ? &s->port : &s->from_port))
+                return "a port must be from 1 to 65535";
+        } else if (!strcmp(field[i], "start=auto")) {
+            s->at_start = 1;
+        } else {
+            return "a stream has only these settings: rate, total, size and start=auto, and with UDP port and from-port";
+        }
+    }
+    return NULL;
+}
+
+void mcf_flow_format(char *out, size_t size, const mcf_flow *s)
+{
+    size_t n = (size_t)snprintf(out, size, "%s rate=%.10g%s", s->icmp ? "icmp" : "udp", (double)s->rate_bps / (s->rate_bps < 1000000 ? 1e3 : 1e6),
+                                s->rate_bps < 1000000 ? "kbps" : "mbps");
+    if (!s->icmp && n < size)
+        n += (size_t)snprintf(out + n, size - n, " port=%u", s->port);
+    if (!s->icmp && s->from_port && n < size)
+        n += (size_t)snprintf(out + n, size - n, " from-port=%u", s->from_port);
+    if (s->size && n < size)
+        n += (size_t)snprintf(out + n, size - n, " size=%u", s->size);
+    if (s->total && n < size)
+        n += (size_t)snprintf(out + n, size - n, " total=%.10gmb", (double)s->total / 1e6);
+    if (s->at_start && n < size)
+        snprintf(out + n, size - n, " start=auto");
+}
+
+const char *mcf_listener_read(mcf_listener *l, char **field, int count)
+{
+    if (count < 2 || count > 3 || strcmp(field[0], "udp") != 0 || (count == 3 && strcmp(field[2], "start=auto") != 0))
+        return "write a listener like -listen|udp|5001, with start=auto after it if it should start with the network";
+    if (!read_port(field[1], &l->port))
+        return "a port must be from 1 to 65535";
+    l->at_start = count == 3;
+    return NULL;
+}
+
+static int parse_stream(parser *p, int device, char **field, int count)
+{
+    mcf_topology *t = p->t;
+    if (t->stream_count == MCF_MAX_STREAMS)
+        return fail(p, "there are more than %d streams", MCF_MAX_STREAMS);
+    mcf_flow *s = &t->streams[t->stream_count];
+    const char *wrong = mcf_flow_read(s, field + 1, count - 1);
+    if (wrong)
+        return fail(p, "%s", wrong);
+    s->device = device;
+    for (int i = 0; i < t->stream_count; i++)
+        if (t->streams[i].device == device && !strcmp(t->streams[i].name, s->name))
+            return fail(p, "'%s' already has a stream named '%s'", t->devices[device].name, s->name);
+    p->stream_line[t->stream_count++] = p->line;
+    return 1;
+}
+
+static int parse_listener(parser *p, int device, char **field, int count)
+{
+    mcf_topology *t = p->t;
+    if (t->listener_count == MCF_MAX_LISTENERS)
+        return fail(p, "there are more than %d listeners", MCF_MAX_LISTENERS);
+    mcf_listener *l = &t->listeners[t->listener_count];
+    const char *wrong = mcf_listener_read(l, field + 1, count - 1);
+    if (wrong)
+        return fail(p, "%s", wrong);
+    l->device = device;
+    for (int i = 0; i < t->listener_count; i++)
+        if (t->listeners[i].device == device && t->listeners[i].port == l->port)
+            return fail(p, "'%s' already listens at port %u", t->devices[device].name, l->port);
+    t->listener_count++;
+    return 1;
+}
+
 /* --- Whole file ------------------------------------------------------------ */
 
 static int add_device(parser *p, mcf_device_type type, const char *name, const char *label)
@@ -761,8 +878,8 @@ static int parse_layout(parser *p, char **field, int count)
  * reservations and paths. */
 static int parse_line(parser *p, int pass, char *section, int *device, char *line)
 {
-    static const char *const kinds[] = {"routers", "switches", "hosts", "backbones", "echo-hosts"};
-    static const mcf_device_type types[] = {MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_ECHO};
+    static const char *const kinds[] = {"routers", "switches", "hosts", "backbones", "echo-hosts", "traffic-hosts"};
+    static const mcf_device_type types[] = {MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_ECHO, MCF_TRAFFIC};
     enum { KINDS = sizeof kinds / sizeof *kinds };
     mcf_topology *t = p->t;
     char *field[MAX_FIELDS + 1];
@@ -846,6 +963,10 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
         return pass != 0 || parse_iface(p, *device, field, count);
     if (!strcmp(field[0], "-reserve") && (type == MCF_ROUTER || type == MCF_BACKBONE))
         return pass != 2 || parse_reservation(p, *device, field, count);
+    if (type == MCF_TRAFFIC && !strcmp(field[0], "-send"))
+        return pass != 0 || parse_stream(p, *device, field, count);
+    if (type == MCF_TRAFFIC && !strcmp(field[0], "-listen"))
+        return pass != 0 || parse_listener(p, *device, field, count);
     return fail(p, "'%s' is not a setting for this kind of device", field[0]);
 }
 
@@ -876,7 +997,7 @@ static int check_neighbor(parser *p, int i, int k)
     return 1;
 }
 
-/* Echo hosts use the router on their network, unless they name a gateway. */
+/* Echo and traffic hosts use the router on their network, unless they name a gateway. */
 static int check_echo(parser *p, int i)
 {
     mcf_topology *t = p->t;
@@ -896,6 +1017,30 @@ static int check_echo(parser *p, int i)
             f->gateway = g->address;
     }
     return 1;
+}
+
+/* An address may belong to a VM, so only names are checked. */
+static int check_stream(parser *p, int i)
+{
+    const char *wrong = mcf_flow_problem(p->t, &p->t->streams[i]);
+    return !wrong || fail_at(p, p->stream_line[i], "'%s' cannot be sent to: %s", p->t->streams[i].to, wrong);
+}
+
+const char *mcf_flow_problem(const mcf_topology *t, const mcf_flow *s)
+{
+    uint32_t ip;
+    int k = mcf_topology_find(t, s->to), d = find_device(t, s->to);
+    if (parse_ip(s->to, &ip) && ip)
+        return NULL;
+    if (k < 0)
+        k = mcf_topology_region(t, s->to);
+    if (d < 0 && k < 0)
+        return "there is no such device";
+    if (d < 0)
+        d = t->ifaces[k].device;
+    if (mcf_is_switch(t, d) && mcf_topology_region(t, s->to) < 0)
+        return "a switch has no address";
+    return d == s->device ? "that is the device itself" : NULL;
 }
 
 /* Works out which interfaces share a network, and checks the whole design. */
@@ -952,7 +1097,10 @@ static int check(parser *p)
         }
     }
     for (int i = 0; i < t->iface_count; i++)
-        if (t->devices[t->ifaces[i].device].type == MCF_ECHO && !check_echo(p, i))
+        if (mcf_is_simulated(t, t->ifaces[i].device) && !check_echo(p, i))
+            return 0;
+    for (int i = 0; i < t->stream_count; i++)
+        if (!check_stream(p, i))
             return 0;
     for (int i = 0; i < t->device_count; i++) {
         int nats = 0;

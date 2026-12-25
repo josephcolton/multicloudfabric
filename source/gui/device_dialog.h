@@ -12,6 +12,7 @@
 #include "gui/vms.h"
 
 class HostPanel;
+class TrafficPanel;
 class QButtonGroup;
 class QComboBox;
 class QLabel;
@@ -22,7 +23,7 @@ class QTableWidget;
 class QToolButton;
 
 /* What can be done at a device. */
-enum class Tool { Ping, Tcp, Trace, Routes, Arp, Macs };
+enum class Tool { Ping, Tcp, Trace, Routes, Arp, Macs, Traffic };
 QList<Tool> toolsOf(const mcf_device &d); /* none for a host, whose VM has its own */
 QString toolText(Tool tool);
 QIcon toolIcon(Tool tool);
@@ -87,11 +88,12 @@ private:
     TestPage ping, tcp, trace;
     QWidget *tablePage, *offNote; /* the note says that the network is off */
     HostPanel *hostPage;
+    TrafficPanel *trafficPage;
     QTableWidget *table;
     QLabel *about, *state;
     QPushButton *clear, *turnOn;
     QTimer timer; /* reads a table that changes */
     int asked = 0; /* counts what was chosen, to ignore answers that come too late */
-    bool reading = false;
+    bool reading = false, picked = false; /* picked: the user has chosen a tool */
     std::shared_ptr<std::atomic<bool>> closed; /* outlives the dialog, for a test still running */
 };

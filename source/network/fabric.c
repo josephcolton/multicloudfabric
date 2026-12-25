@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "network/fabric.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -66,6 +67,7 @@ struct mcf_fabric {
     mcf_host_status hosts[MCF_MAX_IFACES];
     dns_client dns[DNS_CLIENTS]; /* which router's address each one asked */
     mcf_probe probe;
+    mcf_traffic *traffic;
     assembly *assemblies[ASSEMBLIES]; /* made when needed */
     uint16_t next_id; /* for packets that are split */
     int probe_device, probe_port; /* 0 for a ping */
@@ -296,7 +298,8 @@ static int own_address(const mcf_fabric *f, int device, uint32_t ip)
     return 0;
 }
 
-static int is_echo(const mcf_fabric *f, int device) { return f->t->devices[device].type == MCF_ECHO; }
+/* An echo host, or a traffic host, which is one too. */
+static int is_echo(const mcf_fabric *f, int device) { return mcf_is_simulated(f->t, device); }
 
 /* The port that a TCP probe comes from. Each has its own. */
 static uint16_t probe_port(const mcf_fabric *f) { return (uint16_t)(PROBE_PORTS + f->probe_number % 16384); }
@@ -365,6 +368,8 @@ static void hear_answer(mcf_fabric *f, int device, const uint8_t *p, size_t n, s
         return;
     const uint8_t *quoted = p + l4 + 8;
     size_t header = (size_t)(quoted[0] & 15) * 4;
+    if (header >= MCF_IP_HEADER && n >= l4 + 8 + header + 8)
+        mcf_traffic_hear_error(f->traffic, device, p[l4], p[l4 + 1], mcf_get16(p + l4 + 6), quoted, f->now_ns);
     if (header >= MCF_IP_HEADER && n >= l4 + 8 + header + 8 && (quoted[9] != MCF_ICMP || quoted[header] == 8))
         answer_probe(f, device, p[l4] == 3 ? MCF_PROBE_UNREACHABLE : MCF_PROBE_EXPIRED, p[l4 + 1], from,
                      mcf_get32(quoted + 16), quoted[9], quoted + header);
@@ -386,6 +391,8 @@ static void send_report(mcf_fabric *f, int device, int at, uint8_t type, uint8_t
     size_t header = (size_t)(p[14] & 15) * 4;
     mcf_route way = mcf_routing_find(f->routing, device, source);
     int out = way.iface;
+    if (own_address(f, device, source) && n >= MCF_ETH + header + 8)
+        mcf_traffic_hear_error(f->traffic, device, type, code, (unsigned)mtu, p + MCF_ETH, f->now_ns);
     if (own_address(f, device, source) && n >= MCF_ETH + header + 8)
         answer_probe(f, device, MCF_PROBE_UNREACHABLE, code, source, dest, p[23], p + MCF_ETH + header);
     if (out < 0 || own_address(f, device, source) || dest >> 28 == 14 || dest == 0xFFFFFFFFu ||
@@ -616,6 +623,8 @@ static void to_router(mcf_fabric *f, int device, int iface, uint8_t *p, size_t n
     size_t l4 = MCF_ETH + (size_t)(p[14] & 15) * 4;
     uint32_t source = mcf_get32(p + 26), dest = mcf_get32(p + 30);
     int fragment = mcf_get16(p + 20) & 0x3FFF;
+    if (p[23] == MCF_UDP && !fragment && mcf_traffic_hear(f->traffic, device, p, n, l4, f->now_ns))
+        return;
     if (p[23] == MCF_ICMP) {
         if (fragment) {
             assemble(f, device, iface, p, n);
@@ -624,7 +633,8 @@ static void to_router(mcf_fabric *f, int device, int iface, uint8_t *p, size_t n
         if (n < l4 + 8 || mcf_checksum(mcf_sum(0, p + l4, n - l4)) != 0)
             return;
         if (p[l4] != 8) {
-            hear_answer(f, device, p, n, l4);
+            if (!mcf_traffic_hear(f->traffic, device, p, n, l4, f->now_ns))
+                hear_answer(f, device, p, n, l4);
             return;
         }
         p[l4] = 0; /* echo request becomes echo reply */
@@ -786,6 +796,7 @@ static void arrive(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
     case MCF_ROUTER:
     case MCF_BACKBONE:
     case MCF_ECHO:
+    case MCF_TRAFFIC:
         router_frame(f, iface, frame, n);
         break;
     case MCF_HOST:
@@ -793,6 +804,45 @@ static void arrive(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
         f->callbacks.to_host(f->context, iface, frame, n);
         break;
     }
+}
+
+static void send_traffic(void *context, int iface, uint8_t *p, size_t n)
+{
+    mcf_fabric *f = context;
+    const mcf_pipe *link = mcf_fabric_link(f, iface);
+    if (link && n > MCF_ETH + mcf_settings_mtu(&link->settings)) { /* it was changed */
+        mcf_traffic_hear_error(f->traffic, f->t->ifaces[iface].device, 3, 4, mcf_settings_mtu(&link->settings),
+                               p + MCF_ETH, f->now_ns);
+        return;
+    }
+    p[22] = 65; /* routing it lowers this to the usual 64 */
+    route(f, f->t->ifaces[iface].device, iface, p, n);
+}
+
+static uint32_t find_for_traffic(void *context, const char *name) { return mcf_fabric_address(context, name); }
+
+uint32_t mcf_fabric_address(const mcf_fabric *f, const char *name)
+{
+    const mcf_topology *t = f->t;
+    unsigned a, b, c, d;
+    char rest;
+    int i = mcf_topology_find(t, name);
+    if (i < 0)
+        i = mcf_topology_region(t, name);
+    for (int k = 0; i < 0 && k < t->iface_count; k++) /* a router has several; take the first */
+        if (t->ifaces[k].address && !strcmp(t->devices[t->ifaces[k].device].name, name))
+            i = k;
+    if (i >= 0)
+        return t->ifaces[i].address ? t->ifaces[i].address : f->hosts[i].ip;
+    if (sscanf(name, "%3u.%3u.%3u.%3u%c", &a, &b, &c, &d, &rest) != 4 || a > 223 || b > 255 || c > 255 || d > 255)
+        return 0;
+    return a << 24 | b << 16 | c << 8 | d;
+}
+
+mcf_traffic *mcf_fabric_traffic(mcf_fabric *f, int64_t now)
+{
+    set_time(f, now); /* starting a stream sends something at once */
+    return f->traffic;
 }
 
 mcf_fabric *mcf_fabric_new(const mcf_topology *t, const mcf_fabric_callbacks *callbacks,
@@ -809,7 +859,8 @@ mcf_fabric *mcf_fabric_new(const mcf_topology *t, const mcf_fabric_callbacks *ca
     f->routing = mcf_routing_new(t);
     size_t regions = (size_t)t->region_count;
     f->paths = calloc(regions * regions + 1, sizeof *f->paths);
-    if (!f->paths || !f->routing)
+    f->traffic = mcf_traffic_new(t, &(mcf_traffic_callbacks){send_traffic, find_for_traffic, f}, 0);
+    if (!f->paths || !f->routing || !f->traffic)
         goto fail;
     for (size_t a = 0; a < regions; a++)
         for (size_t b = 0; b < regions; b++)
@@ -859,6 +910,7 @@ void mcf_fabric_free(mcf_fabric *f)
     for (int i = 0; i < ASSEMBLIES; i++)
         free(f->assemblies[i]);
     mcf_shaper_free(&f->shaper);
+    mcf_traffic_free(f->traffic);
     mcf_routing_free(f->routing);
     free(f->paths);
     free(f);
@@ -923,12 +975,24 @@ void mcf_fabric_from_internet(mcf_fabric *f, int device, const uint8_t *frame, s
         route(f, device, -1, p, n);
 }
 
-int64_t mcf_fabric_next(const mcf_fabric *f) { return mcf_shaper_next(&f->shaper); }
+int64_t mcf_fabric_next(const mcf_fabric *f)
+{
+    int64_t frame = mcf_shaper_next(&f->shaper), traffic = mcf_traffic_next(f->traffic);
+    return frame < traffic ? frame : traffic;
+}
 
 void mcf_fabric_run(mcf_fabric *f, int64_t now)
 {
-    mcf_shaped_frame *s;
-    while ((s = mcf_shaper_pop(&f->shaper, now)) != NULL) {
+    while (mcf_fabric_next(f) <= now) {
+        int64_t next = mcf_traffic_next(f->traffic);
+        if (next < mcf_shaper_next(&f->shaper)) {
+            set_time(f, now - next > MCF_QUEUE_NS ? now : next); /* it does not make up for much */
+            mcf_traffic_run(f->traffic, now);
+            continue;
+        }
+        mcf_shaped_frame *s = mcf_shaper_pop(&f->shaper, next < now ? next : now);
+        if (!s)
+            continue; /* its link was cut */
         /* Continue from when it was due, so that being late does not add up
          * along a path of several links. */
         set_time(f, s->due);
@@ -946,6 +1010,7 @@ void mcf_fabric_tick(mcf_fabric *f, int64_t now_ns)
 {
     set_time(f, now_ns);
     int64_t now = f->now;
+    mcf_traffic_tick(f->traffic, now_ns);
     for (int d = 0; d < f->t->device_count; d++) {
         router_state *r = f->routers[d];
         for (int i = 0; r && i < NEIGHBORS; i++) {

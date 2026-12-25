@@ -1,0 +1,61 @@
+# Two producers share one slow link, so that they get in each other's way.
+# Nothing is sent until it is started: in the window of a traffic host, or with
+#   mcfabric-cli traffic start cross-traffic
+[global]
+version=1
+name=Cross Traffic
+routing=hops
+
+[routers]
+r1|Router 1
+-iface|int1|address=10.0.1.1/24|dhcp=server
+-iface|int2|address=10.0.12.1/30
+r2|Router 2
+-iface|int1|address=10.0.2.1/24|dhcp=server
+-iface|int2|address=10.0.12.2/30
+
+[switches]
+s1|Switch 1
+-iface|intX
+s2|Switch 2
+-iface|intX
+
+[hosts]                    # For two virtual machines, to test programs in the middle of it
+client|Client
+-iface|int1
+server|Server
+-iface|int1
+
+[traffic-hosts]
+video|Video
+-iface|int1|address=10.0.1.20/24
+-send|film|sink|udp|rate=5mbps|port=5001
+bulk|Bulk Data
+-iface|int1|address=10.0.1.21/24
+-send|copy|sink|udp|rate=8mbps|port=6000|total=20mb
+-send|pings|r2|icmp|rate=100kbps|size=100
+sink|Consumer
+-iface|int1|address=10.0.2.20/24
+-listen|udp|5001
+-listen|udp|6000
+
+[links]
+video.int1|s1.intX
+bulk.int1|s1.intX
+client.int1|s1.intX
+r1.int1|s1.intX
+r1.int2|r2.int2|bandwidth=10mbps|delay=10ms
+r2.int1|s2.intX
+sink.int1|s2.intX
+server.int1|s2.intX
+
+[layout]
+r1|275|40
+r2|740|40
+s1|275|140
+s2|740|140
+video|90|240
+bulk|275|240
+client|460|240
+sink|645|240
+server|830|240

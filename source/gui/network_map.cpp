@@ -99,6 +99,7 @@ void NetworkMap::explain(const QPoint &at, const QPoint &onScreen)
                                  !net.running ? tr("The network is off. Double-click to turn it on and open this.") :
                                  mcf_is_switch(net.topology.data(), d) ? tr("Click to see its MAC address table") :
                                  type == MCF_BACKBONE ? tr("Click to see its tables") :
+                                 type == MCF_TRAFFIC ? tr("Click to send traffic from here, or count what arrives") :
                                                         tr("Click to ping from here, or see its tables"), this);
 }
 
@@ -210,9 +211,9 @@ void NetworkMap::paintEvent(QPaintEvent *)
                 box.lines.append(addresses.join(", "));
         } else {
             box.lines.append(x.type == MCF_ROUTER ? tr("Router") : x.type == MCF_SWITCH ? tr("Switch") :
-                             x.type == MCF_ECHO ? tr("Echo host") :
+                             x.type == MCF_ECHO ? tr("Echo host") : x.type == MCF_TRAFFIC ? tr("Traffic host") :
                              x.type == MCF_BACKBONE ? tr("Backbone") : tr("Region"));
-            for (int i = 0; x.type == MCF_ECHO && i < t.iface_count; i++)
+            for (int i = 0; isSimulated(x.type) && i < t.iface_count; i++)
                 if (t.ifaces[i].device == device)
                     box.lines.append(addressText(t.ifaces[i].address));
         }

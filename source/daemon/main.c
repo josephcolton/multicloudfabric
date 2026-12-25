@@ -23,7 +23,7 @@
 #include "platform/system.h"
 #include "topology/topology.h"
 
-enum { MAX_FDS = 4096, MAX_CAPTURES = 16, MAX_WORDS = 12, TICK_MS = 200, CONTROL_MS = 2000,
+enum { MAX_FDS = 4096, MAX_CAPTURES = 16, MAX_WORDS = 14, TICK_MS = 200, CONTROL_MS = 2000,
        PROBE_MS = 2000, TCP_PROBE_MS = 3000, FIRST_DOOR = 2201, DOOR_TRIES = 200 };
 
 typedef struct {
@@ -338,10 +338,11 @@ static void say_status(void)
     }
     for (int i = 0; i < topology->iface_count; i++) {
         const mcf_iface *x = &topology->ifaces[i];
-        if (topology->devices[x->device].type != MCF_ECHO)
+        if (!mcf_is_simulated(topology, x->device))
             continue;
         mcf_format_ip(ip, x->address);
-        snprintf(line, sizeof line, "echo|%s.%s|%s|%s\n", topology->devices[x->device].name, x->name,
+        snprintf(line, sizeof line, "%s|%s.%s|%s|%s\n",
+                 topology->devices[x->device].type == MCF_ECHO ? "echo" : "traffic", topology->devices[x->device].name, x->name,
                  topology->devices[x->device].label, ip);
         say(line);
     }
@@ -353,22 +354,7 @@ static void end_visit(void);
 
 /* Finds the address of a device or interface, or reads one. Returns 0 if there
  * is none. */
-static uint32_t find_address(const char *name)
-{
-    unsigned a, b, c, d;
-    char rest;
-    int i = mcf_topology_find(topology, name);
-    if (i < 0)
-        i = mcf_topology_region(topology, name);
-    for (int k = 0; i < 0 && k < topology->iface_count; k++) /* a router has several; take the first */
-        if (topology->ifaces[k].address && !strcmp(topology->devices[topology->ifaces[k].device].name, name))
-            i = k;
-    if (i >= 0)
-        return topology->ifaces[i].address ? topology->ifaces[i].address : mcf_fabric_host_status(fabric, i).ip;
-    if (sscanf(name, "%3u.%3u.%3u.%3u%c", &a, &b, &c, &d, &rest) != 4 || a > 223 || b > 255 || c > 255 || d > 255)
-        return 0;
-    return a << 24 | b << 16 | c << 8 | d;
-}
+static uint32_t find_address(const char *name) { return mcf_fabric_address(fabric, name); }
 
 static int find_device(const char *name)
 {
@@ -385,8 +371,8 @@ static const char *start_probe(const char *from, const char *to, const char *ttl
     uint32_t dest = find_address(to);
     if (find_device(from) >= 0)
         device = find_device(from);
-    if (device < 0 || (topology->devices[device].type != MCF_ECHO && topology->devices[device].type != MCF_ROUTER))
-        return "only an echo host or a router can send pings, and there is none of that name";
+    if (device < 0 || (!mcf_is_simulated(topology, device) && topology->devices[device].type != MCF_ROUTER))
+        return "only an echo host, traffic host or router can send pings, and there is none of that name";
     if (!dest)
         return "that is not an address, or a device whose address is known";
     if (hops < 1 || hops > 64)
@@ -616,6 +602,67 @@ static const char *open_door(const char *host, const char *wanted)
     return "that port of this computer is in use";
 }
 
+/* --- Traffic hosts ------------------------------------------------------------ */
+
+static void say_traffic(void)
+{
+    static const char *const states[] = {"off", "waiting", "running", "done"};
+    mcf_traffic *traffic = mcf_fabric_traffic(fabric, mcf_clock_ns());
+    const int64_t now = mcf_clock_ns();
+    char line[512], settings[160], ip[16], arrived[80];
+    mcf_listener_status l;
+    mcf_flow_status s;
+    snprintf(line, sizeof line, "clock|%" PRId64 "\n", now / 1000);
+    say(line);
+    for (int i = 0; mcf_traffic_listener(traffic, i, &l); i++) {
+        mcf_format_ip(ip, l.from);
+        snprintf(line, sizeof line, "listen|%s|udp/%u|%s|%" PRIu64 "|%" PRIu64 "|%s|%s\n", topology->devices[l.set.device].name,
+                 l.set.port, l.on ? "running" : "off", l.packets, l.bytes, l.from ? ip : "-", l.set.at_start ? "start=auto" : "");
+        say(line);
+    }
+    for (int i = 0; mcf_traffic_stream(traffic, i, now, &s); i++) {
+        mcf_flow_format(settings, sizeof settings, &s.set);
+        snprintf(arrived, sizeof arrived, "-|-|-|-");
+        if (s.known)
+            snprintf(arrived, sizeof arrived, "%" PRIu64 "|%" PRIu64 "|%" PRIu64 "|%" PRIu64, s.received, s.received_bytes, s.lost, s.delay_us);
+        snprintf(line, sizeof line, "send|%s|%s|%s|%s|%s|%" PRIu64 "|%" PRIu64 "|%s|%" PRId64 "|%s\n",
+                 topology->devices[s.set.device].name, s.set.name, s.set.to, settings, states[s.state], s.sent, s.sent_bytes,
+                 arrived, s.elapsed_ms, s.note);
+        say(line);
+    }
+}
+
+/* traffic, traffic|start|DEVICE|NAME, and so on. */
+static const char *traffic_request(char **word, int count)
+{
+    mcf_traffic *traffic = mcf_fabric_traffic(fabric, mcf_clock_ns());
+    if (count == 0) {
+        say_traffic();
+        return NULL;
+    }
+    const int on = !strcmp(word[0], "start"), all = count == 1;
+    const int device = all ? -1 : find_device(word[1]);
+    if (!all && (device < 0 || topology->devices[device].type != MCF_TRAFFIC))
+        return "there is no traffic host of that name";
+    if (count <= 3 && (on || !strcmp(word[0], "stop")))
+        return mcf_traffic_switch(traffic, device, count == 3 ? word[2] : NULL, on, mcf_clock_ns());
+    if (count == 3 && !strcmp(word[0], "remove"))
+        return mcf_traffic_remove(traffic, device, word[2]);
+    if (count >= 3 && !strcmp(word[0], "listen")) {
+        mcf_listener l = {.device = device};
+        const char *wrong = mcf_listener_read(&l, word + 2, count - 2);
+        return wrong ? wrong : mcf_traffic_add_listener(traffic, &l);
+    }
+    if (count >= 3 && !strcmp(word[0], "send")) {
+        mcf_flow s = {.device = device};
+        const char *wrong = mcf_flow_read(&s, word + 2, count - 2);
+        if (!wrong)
+            wrong = mcf_flow_problem(topology, &s);
+        return wrong ? wrong : mcf_traffic_add_stream(traffic, &s, mcf_clock_ns());
+    }
+    return "unknown request";
+}
+
 /* Carries out a request, returning what was wrong with it or NULL. */
 static const char *obey(char **word, int count)
 {
@@ -642,6 +689,8 @@ static const char *obey(char **word, int count)
         const mcf_link_settings *original[2] = {&topology->paths[x][y].settings,
                                                 &topology->paths[y][x].settings};
         return change(pipes, original, word + 3, count - 3);
+    } else if (!strcmp(word[0], "traffic")) {
+        return traffic_request(word + 1, count - 1);
     } else if (count == 4 && !strcmp(word[0], "probe")) {
         return start_probe(word[1], word[2], word[3], NULL);
     } else if (count == 4 && !strcmp(word[0], "tcp")) {

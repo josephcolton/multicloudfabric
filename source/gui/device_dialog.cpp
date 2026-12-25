@@ -21,6 +21,7 @@
 #include "gui/drawing.h"
 #include "gui/host_panel.h"
 #include "gui/network_page.h"
+#include "gui/traffic_panel.h"
 
 enum { ToolIconSize = 48, DeviceIconSize = 40, ReadMs = 1000 };
 
@@ -32,6 +33,8 @@ QList<Tool> toolsOf(const mcf_device &d)
         return {Tool::Macs};
     if (d.type == MCF_BACKBONE)
         return {Tool::Routes, Tool::Arp};
+    if (d.type == MCF_TRAFFIC)
+        return {Tool::Traffic, Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Routes, Tool::Arp};
     return {Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Routes, Tool::Arp};
 }
 
@@ -44,13 +47,14 @@ QString toolText(Tool tool)
     case Tool::Routes: return DeviceDialog::tr("Routing table");
     case Tool::Arp: return DeviceDialog::tr("ARP table");
     case Tool::Macs: return DeviceDialog::tr("MAC address table");
+    case Tool::Traffic: return DeviceDialog::tr("Traffic");
     }
     return {};
 }
 
 static QString toolName(Tool tool)
 {
-    static const char *const names[] = {"ping", "tcp", "trace", "routes", "arp", "mac"};
+    static const char *const names[] = {"ping", "tcp", "trace", "routes", "arp", "mac", "flows"};
     return names[int(tool)];
 }
 
@@ -69,7 +73,7 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     QFont big = device->font();
     big.setPointSizeF(big.pointSizeF() * 1.3);
     device->setFont(big);
-    for (mcf_device_type type : {MCF_ECHO, MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_REGION})
+    for (mcf_device_type type : {MCF_ECHO, MCF_TRAFFIC, MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_REGION})
         for (int d = 0; d < topology->device_count; d++)
             if (const mcf_device &x = topology->devices[d]; x.type == type && type == MCF_HOST) {
                 for (int i : hostIfaces(*topology)) /* each has its own VM */
@@ -82,7 +86,7 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     auto *row = new QHBoxLayout(tools);
     row->setContentsMargins(0, 0, 0, 0);
     buttons = new QButtonGroup(this);
-    for (Tool t : {Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Routes, Tool::Arp, Tool::Macs}) {
+    for (Tool t : {Tool::Traffic, Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Routes, Tool::Arp, Tool::Macs}) {
         auto *b = new QToolButton;
         b->setObjectName(toolName(t));
         b->setText(toolText(t));
@@ -104,6 +108,14 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     connect(hostPage, &HostPanel::vmChosen, this, [this](const QString &vm) { emit vmChosen(name(), vm); });
     connect(hostPage, &HostPanel::createWanted, this, [this] { emit vmWanted(name()); });
     connect(hostPage, &HostPanel::actionWanted, this, &DeviceDialog::vmActionWanted);
+    trafficPage = new TrafficPanel;
+    connect(trafficPage, &TrafficPanel::wanted, this, [this](const QString &request) {
+        ask(request, [this](const QStringList &, const QString &error) {
+            trafficPage->complain(error);
+            reading = false;
+            readTable();
+        });
+    });
     offNote = new QWidget;
     auto *off = new QHBoxLayout(offNote);
     off->setContentsMargins(0, 0, 0, 0);
@@ -116,7 +128,7 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     off->addStretch();
     offNote->setVisible(!net.running);
     pages = new QStackedWidget;
-    for (QWidget *page : std::initializer_list<QWidget *>{ping.page, tcp.page, trace.page, tablePage, hostPage})
+    for (QWidget *page : std::initializer_list<QWidget *>{ping.page, tcp.page, trace.page, tablePage, hostPage, trafficPage})
         pages->addWidget(page);
 
     auto *head = new QHBoxLayout;
@@ -131,7 +143,7 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     layout->addWidget(pages, 1);
     layout->addWidget(close);
     close->button(QDialogButtonBox::Close)->setAutoDefault(false);
-    resize(620, 520);
+    resize(820, 540);
 
     timer.setInterval(ReadMs);
     connect(&timer, &QTimer::timeout, this, &DeviceDialog::readTable);
@@ -282,6 +294,7 @@ void DeviceDialog::showHost()
 void DeviceDialog::choose(Tool wanted)
 {
     const mcf_device *d = current();
+    picked = true;
     if (d && toolsOf(*d).contains(wanted))
         tool = wanted;
     showTool();
@@ -300,12 +313,12 @@ void DeviceDialog::showDevice()
     tools->setVisible(!has.isEmpty());
     for (QAbstractButton *b : buttons->buttons())
         b->setVisible(has.contains(Tool(buttons->id(b))));
-    if (!has.isEmpty() && !has.contains(tool))
+    if (!has.isEmpty() && (!picked || !has.contains(tool)))
         tool = has[0];
     /* Results are from the device before, and it is of little use to ping itself. */
     for (const TestPage &p : {ping, tcp, trace}) {
         p.result->clear();
-        if (d->type != MCF_ECHO && d->type != MCF_ROUTER)
+        if (!isSimulated(d->type) && d->type != MCF_ROUTER)
             continue;
         int chosen = p.to->findText(p.to->currentText());
         QString to = p.to->itemData(chosen).toString();
@@ -346,6 +359,15 @@ void DeviceDialog::showTool()
         const TestPage &p = tool == Tool::Ping ? ping : tool == Tool::Tcp ? tcp : trace;
         pages->setCurrentWidget(p.page);
         p.go->setDefault(true);
+        return;
+    }
+    if (tool == Tool::Traffic) {
+        trafficPage->display(net, name());
+        pages->setCurrentWidget(trafficPage);
+        if (net.running) {
+            timer.start();
+            readTable();
+        }
         return;
     }
     table->clear();
@@ -403,6 +425,13 @@ void DeviceDialog::readTable()
     if (reading) /* the one before has not been answered yet */
         return;
     reading = true;
+    if (tool == Tool::Traffic) {
+        ask("traffic", [this](const QStringList &lines, const QString &error) {
+            reading = false;
+            trafficPage->take(lines, error);
+        });
+        return;
+    }
     QString what = tool == Tool::Routes ? "routes" : tool == Tool::Arp ? "arp" : "macs";
     ask(what + "|" + name(), [this](const QStringList &lines, const QString &error) {
         reading = false;
