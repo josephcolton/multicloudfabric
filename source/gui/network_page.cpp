@@ -49,6 +49,13 @@ NetworkPage::NetworkPage(QWidget *parent) : QWidget(parent)
         showSelected();
         emit selectionChanged();
     });
+    list->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(list, &QWidget::customContextMenuRequested, this, [this](const QPoint &at) {
+        if (QListWidgetItem *item = list->itemAt(at)) {
+            list->setCurrentItem(item);
+            emit menuWanted(QString(), list->viewport()->mapToGlobal(at));
+        }
+    });
 
     title = new QLabel;
     QFont big = title->font();
@@ -174,7 +181,7 @@ void NetworkPage::showSelected()
                     net->topology && !net->topology->device_count ? tr("This network is empty. Press Edit to draw it.") :
                     net->topology && hostIfaces(*net->topology).isEmpty() ?
                         (net->running ? tr("The network is on. Click a device to ping from it or see its tables, or a link to change its delay.") :
-                                        tr("The network is off. Double-click a device on the map, or press Test, to turn it on.")) :
+                                        tr("The network is off. Press Start, or double-click a device on the map, to turn it on.")) :
                     at.isEmpty() ? tr("Click a host on the map to choose or create its virtual machine.") :
                     !net->running ? tr("Press Start to turn the network on.") :
                     off ? tr("The network is on. Press Start VMs, or click a host on the map to start only its virtual machine.") :

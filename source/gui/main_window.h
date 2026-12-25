@@ -87,7 +87,7 @@ private:
     void stopNetwork();
     void deleteNetwork();
     void editNetwork();
-    void saveCopy();
+    void exportTopology();
     QByteArray networkText(const QString &id) const;
     QString saveDesign(const QString &id, const Design &design, const Design &before);
     /* Opens the window of a device, and turns the network on first if it is off. */
@@ -125,7 +125,7 @@ private:
     QLabel *title, *facts, *advice, *problems, *where;
     QPushButton *installed;
     QAction *newAction, *startAction, *shutDownAction, *powerOffAction, *settingsAction,
-            *ejectAction, *imageAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction, *testNetAction,
-            *editNetAction, *copyNetAction,
+            *ejectAction, *imageAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction,
+            *editNetAction, *exportNetAction,
             *startNetAction, *startVmsAction, *stopNetAction, *deleteNetAction;
 };

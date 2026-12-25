@@ -264,13 +264,11 @@ void MainWindow::makeActions()
     });
     stopNetAction = add(tr("S&top"), "stopNet", tr("Turn the network off; its virtual machines keep running"),
                         [this] { stopNetwork(); });
-    testNetAction = add(tr("T&est..."), "testNet", tr("Ping from a device, or see its tables; starts the network if it is off"),
-                        [this] { testNetwork(); });
     editNetAction = add(tr("&Edit..."), "editNet", tr("Change the network by drawing it"),
                         [this] { editNetwork(); });
-    copyNetAction = add(tr("Save a &copy..."), "copyNet", tr("Save its topology file, to share it or keep it"),
-                        [this] { saveCopy(); });
-    deleteNetAction = add(tr("&Remove..."), "deleteNet", tr("Remove the network from this list"),
+    exportNetAction = add(tr("Ex&port topology..."), "exportNet", tr("Save the network as a topology file, to share it or keep it"),
+                        [this] { exportTopology(); });
+    deleteNetAction = add(tr("&Delete..."), "deleteNet", tr("Delete the network"),
                           [this] { deleteNetwork(); });
     bar = addToolBar(tr("Actions"));
     bar->setMovable(false);
@@ -284,6 +282,8 @@ void MainWindow::makeActions()
     auto *file = menuBar()->addMenu(tr("&File"));
     file->addActions({newAction, newNetAction, openAction});
     file->addMenu(recentMenu);
+    file->addAction(exportNetAction);
+    file->addSeparator();
     folderAction = file->addAction(tr("&Keep virtual machines in another folder..."), this, [this] { chooseFolder(); });
     file->addSeparator();
     file->addAction(tr("E&xit"), this, &QWidget::close);
@@ -297,9 +297,9 @@ void MainWindow::makeActions()
     network->addActions({newNetAction, openAction});
     network->addMenu(recentMenu);
     network->addSeparator();
-    network->addActions({startNetAction, startVmsAction, stopNetAction, testNetAction});
+    network->addActions({startNetAction, startVmsAction, stopNetAction});
     network->addSeparator();
-    network->addActions({editNetAction, copyNetAction, deleteNetAction});
+    network->addActions({editNetAction, deleteNetAction});
     auto *help = menuBar()->addMenu(tr("&Help"));
     help->addAction(tr("&Check this computer"), this, [this] { checkComputer(false); });
     help->addAction(tr("&About MCFabric"), this, [this] {
@@ -323,7 +323,7 @@ void MainWindow::fillToolbar()
     }
     bar->addSeparator();
     bar->addActions(vmPage ? QList<QAction *>{startAction, shutDownAction, powerOffAction}
-                           : QList<QAction *>{startNetAction, startVmsAction, stopNetAction, testNetAction});
+                           : QList<QAction *>{startNetAction, startVmsAction, stopNetAction});
     bar->addSeparator();
     bar->addActions(vmPage ? QList<QAction *>{settingsAction, deleteAction} : QList<QAction *>{editNetAction, deleteNetAction});
     updateActions();
@@ -497,10 +497,10 @@ void MainWindow::updateActions()
     startNetAction->setEnabled(netIdle && !net->running && net->topology);
     startVmsAction->setEnabled(netIdle && !offIn(*net).isEmpty());
     stopNetAction->setEnabled(netIdle && net->running);
-    testNetAction->setEnabled(netIdle && net->topology && net->topology->device_count);
     editNetAction->setEnabled(netIdle && net->topology && Design::canRead(*net->topology));
-    copyNetAction->setEnabled(netIdle && net->topology && !net->topology->metrics_count);
+    exportNetAction->setEnabled(netIdle && net->topology && !net->topology->metrics_count);
     deleteNetAction->setEnabled(netIdle && !net->running);
+    deleteNetAction->setToolTip(net && net->running ? tr("Stop the network first. Then it can be deleted.") : tr("Delete the network"));
     const VmInfo *vm = tabs->currentIndex() == 0 ? selected() : nullptr;
     const QPair<QAction *, VmAction> actions[] = {
         {startAction, VmAction::Start}, {shutDownAction, VmAction::ShutDown}, {powerOffAction, VmAction::PowerOff},
@@ -931,13 +931,13 @@ QString MainWindow::saveDesign(const QString &id, const Design &design, const De
     return QString();
 }
 
-void MainWindow::saveCopy()
+void MainWindow::exportTopology()
 {
     const NetInfo *net = networkPage->selected();
     if (!net)
         return;
     QByteArray text = networkText(net->id);
-    QString file = QFileDialog::getSaveFileName(this, tr("Save a copy of %1").arg(net->id),
+    QString file = QFileDialog::getSaveFileName(this, tr("Export the topology of %1").arg(net->id),
         QDir(topologyFolder()).filePath(net->id + ".topology"), tr("Topology files (*.topology)"));
     if (file.isEmpty())
         return;
@@ -1120,12 +1120,12 @@ void MainWindow::changeLink(const QString &iface)
 void MainWindow::showMapMenu(const QString &device, const QPoint &at)
 {
     const NetInfo *net = networkPage->selected();
-    if (!net || !net->topology)
+    if (!net)
         return;
     auto *menu = new QMenu(this);
     menu->setObjectName("mapMenu");
     menu->setAttribute(Qt::WA_DeleteOnClose);
-    for (int d = 0; d < net->topology->device_count; d++) {
+    for (int d = 0; net->topology && d < net->topology->device_count; d++) {
         const mcf_device &x = net->topology->devices[d];
         if (device.isEmpty() || device != QString::fromUtf8(x.name))
             continue;
@@ -1137,7 +1137,7 @@ void MainWindow::showMapMenu(const QString &device, const QPoint &at)
             menu->addAction(deviceIcon(x.type), (net->running || x.type == MCF_HOST ? tr("Open %1...") : tr("Turn on and open %1...")).arg(label).replace('&', "&&"),
                             this, [this, device] { testNetwork(device); });
         for (QAction *action : menu->actions())
-            action->setEnabled(testNetAction->isEnabled());
+            action->setEnabled(!busy.contains(networkKey(net->id)));
         for (int i : hostIfaces(*net->topology))
             for (const VmInfo &vm : std::as_const(vms)) {
                 if (net->topology->ifaces[i].device != d || !vm.error.isEmpty() ||
@@ -1155,6 +1155,8 @@ void MainWindow::showMapMenu(const QString &device, const QPoint &at)
         menu->addSeparator();
     }
     menu->addActions({startNetAction, startVmsAction, stopNetAction, editNetAction});
+    if (device.isEmpty()) /* beside a device, "Delete" would seem to mean the device */
+        menu->addActions({exportNetAction, deleteNetAction});
     menu->popup(at);
 }
 
@@ -1164,13 +1166,14 @@ void MainWindow::deleteNetwork()
     if (!net)
         return;
     QString id = net->id;
-    if (QMessageBox::question(this, tr("Remove %1?").arg(id),
-            tr("Remove the network %1 from this list?\n\nIts virtual machines are kept, and get plain internet "
-               "access instead. Topology files that you opened or saved are kept too, but a network that was "
-               "only drawn here is lost unless you save a copy first.").arg(id),
+    QString text = tr("Delete the network %1?").arg(id);
+    if (!net->topology || net->topology->device_count)
+        text += tr("\n\nThis cannot be undone. To keep a copy, export its topology first.\n\nIts virtual machines "
+                   "and your own topology files are not deleted.");
+    if (QMessageBox::question(this, tr("Delete %1?").arg(id), text,
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
         return;
-    run(networkKey(id), tr("Removing..."), [id](mcf_vm_manager &m) {
+    run(networkKey(id), tr("Deleting..."), [id](mcf_vm_manager &m) {
         return mcf_lab_delete(&m, id.toUtf8().constData()) != 0;
     });
 }
