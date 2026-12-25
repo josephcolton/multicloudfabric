@@ -19,6 +19,7 @@
 #include <QVBoxLayout>
 #include <QtConcurrent>
 
+#include "gui/egress_live.h"
 #include "gui/link_form.h"
 #include "gui/link_graphs.h"
 
@@ -138,11 +139,23 @@ LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, LinkStats *s
     tabs->setObjectName("linkTabs");
     tabs->addTab(settings, tr("Settings"));
     tabs->addTab(statistics, tr("Statistics"));
+    auto *costs = new QWidget;
+    auto *third = new QVBoxLayout(costs);
+    auto *about = new QLabel(tr("What clouds charge for traffic that leaves. The first line that fits its destination counts, and what fits none is free."));
+    about->setWordWrap(true);
+    egress = new EgressLive(manager);
+    egress->setObjectName("linkEgress");
+    auto *last = new QLabel(tr("Changes last until the network is turned off. To keep them, turn it off and use Edit."));
+    last->setWordWrap(true);
+    third->addWidget(about);
+    third->addWidget(egress, 1);
+    third->addWidget(last);
+    tabs->addTab(costs, tr("Egress cost"));
     auto *all = new QVBoxLayout(this);
     all->addLayout(head);
     all->addWidget(tabs, 1);
     all->addWidget(close);
-    resize(500, 660);
+    resize(560, 660);
     connect(tabs, &QTabWidget::currentChanged, this, [this](int page) {
         if (page == 1)
             stats->start(net.id);
@@ -168,6 +181,7 @@ LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, LinkStats *s
         showState();
         showBusy();
         showGraphs();
+        showEgress();
         read();
     };
     connect(link, &QComboBox::currentIndexChanged, this, start);
@@ -204,6 +218,7 @@ bool LinkDialog::display(const NetInfo &now)
     showState();
     showBusy();
     showGraphs();
+    showEgress();
     return true;
 }
 
@@ -357,6 +372,16 @@ void LinkDialog::showBusy()
     busy->setVisible(!names.isEmpty());
     busy->setText(tr("<b>Too busy: %1.</b> The virtual machine cannot take frames as fast as they arrive, and misses "
                      "some. A speed test now measures this computer, not the link.").arg(names.join(", ").toHtmlEscaped()));
+}
+
+void LinkDialog::showEgress()
+{
+    const int i = mcf_topology_find(topology.data(), link->currentData().toString().toUtf8().constData());
+    if (i < 0 || topology->ifaces[i].link < 0)
+        return;
+    const mcf_link &l = topology->links[topology->ifaces[i].link];
+    egress->setInterfaces({ifaceName(*topology, l.a), ifaceName(*topology, l.b)});
+    egress->display(net);
 }
 
 void LinkDialog::showGraphs()

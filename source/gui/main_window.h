@@ -23,6 +23,7 @@ class QTabWidget;
 class QToolBar;
 class Design;
 class DeviceDialog;
+class EgressLive;
 class LinkDialog;
 class LinkStats;
 enum class Tool;
@@ -96,6 +97,7 @@ private:
     /* Opens the window of a device, and turns the network on first if it is off. */
     void testNetwork(const QString &device = QString(), std::optional<Tool> tool = std::nullopt);
     void changeLink(const QString &iface);
+    void showCosts();
     void showMapMenu(const QString &device, const QPoint &at);
     void plugIn(QString network, QString iface, QString vm);
     QString placeText(const mcf_vm &vm) const;
@@ -118,6 +120,8 @@ private:
     int changes = 0; /* counts every start and end of an entry in busy */
 
     QPointer<DeviceDialog> tester; /* stays open beside this window */
+    QPointer<QDialog> costs; /* the same */
+    EgressLive *costList; /* in that */
     QPointer<LinkDialog> linker; /* the same */
     QTabWidget *tabs;
     NetworkPage *networkPage;

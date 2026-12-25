@@ -37,7 +37,7 @@ Design Design::read(const QString &text, const mcf_topology &t)
     QString section;
     struct Late { QString host, address; };
     QList<Late> reserved;
-    QList<QStringList> links;
+    QList<QStringList> links, costs;
     struct Send { int from; QStringList words; };
     QList<Send> sends;
     for (QString line : text.split('\n')) {
@@ -52,8 +52,12 @@ Design Design::read(const QString &text, const mcf_topology &t)
         } else if (section == "global") {
             if (line.startsWith("name="))
                 d.title = line.mid(5);
+            if (line.startsWith("currency="))
+                d.currency = line.mid(9);
         } else if (section == "links") {
             links.append(field);
+        } else if (section == "egress") {
+            costs.append(field);
         } else if (section == "layout") {
             continue; /* placeDevices has read it */
         } else if (!line.startsWith('-')) {
@@ -110,6 +114,8 @@ Design Design::read(const QString &text, const mcf_topology &t)
             i->reserved = r.address;
     for (const Send &s : std::as_const(sends))
         d.find(s.from)->flows.append(d.flow(s.words));
+    for (const QStringList &field : std::as_const(costs))
+        d.egress.append({end(field[0]), d.flow({QString(), field[1]}), field[2]});
     for (const QStringList &field : std::as_const(links))
         d.links.append({d.next++, {end(field[0]), end(field[1])}, field.mid(2)});
     return d;
@@ -120,6 +126,8 @@ QByteArray Design::text() const
     QString out = "[global]\nversion=1\nname=" + title + "\nrouting=" + mcf_routing_names[routing] + "\n";
     if (mtu != MCF_MTU)
         out += QString("mtu=%1\n").arg(mtu);
+    if (currency != "USD")
+        out += "currency=" + currency + "\n";
     QString layout = "\n[layout]                   # Where devices are drawn\n";
     for (const Kind &kind : kinds) {
         QString section;
@@ -162,6 +170,10 @@ QByteArray Design::text() const
             field.append(find(end.device)->name + "." + (end.iface.isEmpty() ? "intX" : end.iface));
         out += (field + link.settings).join('|') + "\n";
     }
+    if (!egress.isEmpty())
+        out += "\n[egress]                   # The price of each GB that leaves there, by destination\n";
+    for (const Egress &e : egress)
+        out += QString("%1.%2|%3|%4\n").arg(find(e.from.device)->name, e.from.iface, egressTo(e), e.price);
     return (out + layout).toUtf8();
 }
 
@@ -184,6 +196,37 @@ QStringList Design::flowWords(const Flow &flow) const
     if (const Device *d = find(flow.to))
         words[1] = d->name + flow.iface;
     return words;
+}
+
+void Design::setEgress(const End &from, const QString &before, const QString &to, const QString &price)
+{
+    qsizetype last = egress.size();
+    for (qsizetype i = 0; i < egress.size(); i++) {
+        if (!(egress[i].from == from))
+            continue;
+        const QString now = egressTo(egress[i]);
+        if (now == (before.isEmpty() ? to : before) && (now == "default") == (to == "default")) {
+            egress[i].to = flow({QString(), to});
+            egress[i].price = price;
+            return;
+        }
+        if (now == "default" && last == egress.size())
+            last = i; /* the default stays behind all others */
+    }
+    egress.insert(last, {from, flow({QString(), to}), price});
+    if (!before.isEmpty() && before != to)
+        removeEgress(from, before);
+}
+
+void Design::removeEgress(const End &from, const QString &to)
+{
+    egress.removeIf([&](const Egress &e) { return e.from == from && egressTo(e) == to; });
+}
+
+/* Those of interfaces and devices that are gone go too. */
+void Design::tidyEgress()
+{
+    egress.removeIf([this](const Egress &e) { return !iface(e.from) || (e.to.to && !find(e.to.to)); });
 }
 
 QString Design::problem() const
@@ -467,6 +510,7 @@ void Design::setInternet(int router, bool on)
 {
     Device *d = find(router);
     d->ifaces.removeIf([](const Iface &i) { return i.nat; });
+    tidyEgress();
     if (!on)
         return;
     Iface i;
@@ -516,6 +560,7 @@ void Design::removeLink(const Link &link)
     for (const End &end : ends)
         if (Device *d = find(end.device); d && d->type == MCF_ROUTER)
             d->ifaces.removeIf([&end](const Iface &i) { return i.name == end.iface; });
+    tidyEgress();
 }
 
 void Design::remove(int id)
@@ -527,6 +572,7 @@ void Design::remove(int id)
     devices.removeIf([id](const Device &d) { return d.id == id; });
     for (Device &d : devices)
         d.flows.removeIf([id](const Flow &f) { return f.to == id; });
+    tidyEgress();
     separate();
 }
 

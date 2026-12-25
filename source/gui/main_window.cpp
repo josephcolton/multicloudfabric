@@ -40,6 +40,7 @@
 
 #include "gui/device_dialog.h"
 #include "gui/drawing.h"
+#include "gui/egress_live.h"
 #include "gui/network_editor.h"
 #include "gui/link_dialog.h"
 #include "gui/link_stats.h"
@@ -205,6 +206,7 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     tabs->addTab(statsPage, tr("Statistics"));
     connect(statsPage, &StatsPage::networkChosen, networkPage, &NetworkPage::select);
     connect(statsPage, &StatsPage::linkWanted, this, &MainWindow::changeLink);
+    connect(statsPage, &StatsPage::costsWanted, this, &MainWindow::showCosts);
     connect(networkPage, &NetworkPage::selectionChanged, this, [this] {
         if (const NetInfo *net = networkPage->selected())
             statsPage->choose(net->id);
@@ -451,6 +453,16 @@ void MainWindow::display(const QList<VmInfo> &now)
 /* Brings the windows of a device and a link up to date, or closes them if their network was changed or removed. */
 void MainWindow::showInTester()
 {
+    if (costs) {
+        bool shown = false;
+        for (const NetInfo &net : std::as_const(networks))
+            if (net.id == costs->property("network").toString() && net.topology) {
+                costList->display(net);
+                shown = true;
+            }
+        if (!shown)
+            costs->close();
+    }
     if (linker) {
         bool shown = false;
         for (const NetInfo &net : std::as_const(networks))
@@ -1147,6 +1159,26 @@ void MainWindow::changeLink(const QString &iface)
     linker->show();
     linker->raise();
     linker->activateWindow();
+}
+
+/* All egress costs of a network, in a window that stays open beside this one. */
+void MainWindow::showCosts()
+{
+    const NetInfo *net = networkPage->selected();
+    if (!net || !net->topology)
+        return;
+    delete costs;
+    costs = new QDialog(this);
+    costs->setObjectName("costs");
+    costs->setAttribute(Qt::WA_DeleteOnClose);
+    costs->setProperty("network", net->id);
+    costs->setWindowTitle(tr("Egress costs of %1").arg(net->id));
+    costList = new EgressLive(manager);
+    costList->display(*net);
+    auto *layout = new QVBoxLayout(costs);
+    layout->addWidget(costList);
+    costs->resize(680, 420);
+    costs->show();
 }
 
 void MainWindow::showMapMenu(const QString &device, const QPoint &at)

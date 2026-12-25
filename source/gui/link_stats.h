@@ -26,6 +26,7 @@ public:
         Counts last[2];
         double time = 0; /* of these */
         double limit[2] = {0, 0}; /* in bits per second, or 0 */
+        double cost[2] = {-1, -1}; /* of what left here so far, or -1 if it has no price */
         bool path = false;
         QList<Sample> samples;
     };

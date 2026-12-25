@@ -10,7 +10,7 @@ enum {
     MCF_MAX_DEVICES = 256, MCF_MAX_IFACES = 2048, MCF_MAX_LINKS = 1024,
     MCF_MAX_REGIONS = 128, MCF_MAX_METRICS = 8,
     MCF_LOWEST_MTU = 576, MCF_MTU = 1500 /* the default, and the internet's */, MCF_HIGHEST_MTU = 9000,
-    MCF_MAX_RESERVATIONS = 256, MCF_MAX_STREAMS = 256, MCF_MAX_LISTENERS = 256,
+    MCF_MAX_RESERVATIONS = 256, MCF_MAX_STREAMS = 256, MCF_MAX_LISTENERS = 256, MCF_MAX_EGRESS = 1024,
     MCF_LOWEST_SIZE = 64, MCF_TRAFFIC_PORT = 5001 /* unless another is given */, MCF_DEVICE_NAME = 41, MCF_IFACE_NAME = 16
 };
 
@@ -68,6 +68,13 @@ typedef struct {
 } mcf_flow;
 typedef struct { int device, tcp; unsigned port; int at_start; } mcf_listener;
 
+/* What traffic that leaves at an interface costs, if it goes to some destination. */
+typedef struct {
+    int iface;
+    char to[MCF_DEVICE_NAME + MCF_IFACE_NAME]; /* a device, interface, address or subnet, or "default" */
+    double price; /* for 10^9 bytes */
+} mcf_egress;
+
 /* What routers look for in a way: few hops, little delay, or much bandwidth. */
 typedef enum { MCF_BY_HOPS, MCF_BY_LATENCY, MCF_BY_THROUGHPUT, MCF_ROUTINGS } mcf_routing_mode;
 extern const char *const mcf_routing_names[MCF_ROUTINGS]; /* as in routing= */
@@ -77,13 +84,15 @@ typedef struct {
     mcf_routing_mode routing;
     unsigned mtu; /* of links and paths that do not say */
     int device_count, iface_count, link_count, reservation_count, region_count, metrics_count;
-    int stream_count, listener_count;
+    int stream_count, listener_count, egress_count;
+    char currency[8]; /* of egress costs, such as "USD" */
     mcf_device devices[MCF_MAX_DEVICES];
     mcf_iface ifaces[MCF_MAX_IFACES];
     mcf_link links[MCF_MAX_LINKS];
     mcf_reservation reservations[MCF_MAX_RESERVATIONS];
     mcf_flow streams[MCF_MAX_STREAMS];
     mcf_listener listeners[MCF_MAX_LISTENERS];
+    mcf_egress egress[MCF_MAX_EGRESS]; /* the first that fits counts */
     mcf_region_path paths[MCF_MAX_REGIONS][MCF_MAX_REGIONS]; /* [from][to] */
     char metrics[MCF_MAX_METRICS][1024]; /* metrics files, in file order */
     char error[1400]; /* what is wrong and on which line */
@@ -110,6 +119,9 @@ const char *mcf_flow_read(mcf_flow *s, char **field, int count);
 const char *mcf_flow_problem(const mcf_topology *t, const mcf_flow *s);
 /* Its settings, such as "udp rate=5mbps port=5001". */
 void mcf_flow_format(char *out, size_t size, const mcf_flow *s);
+/* Reads an egress cost from fields such as "client.int1", "server", "0.09". Returns what is wrong, or NULL. */
+const char *mcf_egress_read(const mcf_topology *t, mcf_egress *e, char **field, int count);
+int mcf_read_subnet(const char *s, uint32_t *network, uint32_t *mask); /* such as "10.0.0.0/8", or one address */
 /* The same for fields such as "udp", "5001". */
 const char *mcf_listener_read(mcf_listener *l, char **field, int count);
 int mcf_is_router(const mcf_topology *t, int device); /* a router or backbone */

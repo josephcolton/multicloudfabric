@@ -59,6 +59,22 @@ The **Statistics** tab shows the traffic, saturation, latency and lost frames of
 
 For scripts, `link show` has the frame counts, and [link_sweep.py](docs/examples/link_sweep.py) saves the results of tests.
 
+### See what traffic costs
+
+Clouds charge for data that leaves. To model that, click a link and open **Egress cost**, or set it for the link in the editor. **Add** a price per GB for each destination, and one for **Everywhere else**. As in a firewall, the first line that fits counts.
+
+The list shows how much went to each destination and what it cost so far. **Egress costs** on the **Statistics** tab shows the whole network. **Count from 0** begins a new test. [egress-costs.topology](docs/examples/egress-costs.topology) needs only one switch: press **Start all** in the window of **App**, and compare.
+
+From scripts:
+
+```text
+mcfabric-cli egress show egress-costs
+mcfabric-cli egress set egress-costs app.int1 user 0.05       # or an address, a subnet, or default
+mcfabric-cli egress clear egress-costs
+```
+
+See [`[egress]`](docs/topology_format.md#egress) for what counts.
+
 ## Draw a network
 
 Press **New network** and choose **An empty drawing**, or choose a network and press **Edit**. Editing a network that is on turns it off first.

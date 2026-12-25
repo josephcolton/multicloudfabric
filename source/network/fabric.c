@@ -68,6 +68,7 @@ struct mcf_fabric {
     dns_client dns[DNS_CLIENTS]; /* which router's address each one asked */
     mcf_probe probe;
     mcf_traffic *traffic;
+    mcf_book *egress;
     assembly *assemblies[ASSEMBLIES]; /* made when needed */
     uint16_t next_id; /* for packets that are split */
     int probe_device, probe_port; /* 0 for a ping */
@@ -110,7 +111,13 @@ static void leave(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
     mcf_pipe *pipe = mcf_fabric_link(f, iface);
     int peer = mcf_topology_peer(f->t, iface);
     capture(f, iface, frame, n);
-    if (pipe && mcf_shaper_push(&f->shaper, pipe, peer, frame, n, f->now_ns))
+    if (!pipe)
+        return;
+    const uint64_t dropped = pipe->dropped;
+    const int now = mcf_shaper_push(&f->shaper, pipe, peer, frame, n, f->now_ns);
+    if (pipe->dropped == dropped) /* what gets lost on the way has left too */
+        mcf_book_add(f->egress, iface, frame, n);
+    if (now)
         arrive(f, peer, frame, n);
 }
 
@@ -278,6 +285,14 @@ static void cross_backbone(mcf_fabric *f, int from, int to, uint8_t *p, size_t n
 /* --- Router: packets --------------------------------------------------------- */
 
 static void route(mcf_fabric *f, int device, int from, uint8_t *p, size_t n);
+
+static void to_internet(mcf_fabric *f, int device, const uint8_t *p, size_t n)
+{
+    for (int i = 0; i < f->t->iface_count && f->t->devices[device].type == MCF_ROUTER; i++)
+        if (f->t->ifaces[i].device == device && f->t->ifaces[i].nat)
+            mcf_book_add(f->egress, i, p, n);
+    f->callbacks.to_internet(f->context, device, p, n);
+}
 
 /* Which of the router's interfaces is on the network with this address? */
 static int iface_toward(const mcf_fabric *f, int device, uint32_t ip)
@@ -470,7 +485,7 @@ static void send_on(mcf_fabric *f, int device, int from, int out, uint32_t via, 
             mcf_put16(q + 24, mcf_checksum(mcf_sum(0, q + MCF_ETH, header)));
         }
         if (out < 0)
-            f->callbacks.to_internet(f->context, device, q, MCF_ETH + header + length);
+            to_internet(f, device, q, MCF_ETH + header + length);
         else if (cross)
             cross_backbone(f, from, out, q, MCF_ETH + header + length);
         else
@@ -666,7 +681,7 @@ static void to_router(mcf_fabric *f, int device, int iface, uint8_t *p, size_t n
             int client = mcf_get16(p + l4);
             *find_dns_client(f, source, client) = (dns_client){source, client, iface};
             rewrite_address(p, n, 30, f->internet_dns);
-            f->callbacks.to_internet(f->context, out, p, n);
+            to_internet(f, out, p, n);
             return;
         }
     }
@@ -838,6 +853,27 @@ uint32_t mcf_fabric_address(const mcf_fabric *f, const char *name)
     return a << 24 | b << 16 | c << 8 | d;
 }
 
+/* A router can have several addresses. */
+static int find_all(void *context, const char *name, uint32_t out[MCF_EGRESS_ADDRESSES])
+{
+    const mcf_fabric *f = context;
+    const mcf_topology *t = f->t;
+    const int one = mcf_topology_find(t, name);
+    int count = 0;
+    for (int i = one < 0 ? 0 : one; i < (one < 0 ? t->iface_count : one + 1) && count < MCF_EGRESS_ADDRESSES; i++) {
+        const mcf_iface *x = &t->ifaces[i];
+        /* A VM that passes on packets has only the address that it answers for. */
+        const uint32_t ip = x->address ? x->address : f->hosts[i].own_ip ? f->hosts[i].own_ip : f->hosts[i].ip;
+        if (ip && (one >= 0 || !strcmp(t->devices[x->device].name, name)))
+            out[count++] = ip;
+    }
+    if (!count && mcf_topology_region(t, name) >= 0)
+        out[count++] = t->ifaces[mcf_topology_region(t, name)].address;
+    return count;
+}
+
+mcf_book *mcf_fabric_egress(mcf_fabric *f) { return f->egress; }
+
 mcf_traffic *mcf_fabric_traffic(mcf_fabric *f, int64_t now)
 {
     set_time(f, now); /* starting a stream sends something at once */
@@ -859,7 +895,8 @@ mcf_fabric *mcf_fabric_new(const mcf_topology *t, const mcf_fabric_callbacks *ca
     size_t regions = (size_t)t->region_count;
     f->paths = calloc(regions * regions + 1, sizeof *f->paths);
     f->traffic = mcf_traffic_new(t, &(mcf_traffic_callbacks){send_traffic, find_for_traffic, f}, 0);
-    if (!f->paths || !f->routing || !f->traffic)
+    f->egress = mcf_book_new(t, find_all, f);
+    if (!f->paths || !f->routing || !f->traffic || !f->egress)
         goto fail;
     for (size_t a = 0; a < regions; a++)
         for (size_t b = 0; b < regions; b++)
@@ -910,6 +947,7 @@ void mcf_fabric_free(mcf_fabric *f)
         free(f->assemblies[i]);
     mcf_shaper_free(&f->shaper);
     mcf_traffic_free(f->traffic);
+    mcf_book_free(f->egress);
     mcf_routing_free(f->routing);
     free(f->paths);
     free(f);
@@ -937,6 +975,7 @@ void mcf_fabric_from_host(mcf_fabric *f, int iface, const uint8_t *frame, size_t
     uint32_t ip = 0;
     if (mcf_get16(frame + 12) == MCF_TYPE_ARP && n >= 42)
         ip = mcf_get32(frame + 28);
+    const uint32_t was = h->own_ip ? h->own_ip : h->ip;
     if (ip) {
         h->own_ip = ip;
         memcpy(h->own_mac, frame + 22, 6);
@@ -945,6 +984,8 @@ void mcf_fabric_from_host(mcf_fabric *f, int iface, const uint8_t *frame, size_t
         ip = mcf_get32(frame + 26);
     if (ip)
         h->ip = ip;
+    if ((h->own_ip ? h->own_ip : h->ip) != was)
+        mcf_book_refresh(f->egress);
     leave(f, iface, frame, n);
 }
 

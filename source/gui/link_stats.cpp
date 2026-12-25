@@ -115,6 +115,7 @@ void LinkStats::take(const QString &name, const QStringList &lines)
         Counts c{f[4].toULongLong(), f[5].toULongLong() + f[6].toULongLong(), f[7].toULongLong(), f[8].toULongLong()}, was = l.last[k];
         const double seconds = time - l.time;
         l.limit[k] = f[9].toDouble();
+        l.cost[k] = f.size() > 10 ? f[10].toDouble() : -1;
         l.last[k] = c;
         /* Not at first, nor when it was started again and counts from 0. */
         if (l.time > 0 && seconds > 0 && c.passed >= was.passed && c.bytes >= was.bytes && c.lost >= was.lost && c.delayed >= was.delayed) {

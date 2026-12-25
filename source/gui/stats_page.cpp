@@ -12,9 +12,10 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+#include "gui/egress_panel.h"
 #include "gui/link_graphs.h"
 
-enum { LinkColumn, TrafficColumn, UsedColumn, DelayColumn, LostColumn, ColumnCount };
+enum { LinkColumn, TrafficColumn, UsedColumn, DelayColumn, LostColumn, CostColumn, ColumnCount };
 
 StatsPage::StatsPage(LinkStats *s, QWidget *parent) : QWidget(parent), stats(s)
 {
@@ -35,6 +36,9 @@ StatsPage::StatsPage(LinkStats *s, QWidget *parent) : QWidget(parent), stats(s)
     change = new QPushButton(tr("&Link settings..."));
     change->setObjectName("statsChange");
     change->setToolTip(tr("Change the chosen link, or record its traffic"));
+    costs = new QPushButton(tr("&Egress costs..."));
+    costs->setObjectName("statsCosts");
+    costs->setToolTip(tr("What all traffic of this network cost so far, and the prices"));
     state = new QLabel;
     state->setObjectName("statsState");
     state->setWordWrap(true);
@@ -42,7 +46,7 @@ StatsPage::StatsPage(LinkStats *s, QWidget *parent) : QWidget(parent), stats(s)
     table = new QTableWidget(0, ColumnCount);
     table->setObjectName("statsLinks");
     table->setAccessibleName(tr("Links"));
-    table->setHorizontalHeaderLabels({tr("Link"), tr("Traffic"), tr("Saturation"), tr("Latency"), tr("Lost frames per second")});
+    table->setHorizontalHeaderLabels({tr("Link"), tr("Traffic"), tr("Saturation"), tr("Latency"), tr("Lost per second"), tr("Egress cost")});
     table->horizontalHeader()->setToolTip(tr("Of the busier or slower direction"));
     table->verticalHeader()->hide();
     table->verticalHeader()->setDefaultSectionSize(fontMetrics().height() + 8);
@@ -62,6 +66,7 @@ StatsPage::StatsPage(LinkStats *s, QWidget *parent) : QWidget(parent), stats(s)
     head->addWidget(range);
     head->addWidget(pause);
     head->addWidget(change);
+    head->addWidget(costs);
     head->addStretch();
     graphs = new LinkGraphs(2);
     graphs->setObjectName("statsGraphs");
@@ -87,6 +92,7 @@ StatsPage::StatsPage(LinkStats *s, QWidget *parent) : QWidget(parent), stats(s)
     };
     connect(change, &QPushButton::clicked, this, open);
     connect(table, &QTableWidget::cellDoubleClicked, this, open);
+    connect(costs, &QPushButton::clicked, this, &StatsPage::costsWanted);
     connect(pause, &QPushButton::toggled, stats, &LinkStats::pause);
     connect(stats, &LinkStats::changed, this, &StatsPage::showAll);
     showAll();
@@ -145,6 +151,8 @@ void StatsPage::showAll()
     pause->setText(stats->paused() ? tr("&Continue") : tr("&Pause"));
     const NetInfo *net = current();
     const QList<LinkStats::Link> all = stats->links(network->currentText());
+    const QString currency = net && net->topology ? QString::fromUtf8(net->topology->currency) : QString();
+    costs->setEnabled(net && net->running);
     state->setText(!net ? tr("There are no networks yet.") :
                    !net->running ? tr("The network is off. Press Start to turn it on.") :
                    stats->paused() ? tr("Paused. Nothing is measured now.") :
@@ -170,7 +178,8 @@ void StatsPage::showAll()
                     break;
                 }
             const QString texts[ColumnCount] = {title, write(s.bps, rateText),
-                l.limit[0] > 0 || l.limit[1] > 0 ? write(s.used, percentText) : tr("no limit"), write(s.delay, delayText), write(s.lost, countText)};
+                l.limit[0] > 0 || l.limit[1] > 0 ? write(s.used, percentText) : tr("no limit"), write(s.delay, delayText), write(s.lost, countText),
+                l.cost[0] < 0 && l.cost[1] < 0 ? QString("-") : moneyText(qMax(0.0, l.cost[0]) + qMax(0.0, l.cost[1]), currency)};
             for (int c = 0; c < ColumnCount; c++) {
                 if (!table->item(i, c))
                     table->setItem(i, c, new QTableWidgetItem);

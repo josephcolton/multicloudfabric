@@ -272,18 +272,9 @@ void TrafficPanel::change(bool old, bool listens)
         if (r.name != was && !r.listens)
             taken.append(r.name);
     QList<FlowTarget> targets;
-    const mcf_topology &t = *net.topology;
-    for (mcf_device_type type : {MCF_TEST, MCF_HOST, MCF_ROUTER})
-        for (int i = 0; i < t.iface_count; i++) {
-            const mcf_device &d = t.devices[t.ifaces[i].device];
-            const QString name = QString::fromUtf8(d.name);
-            if (d.type != type || t.ifaces[i].wildcard || t.ifaces[i].nat || name == device)
-                continue;
-            if (type == MCF_HOST)
-                targets.append({hostTitle(t, i), mcf_topology_find(&t, d.name) == i ? name : ifaceName(t, i), deviceIcon(type)});
-            else if (targets.isEmpty() || targets.last().name != name)
-                targets.append({QString::fromUtf8(d.label), name, deviceIcon(type)});
-        }
+    for (int d = 0; d < net.topology->device_count; d++)
+        if (device == QString::fromUtf8(net.topology->devices[d].name))
+            targets = flowTargets(*net.topology, d);
     const QString here = device; /* the window may show another by the time that the form closes */
     if (listens ? !askListener(this, &words) : !askFlow(this, targets, taken, &words))
         return;

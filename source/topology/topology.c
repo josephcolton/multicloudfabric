@@ -890,6 +890,8 @@ static int parse_layout(parser *p, char **field, int count)
 /* Links and reservations can name devices that come later in the file, so
  * the first pass reads devices, the second links and metrics, and the third
  * reservations and paths. */
+static int parse_egress(parser *p, char **field, int count);
+
 static int parse_line(parser *p, int pass, char *section, int *device, char *line)
 {
     static const char *const kinds[] = {"routers", "switches", "hosts", "backbones", "test-hosts",
@@ -912,7 +914,7 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
             if (!strcmp(section, kinds[i]))
                 return 1;
         if (strcmp(section, "global") != 0 && strcmp(section, "links") != 0 &&
-            strcmp(section, "layout") != 0)
+            strcmp(section, "layout") != 0 && strcmp(section, "egress") != 0)
             return fail(p, "there is no section called '%s'", section);
         return 1;
     }
@@ -945,12 +947,24 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
             return parse_mtu(field[0], &t->mtu) ||
                    fail(p, "'%s' is not a valid MTU; write a number from %d to %d", field[0] + 4,
                         MCF_LOWEST_MTU, MCF_HIGHEST_MTU);
+        if (count == 1 && !strncmp(field[0], "currency=", 9)) {
+            const size_t n = strlen(field[0] + 9);
+            for (size_t i = 9; field[0][i]; i++)
+                if (!isalpha((unsigned char)field[0][i]))
+                    return fail(p, "write a currency like currency=USD");
+            if (n < 1 || n >= sizeof t->currency)
+                return fail(p, "write a currency like currency=USD");
+            strcpy(t->currency, field[0] + 9);
+            return 1;
+        }
         return fail(p, "'%s' is not a global setting", field[0]);
     }
     if (!strcmp(section, "links"))
         return pass != 1 || parse_link(p, field, count);
     if (!strcmp(section, "layout"))
         return pass != 1 || parse_layout(p, field, count);
+    if (!strcmp(section, "egress"))
+        return pass != 2 || parse_egress(p, field, count);
 
     for (int i = 0; i < KINDS; i++)
         if (!strcmp(section, kinds[i]))
@@ -1041,21 +1055,87 @@ static int check_stream(parser *p, int i)
     return !wrong || fail_at(p, p->stream_line[i], "'%s' cannot be sent to: %s", p->t->streams[i].to, wrong);
 }
 
-const char *mcf_flow_problem(const mcf_topology *t, const mcf_flow *s)
+/* Why packets from a device cannot go to this, or NULL. */
+static const char *target_problem(const mcf_topology *t, int device, const char *to)
 {
     uint32_t ip;
-    int k = mcf_topology_find(t, s->to), d = find_device(t, s->to);
-    if (parse_ip(s->to, &ip) && ip)
+    int k = mcf_topology_find(t, to), d = find_device(t, to);
+    if (parse_ip(to, &ip) && ip)
         return NULL;
     if (k < 0)
-        k = mcf_topology_region(t, s->to);
+        k = mcf_topology_region(t, to);
     if (d < 0 && k < 0)
         return "there is no such device";
     if (d < 0)
         d = t->ifaces[k].device;
-    if (mcf_is_switch(t, d) && mcf_topology_region(t, s->to) < 0)
+    if (mcf_is_switch(t, d) && mcf_topology_region(t, to) < 0)
         return "a switch has no address";
-    return d == s->device ? "that is the device itself" : NULL;
+    return d == device ? "that is the device itself" : NULL;
+}
+
+const char *mcf_flow_problem(const mcf_topology *t, const mcf_flow *s) { return target_problem(t, s->device, s->to); }
+
+int mcf_read_subnet(const char *s, uint32_t *network, uint32_t *mask)
+{
+    char ip[16];
+    const char *slash = strchr(s, '/');
+    const size_t n = slash ? (size_t)(slash - s) : strlen(s);
+    unsigned bits = 32;
+    char rest;
+    if (n >= sizeof ip || (slash && (!isdigit((unsigned char)slash[1]) || sscanf(slash + 1, "%2u%c", &bits, &rest) != 1 || bits > 32)))
+        return 0;
+    memcpy(ip, s, n);
+    ip[n] = '\0';
+    if (!parse_ip(ip, network))
+        return 0;
+    *mask = bits ? 0xFFFFFFFFu << (32 - bits) : 0;
+    *network &= *mask;
+    return 1;
+}
+
+const char *mcf_egress_read(const mcf_topology *t, mcf_egress *e, char **field, int count)
+{
+    uint32_t network, mask;
+    char *end;
+    if (count != 3 || strlen(field[1]) >= sizeof e->to)
+        return "write an egress cost like client.int1|server|0.09, for each GB; or with 'default' for all other destinations";
+    e->iface = mcf_topology_find(t, field[0]);
+    if (e->iface < 0 || t->ifaces[e->iface].wildcard)
+        return "there is no such interface to send from";
+    const mcf_device_type type = t->devices[t->ifaces[e->iface].device].type;
+    if (type != MCF_HOST && type != MCF_TEST && type != MCF_ROUTER)
+        return "only hosts, test hosts and routers can have egress costs; use the other end of the link";
+    strcpy(e->to, field[1]);
+    if (strcmp(e->to, "default") != 0 && !mcf_read_subnet(e->to, &network, &mask)) {
+        const char *wrong = target_problem(t, t->ifaces[e->iface].device, e->to);
+        if (wrong)
+            return wrong;
+    }
+    e->price = isdigit((unsigned char)field[2][0]) ? strtod(field[2], &end) : -1;
+    if (e->price < 0 || *end || e->price > 1e6)
+        return "the price for each GB must be a number such as 0.09";
+    return NULL;
+}
+
+static int parse_egress(parser *p, char **field, int count)
+{
+    mcf_topology *t = p->t;
+    if (t->egress_count == MCF_MAX_EGRESS)
+        return fail(p, "there are more than %d egress costs", MCF_MAX_EGRESS);
+    mcf_egress *e = &t->egress[t->egress_count];
+    const char *wrong = mcf_egress_read(t, e, field, count);
+    if (wrong)
+        return fail(p, "%s", wrong);
+    for (int i = 0; i < t->egress_count; i++) {
+        if (t->egress[i].iface != e->iface)
+            continue;
+        if (!strcmp(t->egress[i].to, e->to))
+            return fail(p, "'%s' already has an egress cost for '%s'", field[0], e->to);
+        if (!strcmp(t->egress[i].to, "default"))
+            return fail(p, "the default must be the last egress cost of '%s', because the first that fits counts", field[0]);
+    }
+    t->egress_count++;
+    return 1;
 }
 
 /* Works out which interfaces share a network, and checks the whole design. */
@@ -1144,6 +1224,7 @@ static int check(parser *p)
 static int parse_in(mcf_topology *t, const char *text, const char *folder)
 {
     memset(t, 0, sizeof *t);
+    strcpy(t->currency, "USD");
     parser *p = calloc(1, sizeof *p);
     if (!p)
         return 0;

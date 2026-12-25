@@ -8,7 +8,9 @@
 
 #include "gui/design.h"
 #include "gui/drawing.h"
+#include "gui/traffic_forms.h"
 
+class EgressPanel;
 class QLabel;
 class QPushButton;
 class QScrollArea;
@@ -85,9 +87,13 @@ private:
     void step(QList<Design> &from, QList<Design> &to); /* undo or redo */
     void refresh();
     void showPanel();
+    void showPanelSoon();
     QWidget *networkPanel();
     QWidget *devicePanel(const Design::Device &d);
     QWidget *linkPanel(const Design::Link &link);
+    QList<FlowTarget> targets(int device) const; /* for what it sends */
+    /* The egress costs at these ends of a link, or of a router's internet access. */
+    EgressPanel *egressPanel(const QList<Design::End> &ends);
     void trafficBoxes(const Design::Device &d, QVBoxLayout *layout);
     void editFlow(int device, int at); /* the one at this place, or a new one if that is -1 */
     void editListener(int device, int at);

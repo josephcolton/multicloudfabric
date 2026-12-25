@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "network/egress.h"
 #include "network/routing.h"
 #include "network/shaper.h"
 #include "network/traffic.h"
@@ -77,6 +78,7 @@ void mcf_fabric_capture(mcf_fabric *f, int iface, int on);
 void mcf_fabric_probe(mcf_fabric *f, int device, uint32_t dest, int ttl, int port, int64_t now);
 mcf_probe mcf_fabric_probe_result(const mcf_fabric *f);
 
+mcf_book *mcf_fabric_egress(mcf_fabric *f); /* what its traffic costs */
 /* The traffic of its test hosts. */
 mcf_traffic *mcf_fabric_traffic(mcf_fabric *f, int64_t now);
 /* Finds the address of a device, interface or region, or reads one. Returns 0 if

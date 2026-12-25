@@ -335,6 +335,7 @@ def routers():
                      ("[links]", "[hosts]\nclient|Client\n-iface|int1\n\n"
                       "[test-hosts]\ngen|Generator\n-iface|int1|address=10.0.2.20/24\n-send|pings|client|icmp|rate=2mbps\n"
                       "-send|web|client|udp|rate=2mbps\n-listen|udp|5001|start=auto\n\n"
+                      "[egress]\nclient|gen|0.05\nclient|10.0.2.0/24|0.02\nclient|default|1\nr3.int4|default|0.09\n\n"
                       "[links]\nclient.int1|s1.intX\ngen.int1|s2.intX")):
         assert text.count(old) == 1
         text = text.replace(old, new)
@@ -364,6 +365,12 @@ def routers():
 
     # A test host counts what the VM sent to it, and sends to the VM.
     assert re.search(r"running +300 packets", cli("traffic", "show", NET)), cli("traffic", "show", NET)
+    # What the VM sent was billed by its destination: 300 packets of 34 bytes went to that host.
+    text = cli("egress", "show", NET)
+    print(text)
+    assert re.search(r"client.int1 +gen +0.05 +10.2 kB +0.000001 USD", text), text
+    assert re.search(r"client.int1 +default +1 +\S+ MB", text) and re.search(r"r3.int4 +default +0.09 +\S+ [kM]B", text), text
+    step("what left the VM cost what its destinations cost")
     cli("traffic", "start", NET, "gen")
     time.sleep(6)
     text = cli("traffic", "show", NET)
