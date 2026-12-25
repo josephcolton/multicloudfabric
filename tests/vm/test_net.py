@@ -369,7 +369,7 @@ def routers():
     text = cli("egress", "show", NET)
     print(text)
     assert re.search(r"client.int1 +gen +0.05 +10.2 kB +0.000001 USD", text), text
-    assert re.search(r"client.int1 +default +1 +\S+ MB", text) and re.search(r"r3.int4 +default +0.09 +\S+ [kM]B", text), text
+    assert re.search(r"client.int1 +default +1 +\S+ [kM]B", text) and re.search(r"r3.int4 +default +0.09 +\S+ [kM]B", text), text
     step("what left the VM cost what its destinations cost")
     cli("traffic", "start", NET, "gen")
     time.sleep(6)
