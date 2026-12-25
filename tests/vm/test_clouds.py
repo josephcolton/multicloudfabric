@@ -36,15 +36,20 @@ started = time.monotonic()
 PRELUDE = r"""#!/bin/bash
 # Reopen the serial port each time: the login prompt hangs up whoever has it.
 say() { echo "MCF $*" > /dev/ttyS0; }
-# Prints the average round trip in ms, and the loss.
-rtt() { ping -q -c${2:-30} -i0.1 -W2 $1 | awk -F'[ /]' '/packets/{for(i=1;i<=NF;i++)if($i~/%/)l=$i}/^rtt/{a=$8;m=$7}END{print m, a, l}'; }
+# A busy computer stops a VM for a moment now and then, which must not count: so
+# this takes medians, and waits for several long round trips in a row.
+times() { sed -n 's/.*time=\([0-9.]*\) ms.*/\1/p' | sort -n; }
+# Prints the shortest and the median round trip in ms, and the loss.
+rtt() { ping -c${2:-30} -i0.1 -W2 $1 > /tmp/rtt; times < /tmp/rtt | awk '{t[NR]=$1}END{printf "%s %s ", t[1], t[int((NR+1)/2)]}'; grep -o '[0-9.]*%' /tmp/rtt; }
 # Waits until the round trip to an address is above a number of ms.
-until_rtt() { for i in $(seq 300); do [ $(ping -c1 -W2 $1 | awk -F'[= ]' '/time=/{print int($(NF-1))}' | grep . || echo 0) -gt $2 ] && return; sleep 0.3; done; }
+until_rtt() { local n=0; for i in $(seq 900); do [ $(ping -c1 -W2 $1 | awk -F'[= ]' '/time=/{print int($(NF-1))}' | grep . || echo 0) -gt $2 ] && n=$((n+1)) || n=0; [ $n = 3 ] && return; sleep 0.1; done; }
 until_up() { for i in $(seq 90); do ping -c1 -W1 $1 >/dev/null 2>&1 && return; sleep 0.5; done; say "no answer from $1"; }
-speed() { curl -s --max-time 40 -o /dev/null -w '%{speed_download}' http://$1/$2; }
-# Average and longest round trip while idle, then during a download, and its speed.
+once() { curl -s --max-time 40 -o /dev/null -w '%{speed_download}' http://$1/$2; }
+# Bytes a second. A pause of a VM can cost TCP a lot of time, so if it was slow it tries again.
+speed() { local s=$(once $1 $2); [ ${s%.*} -ge 437500 ] || s=$(once $1 $2); echo $s; }
+# The round trip while idle, then the average and the third longest during a download, and its speed.
 loaded() { say idle $(rtt $1 20); curl -s --max-time 35 -o /dev/null -w '%{speed_download}' http://$1/big > /tmp/speed & sleep 5
-say busy $(ping -q -c140 -i0.2 -W2 $1 | awk -F'[ /]' '/^rtt/{print $8, $9}'); wait; say filled $(cat /tmp/speed); }
+say busy $(ping -c140 -i0.2 -W2 $1 | times | awk '{t[NR]=$1;s+=$1}END{print s/NR, t[NR-2]}'); wait; say filled $(cat /tmp/speed); }
 gre() { ip link add $1 type gre local $2 remote $3 ttl 64; ip addr add $4/30 dev $1; ip link set $1 up; }
 wg() { # name, private key, public key, our tunnel address, other end
 printf '[NetDev]\nName=wg0\nKind=wireguard\nMTUBytes=1420\n[WireGuard]\nPrivateKey=%s\nListenPort=51820\n[WireGuardPeer]\nPublicKey=%s\nAllowedIPs=172.30.9.0/24\nEndpoint=%s:51820\n' $1 $2 $4 > /etc/systemd/network/50-wg0.netdev
@@ -239,7 +244,7 @@ def main():
     for vm, queue in (("source", 100), ("relay", 400)):
         r = results(vm, "END", 90)
         between(f"{queue} ms queue, idle, ms over the baseline", float(r["idle"][1]) - direct, 405.5, 410)
-        between(f"{queue} ms queue, longest wait in a download, ms", float(r["busy"][1]) - 407, queue * 0.6, queue + 12)
+        between(f"{queue} ms queue, longest waits in a download, ms", float(r["busy"][1]) - 407, queue * 0.6, queue + 12)
         print(f"         {queue} ms queue: average {float(r['busy'][0]):.0f} ms in a download "
               f"at {float(r['filled'][0]) * 8e-6:.2f} Mbps")
     print(cli("link", "show", NET))

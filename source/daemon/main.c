@@ -24,7 +24,7 @@
 #include "topology/topology.h"
 
 enum { MAX_FDS = 4096, MAX_CAPTURES = 16, MAX_WORDS = 12, TICK_MS = 200, CONTROL_MS = 2000,
-       PROBE_MS = 2000, FIRST_DOOR = 2201, DOOR_TRIES = 200 };
+       PROBE_MS = 2000, TCP_PROBE_MS = 3000, FIRST_DOOR = 2201, DOOR_TRIES = 200 };
 
 typedef struct {
     int iface;
@@ -49,7 +49,7 @@ static mcf_socket control = MCF_NO_SOCKET, visitor = MCF_NO_SOCKET;
 static char request[2048];
 static size_t request_length;
 static int64_t visitor_since;
-static int probing; /* the visitor is waiting for the answer to a probe */
+static int probing; /* how long the visitor waits for the answer to a probe, in ms */
 static volatile sig_atomic_t stopping;
 
 typedef struct { FILE *file; int iface; uint64_t frames; } capture;
@@ -369,9 +369,9 @@ static int find_device(const char *name)
     return -1;
 }
 
-static const char *start_probe(const char *from, const char *to, const char *ttl)
+static const char *start_probe(const char *from, const char *to, const char *ttl, const char *tcp)
 {
-    int i = mcf_topology_find(topology, from), hops = atoi(ttl);
+    int i = mcf_topology_find(topology, from), hops = atoi(ttl), port = tcp ? atoi(tcp) : 0;
     int device = i < 0 ? -1 : topology->ifaces[i].device;
     uint32_t dest = find_address(to);
     if (find_device(from) >= 0)
@@ -382,18 +382,20 @@ static const char *start_probe(const char *from, const char *to, const char *ttl
         return "that is not an address, or a device whose address is known";
     if (hops < 1 || hops > 64)
         return "the time to live must be from 1 to 64";
-    mcf_fabric_probe(fabric, device, dest, hops, mcf_clock_ns());
-    probing = 1;
+    if (tcp && (port < 1 || port > 65535))
+        return "the port must be from 1 to 65535";
+    mcf_fabric_probe(fabric, device, dest, hops, port, mcf_clock_ns());
+    probing = tcp ? TCP_PROBE_MS : PROBE_MS;
     return NULL;
 }
 
 /* Answers the visitor once the probe is answered, or has waited long enough. */
 static void finish_probe(void)
 {
-    static const char *const kinds[] = {"timeout", "timeout", "reply", "expired", "unreachable"};
+    static const char *const kinds[] = {"timeout", "timeout", "reply", "expired", "unreachable", "refused"};
     mcf_probe r = mcf_fabric_probe_result(fabric);
     char line[100], ip[16];
-    if (r.state == MCF_PROBE_WAITING && mcf_clock_ms() - visitor_since < PROBE_MS)
+    if (r.state == MCF_PROBE_WAITING && mcf_clock_ms() - visitor_since < probing)
         return;
     mcf_format_ip(ip, r.from);
     snprintf(line, sizeof line, "probe|%s|%s|%" PRId64 "|%d\n", kinds[r.state], ip, r.time_ns / 1000, r.code);
@@ -621,7 +623,9 @@ static const char *obey(char **word, int count)
                                                 &topology->paths[y][x].settings};
         return change(pipes, original, word + 3, count - 3);
     } else if (count == 4 && !strcmp(word[0], "probe")) {
-        return start_probe(word[1], word[2], word[3]);
+        return start_probe(word[1], word[2], word[3], NULL);
+    } else if (count == 4 && !strcmp(word[0], "tcp")) {
+        return start_probe(word[1], word[2], "64", word[3]);
     } else if (count == 2 && (!strcmp(word[0], "arp") || !strcmp(word[0], "macs"))) {
         return say_learned(word[1], word[0][0] == 'a');
     } else if (count == 2 && !strcmp(word[0], "routes")) {

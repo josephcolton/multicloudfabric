@@ -1010,6 +1010,25 @@ private slots:
         QTest::mouseClick(find<QPushButton>(*tester, "pingGo"), Qt::LeftButton);
         QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>(*tester, "pingGo")->isEnabled(), 10000);
         QCOMPARE(find<QPlainTextEdit>(*tester, "pingResult")->toPlainText().count("Reply from "), 4);
+        /* A TCP ping goes to a virtual machine at first. Other devices have no open ports. */
+        use("tcp");
+        auto *tcpGo = find<QPushButton>(*tester, "tcpGo");
+        auto *tcpResult = find<QPlainTextEdit>(*tester, "tcpResult");
+        auto *port = find<QComboBox>(*tester, "tcpPort"), *tcpTo = find<QComboBox>(*tester, "tcpTo");
+        QCOMPARE(tcpTo->currentText(), "Host 1");
+        QCOMPARE(port->currentText(), "22 (SSH)");
+        picture(*tester, "device-tcp");
+        for (const char *wrong : {"", "0", "65536", "ssh"}) {
+            port->setEditText(wrong);
+            QTest::mouseClick(tcpGo, Qt::LeftButton);
+            QVERIFY(tcpGo->isEnabled() && tcpResult->toPlainText().contains("from 1 to 65535"));
+        }
+        port->setEditText("443");
+        tcpTo->setCurrentIndex(tcpTo->findText("Echo Host 2", Qt::MatchStartsWith));
+        QTest::mouseClick(tcpGo, Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(tcpGo->isEnabled(), 15000);
+        QCOMPARE(tcpResult->toPlainText().count("10.0.2.10 says: nothing listens there"), 4);
+        QVERIFY(tcpResult->toPlainText().contains("port 443 of 10.0.2.10 cannot be reached"));
         /* Its routing table: three networks of its own, and three behind the others. */
         use("routes");
         QTRY_COMPARE(table->rowCount(), 6);
@@ -1033,7 +1052,7 @@ private slots:
         QTest::mouseClick(clear, Qt::LeftButton);
         QTRY_VERIFY(find<QLabel>(*tester, "state")->text().startsWith("Empty") && !table->rowCount());
         const auto keep = [](void *, const char *) { return 1; };
-        QVERIFY(mcf_lab_test(&manager, "three-routers", "echo1", "10.0.2.10", 0, keep, nullptr));
+        QVERIFY(mcf_lab_test(&manager, "three-routers", "echo1", "10.0.2.10", MCF_PING, 0, keep, nullptr));
         QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 1, 10000);
         QCOMPARE(cell(0, 0) + cell(0, 2), "10.0.1.1Router 1");
         /* A switch has one table, and a host none. */
@@ -1179,7 +1198,7 @@ private slots:
         QTest::mouseClick(cable, Qt::LeftButton);
         QTRY_COMPARE(now(), "down");
         QTRY_VERIFY(find<QLabel>(*linker, "linkState")->text().contains("unplugged") && !delay->isEnabled() && cable->isEnabled());
-        QVERIFY(!mcf_lab_test(&manager, "three-routers", "echo1", "10.0.1.1", 1, noLine, nullptr));
+        QVERIFY(!mcf_lab_test(&manager, "three-routers", "echo1", "10.0.1.1", MCF_TRACE, 0, noLine, nullptr));
         picture(*linker, "link-unplugged");
         QTest::mouseClick(cable, Qt::LeftButton);
         QTRY_COMPARE(now(), "delay=25ms bandwidth=10mbps mtu=1300");
@@ -1218,8 +1237,8 @@ private slots:
         QVERIFY(find<QLabel>(*linker, "linkCounts")->text().contains("too busy to take")); /* what happened stays */
         /* The right button has a menu, also at a switch. */
         QMenu *menu = menuAt("echo2");
-        QVERIFY(menu && menu->actions()[0]->text() == "Ping..." && menu->actions()[2]->text() == "Routing table...");
-        menu->actions()[2]->trigger();
+        QVERIFY(menu && menu->actions()[0]->text() == "Ping..." && menu->actions()[1]->text() == "TCP ping..." && menu->actions()[3]->text() == "Routing table...");
+        menu->actions()[3]->trigger();
         menu->close();
         QCOMPARE(find<QComboBox>(*tester, "device")->currentText(), "Echo Host 2");
         QTRY_COMPARE(table->rowCount(), 2);

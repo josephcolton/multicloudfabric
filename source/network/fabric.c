@@ -12,6 +12,7 @@ enum {
     MAC_SETS = 256, MAC_WAYS = 4, MAC_AGE_MS = 300000,
     NEIGHBORS = 256, WAITING = 8, NEIGHBOR_AGE_MS = 60000, ARP_RETRY_MS = 1000, ARP_TRIES = 3,
     ERRORS_PER_SECOND = 100, DNS_CLIENTS = 256, PROBE_DATA = 56, PROBE_ID = 0x4D43,
+    PROBE_PORTS = 49152, SYN = 2, RST = 4, ACK = 16,
     ASSEMBLIES = 4, ASSEMBLY_MS = 30000
 };
 
@@ -67,7 +68,7 @@ struct mcf_fabric {
     mcf_probe probe;
     assembly *assemblies[ASSEMBLIES]; /* made when needed */
     uint16_t next_id; /* for packets that are split */
-    int probe_device;
+    int probe_device, probe_port; /* 0 for a ping */
     uint32_t probe_to;
     uint16_t probe_number;
     int64_t probe_sent;
@@ -297,14 +298,58 @@ static int own_address(const mcf_fabric *f, int device, uint32_t ip)
 
 static int is_echo(const mcf_fabric *f, int device) { return f->t->devices[device].type == MCF_ECHO; }
 
-/* Notes the answer to a probe, given the ping it is about: its ICMP part and the
- * address it went to. */
+/* The port that a TCP probe comes from. Each has its own. */
+static uint16_t probe_port(const mcf_fabric *f) { return (uint16_t)(PROBE_PORTS + f->probe_number % 16384); }
+static uint32_t probe_sequence(const mcf_fabric *f) { return (uint32_t)PROBE_ID << 16 | f->probe_number; }
+
+/* Notes the answer to a probe, given what was sent: its protocol, the first 8 bytes
+ * of its ICMP or TCP part, and the address it went to. */
 static void answer_probe(mcf_fabric *f, int device, mcf_probe_state state, int code, uint32_t from, uint32_t to,
-                         const uint8_t *icmp)
+                         int protocol, const uint8_t *sent)
 {
-    if (f->probe.state == MCF_PROBE_WAITING && device == f->probe_device && to == f->probe_to && mcf_get16(icmp + 4) == PROBE_ID &&
-        mcf_get16(icmp + 6) == f->probe_number)
+    int same = f->probe_port ? protocol == MCF_TCP && mcf_get16(sent) == probe_port(f) && mcf_get16(sent + 2) == f->probe_port &&
+                                   mcf_get32(sent + 4) == probe_sequence(f)
+                             : protocol == MCF_ICMP && mcf_get16(sent + 4) == PROBE_ID && mcf_get16(sent + 6) == f->probe_number;
+    if (f->probe.state == MCF_PROBE_WAITING && device == f->probe_device && to == f->probe_to && same)
         f->probe = (mcf_probe){state, from, code, f->now_ns - f->probe_sent};
+}
+
+/* Sends a TCP packet without data for a probe. */
+static void send_tcp(mcf_fabric *f, int device, int iface, uint32_t source, int ttl, uint32_t sequence, int flags)
+{
+    enum { OPTION = 4 }; /* the largest segment, which every real SYN has */
+    uint8_t p[MCF_ETH + MCF_IP_HEADER + 20 + OPTION] = {0}, *tcp = p + MCF_ETH + MCF_IP_HEADER;
+    size_t length = flags & SYN ? 20 + OPTION : 20;
+    mcf_put16(tcp, probe_port(f));
+    mcf_put16(tcp + 2, (uint32_t)f->probe_port);
+    mcf_put32(tcp + 4, sequence);
+    tcp[12] = (uint8_t)(length / 4 << 4);
+    tcp[13] = (uint8_t)flags;
+    if (flags & SYN) {
+        mcf_put16(tcp + 14, 64240);
+        mcf_put32(tcp + 20, 0x02040000 | 1460);
+    }
+    mcf_ip_header(p, broadcast, f->t->ifaces[iface].mac, MCF_TCP, source, f->probe_to, length);
+    mcf_put16(tcp + 16, mcf_checksum(mcf_sum((uint32_t)(MCF_TCP + length), p + 26, 8 + length)));
+    p[22] = (uint8_t)(ttl + 1); /* routing it lowers this, and corrects the checksum */
+    route(f, device, iface, p, MCF_ETH + MCF_IP_HEADER + length);
+}
+
+/* Whether a TCP packet to a device itself answers its probe. */
+static int hear_tcp(mcf_fabric *f, int device, int iface, const uint8_t *p, size_t n, size_t l4)
+{
+    const uint8_t *tcp = p + l4;
+    uint32_t from = mcf_get32(p + 26);
+    if (n < l4 + 20 || f->probe.state != MCF_PROBE_WAITING || !f->probe_port || device != f->probe_device ||
+        from != f->probe_to || mcf_get16(tcp) != f->probe_port || mcf_get16(tcp + 2) != probe_port(f) ||
+        mcf_get32(tcp + 8) != probe_sequence(f) + 1 || !(tcp[13] & ACK) || !(tcp[13] & (SYN | RST)) ||
+        mcf_checksum(mcf_sum(mcf_sum((uint32_t)(MCF_TCP + n - l4), p + 26, 8), tcp, n - l4)) != 0)
+        return 0;
+    int refused = tcp[13] & RST;
+    f->probe = (mcf_probe){refused ? MCF_PROBE_REFUSED : MCF_PROBE_REPLY, from, 0, f->now_ns - f->probe_sent};
+    if (!refused) /* so that it does not wait for the rest */
+        send_tcp(f, device, iface, mcf_get32(p + 30), 64, probe_sequence(f) + 1, RST);
+    return 1;
 }
 
 /* An ICMP message to a device itself, already checked, that is not a ping. */
@@ -312,14 +357,14 @@ static void hear_answer(mcf_fabric *f, int device, const uint8_t *p, size_t n, s
 {
     uint32_t from = mcf_get32(p + 26);
     if (p[l4] == 0)
-        answer_probe(f, device, MCF_PROBE_REPLY, 0, from, from, p + l4);
+        answer_probe(f, device, MCF_PROBE_REPLY, 0, from, from, MCF_ICMP, p + l4);
     if ((p[l4] != 3 && p[l4] != 11) || n < l4 + 8 + MCF_IP_HEADER)
         return;
     const uint8_t *quoted = p + l4 + 8;
     size_t header = (size_t)(quoted[0] & 15) * 4;
-    if (header >= MCF_IP_HEADER && n >= l4 + 8 + header + 8 && quoted[9] == MCF_ICMP && quoted[header] == 8)
+    if (header >= MCF_IP_HEADER && n >= l4 + 8 + header + 8 && (quoted[9] != MCF_ICMP || quoted[header] == 8))
         answer_probe(f, device, p[l4] == 3 ? MCF_PROBE_UNREACHABLE : MCF_PROBE_EXPIRED, p[l4 + 1], from,
-                     mcf_get32(quoted + 16), quoted + header);
+                     mcf_get32(quoted + 16), quoted[9], quoted + header);
 }
 
 static int is_backbone(const mcf_fabric *f, int device)
@@ -338,8 +383,8 @@ static void send_report(mcf_fabric *f, int device, int at, uint8_t type, uint8_t
     size_t header = (size_t)(p[14] & 15) * 4;
     mcf_route way = mcf_routing_find(f->routing, device, source);
     int out = way.iface;
-    if (own_address(f, device, source) && p[23] == MCF_ICMP && n >= MCF_ETH + header + 8)
-        answer_probe(f, device, MCF_PROBE_UNREACHABLE, code, source, dest, p + MCF_ETH + header);
+    if (own_address(f, device, source) && n >= MCF_ETH + header + 8)
+        answer_probe(f, device, MCF_PROBE_UNREACHABLE, code, source, dest, p[23], p + MCF_ETH + header);
     if (out < 0 || own_address(f, device, source) || dest >> 28 == 14 || dest == 0xFFFFFFFFu ||
         mcf_get16(p + 20) & 0x1FFF)
         return;
@@ -588,6 +633,8 @@ static void to_router(mcf_fabric *f, int device, int iface, uint8_t *p, size_t n
         route(f, device, iface, p, n);
         return;
     }
+    if (p[23] == MCF_TCP && !fragment && hear_tcp(f, device, iface, p, n, l4))
+        return;
     if (n >= l4 + 8 && !fragment && (p[23] == MCF_UDP || p[23] == MCF_TCP)) {
         uint16_t port = mcf_get16(p + l4 + 2);
         if (p[23] == MCF_UDP && port == 67 && f->dhcp[iface] &&
@@ -937,12 +984,13 @@ static int source_iface(const mcf_fabric *f, int device, uint32_t dest)
     return way.iface;
 }
 
-void mcf_fabric_probe(mcf_fabric *f, int device, uint32_t dest, int ttl, int64_t now)
+void mcf_fabric_probe(mcf_fabric *f, int device, uint32_t dest, int ttl, int port, int64_t now)
 {
     uint8_t p[MCF_ETH + MCF_IP_HEADER + 8 + PROBE_DATA] = {0}, *icmp = p + MCF_ETH + MCF_IP_HEADER;
     int iface = source_iface(f, device, dest);
     set_time(f, now);
     f->probe_device = device;
+    f->probe_port = port;
     f->probe = (mcf_probe){MCF_PROBE_WAITING, 0, 0, 0};
     f->probe_to = dest;
     f->probe_number++;
@@ -953,7 +1001,11 @@ void mcf_fabric_probe(mcf_fabric *f, int device, uint32_t dest, int ttl, int64_t
     }
     const mcf_iface *x = &f->t->ifaces[iface];
     if (own_address(f, device, dest)) {
-        f->probe = (mcf_probe){MCF_PROBE_REPLY, dest, 0, 0};
+        f->probe = (mcf_probe){port ? MCF_PROBE_REFUSED : MCF_PROBE_REPLY, dest, 0, 0};
+        return;
+    }
+    if (port) {
+        send_tcp(f, x->device, iface, x->address, ttl, probe_sequence(f), SYN);
         return;
     }
     icmp[0] = 8;

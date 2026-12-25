@@ -33,12 +33,15 @@ int mcf_lab_load(mcf_vm_manager *m, const char *id, mcf_topology *t);
 /* Sends a request to a running network, passing on each line of the answer. */
 int mcf_lab_request(mcf_vm_manager *m, const char *id, const char *request, mcf_lab_line line,
                     void *context);
-/* Pings from an echo host or router in a running network, or finds the way like
- * traceroute. 'to' is an address or a device. Passes on each line of the result,
+/* Pings from an echo host or router in a running network, finds the way like
+ * traceroute, or times how long a TCP port takes to answer.
+ * 'to' is an address or a device. Passes on each line of the result,
  * until 'line' returns 0. Returns 1 if the target answered. */
 typedef int (*mcf_lab_result)(void *context, const char *line);
-int mcf_lab_test(mcf_vm_manager *m, const char *id, const char *from, const char *to, int trace,
-                 mcf_lab_result line, void *context);
+typedef enum { MCF_PING, MCF_TRACE, MCF_TCP_PING } mcf_lab_tool;
+enum { MCF_USUAL_PORT = 22 }; /* the VMs of a lab often have SSH */
+int mcf_lab_test(mcf_vm_manager *m, const char *id, const char *from, const char *to, mcf_lab_tool tool,
+                 int port, mcf_lab_result line, void *context);
 /* 'host' is an interface such as "client.int1", or "client" if it has one. */
 int mcf_lab_attach(mcf_vm_manager *m, const char *id, const char *host, const char *vm);
 

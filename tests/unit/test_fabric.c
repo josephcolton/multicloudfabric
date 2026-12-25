@@ -385,12 +385,13 @@ static void test_backbone(void)
 }
 
 /* A ping from an echo host. Returns the round trip in microseconds, or -1. */
+static int probe_port; /* 0 for a ping */
 static int64_t probe(const char *from, uint32_t to, int ttl, mcf_probe *result)
 {
     int device = 0;
     while (device < t->device_count - 1 && strcmp(t->devices[device].name, from) != 0)
         device++;
-    mcf_fabric_probe(f, device, to, ttl, now * MS);
+    mcf_fabric_probe(f, device, to, ttl, probe_port, now * MS);
     for (int i = 0; i < 100 && mcf_fabric_probe_result(f).state == MCF_PROBE_WAITING; i++) {
         mcf_fabric_run(f, (now += 100) * MS);
         mcf_fabric_tick(f, now * MS);
@@ -470,7 +471,7 @@ static void test_tables(void)
     CHECK(!mcf_fabric_learned(f, s1, e) && !mcf_fabric_learned(f, echo1, e) && mcf_fabric_learned(f, r1, e) == 2);
     CHECK(probe("echo1", 0x0A00020A, 64, &r) == 0 && mcf_fabric_learned(f, echo1, e) == 1); /* it asks again */
     /* While nobody answers, the entry has no MAC address, and then it goes. */
-    mcf_fabric_probe(f, echo1, 0x0A000163, 64, now * MS);
+    mcf_fabric_probe(f, echo1, 0x0A000163, 64, 0, now * MS);
     CHECK(mcf_fabric_learned(f, echo1, e) == 2 && e[1].ip == 0x0A000163 && !e[1].known);
     mcf_fabric_forget(f, echo1); /* with a packet waiting */
     CHECK(!mcf_fabric_learned(f, echo1, e));
@@ -520,6 +521,54 @@ static int ping_in_pieces(uint32_t to, const uint8_t *mac, size_t payload, uint3
         count++;
     }
     return count;
+}
+
+/* The time until a TCP port answers. */
+static void test_tcp_probe(void)
+{
+    uint8_t p[1600];
+    uint32_t given;
+    mcf_probe r;
+    lab(TRIANGLE("", "-iface|w|nat\n", "r1.a|r2.a\nr1.b|r3.a\nr2.b|r3.b\n"));
+    int e1 = device_named("e1");
+    CHECK(dhcp(CLIENT, 1, 0, 0, &given) == 2);
+    send(CLIENT, p, arp(p, CLIENT, 1, 0x0A000180, 0x0A00010A));
+    for (int i = 0; i < 6; i++) { /* open, closed, and answers that are not for it */
+        received[CLIENT] = 0;
+        mcf_fabric_probe(f, e1, 0x0A000180, 64, 443, now * MS);
+        const uint8_t *syn = last[CLIENT].data;
+        CHECK(received[CLIENT] == 1 && last[CLIENT].length == 58 && intact(syn, 58) && syn[23] == MCF_TCP && syn[22] == 64);
+        CHECK(syn[47] == 2 && mcf_get16(syn + 36) == 443 && mcf_get32(syn + 26) == 0x0A00010A);
+        uint16_t from = mcf_get16(syn + 34);
+        uint32_t sequence = mcf_get32(syn + 38);
+        size_t n = ip(p, CLIENT, syn + 6, MCF_TCP, 0x0A000180, 0x0A00010A, from, 20);
+        mcf_put16(p + 34, i == 2 ? 444 : 443);
+        mcf_put32(p + 38, 1000);
+        mcf_put32(p + 42, sequence + (i == 3 ? 2 : 1));
+        p[46] = 0x50;
+        p[47] = i == 1 ? 0x14 : i == 4 ? 0x10 : 0x12;
+        mcf_put16(p + 50, 0);
+        mcf_put16(p + 50, mcf_checksum(mcf_sum(MCF_TCP + 20, p + 26, 28)) ^ (i == 5));
+        now += 7;
+        send(CLIENT, p, n);
+        r = mcf_fabric_probe_result(f);
+        CHECK(r.state == (i == 0 ? MCF_PROBE_REPLY : i == 1 ? MCF_PROBE_REFUSED : MCF_PROBE_WAITING));
+        CHECK(i > 1 || (r.from == 0x0A000180 && r.time_ns == 7 * MS));
+        if (i == 0) /* it gives up the connection */
+            CHECK(received[CLIENT] == 2 && intact(syn, 54) && syn[47] == 4 && mcf_get32(syn + 38) == sequence + 1 &&
+                  mcf_get16(syn + 34) == from);
+    }
+    probe_port = 22;
+    CHECK(probe("e1", 0x0A000201, 64, &r) >= 0 && r.state == MCF_PROBE_UNREACHABLE && r.code == 3 && r.from == 0x0A000201);
+    CHECK(probe("e1", 0x0A000201, 1, &r) >= 0 && r.state == MCF_PROBE_EXPIRED && r.from == 0x0A000101);
+    probe("r1", 0x0A000163, 64, &r);
+    CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 1); /* nobody has that address */
+    CHECK(probe("e1", 0x0A00010A, 64, &r) >= 0 && r.state == MCF_PROBE_REFUSED);
+    internet_count = 0;
+    probe("e1", 0x01010101, 64, &r);
+    CHECK(internet_count == 1 && internet.data[23] == MCF_TCP && intact(internet.data, internet.length));
+    probe_port = 0;
+    CHECK(probe("e1", 0x0A000201, 64, &r) >= 0 && r.state == MCF_PROBE_REPLY);
 }
 
 /* A packet passes many routers, and its answer comes back, all in nested calls. */
@@ -733,7 +782,7 @@ static void test_routing(const char *folder, uint8_t *end)
         while (strcmp(t->devices[device].name, askers[i]) != 0)
             device++;
         clear();
-        mcf_fabric_probe(f, device, 0x01010101, 64, now * MS);
+        mcf_fabric_probe(f, device, 0x01010101, 64, 0, now * MS);
         CHECK(internet_count == 1 && internet.data[34] == 8);
         n = internet.length;
         memcpy(p, internet.data, n);
@@ -772,7 +821,7 @@ static void test_routing(const char *folder, uint8_t *end)
     memcpy(gateway[1], mac, 6);
     for (int i = 0; end && i < 200000; i++) {
         if (i % 50 == 0)
-            mcf_fabric_probe(f, i % 100 ? t->ifaces[mcf_topology_find(t, "e1")].device : 0, 0x0A000180, 64, now * MS);
+            mcf_fabric_probe(f, i % 100 ? t->ifaces[mcf_topology_find(t, "e1")].device : 0, 0x0A000180, 64, 0, now * MS);
         n = ip(p, CLIENT, mac, MCF_ICMP, 0x0A000180, 0x0A00010A, 0, 8 + (size_t)rand() % 60);
         static const uint8_t types[] = {0, 3, 8, 11};
         p[34] = types[rand() % 4];
@@ -1055,6 +1104,7 @@ int main(int argc, char **argv)
     test_routing(argv[1], end);
     test_mtu();
     test_long_way();
+    test_tcp_probe();
     mcf_fabric_free(f);
     free(t);
     FINISH();

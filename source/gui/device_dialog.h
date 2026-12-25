@@ -22,7 +22,7 @@ class QTableWidget;
 class QToolButton;
 
 /* What can be done at a device. */
-enum class Tool { Ping, Trace, Routes, Arp, Macs };
+enum class Tool { Ping, Tcp, Trace, Routes, Arp, Macs };
 QList<Tool> toolsOf(const mcf_device &d); /* none for a host, whose VM has its own */
 QString toolText(Tool tool);
 QIcon toolIcon(Tool tool);
@@ -52,15 +52,16 @@ private:
     struct TestPage {
         QWidget *page;
         QComboBox *to; /* with the names of devices, or addresses, as data */
+        QComboBox *port; /* only for TCP */
         QPushButton *go;
         QPlainTextEdit *result;
     };
-    TestPage makeTest(bool trace);
+    TestPage makeTest(Tool tool);
     QWidget *makeTable();
     void showHost();
     void showDevice();
     void showTool();
-    void test(const TestPage &with, bool trace);
+    void test(const TestPage &with, Tool tool);
     /* Sends a request, and then calls 'done' with the answer, or with an error. */
     void ask(const QString &request, const std::function<void(const QStringList &, const QString &)> &done);
     void readTable();
@@ -69,6 +70,7 @@ private:
     QString name() const; /* of the device, or of the interface of a host */
     const mcf_device *current() const;
     int addressOwner(const QString &address) const; /* an interface, or -1 */
+    int targetOwner(const QString &target) const;   /* the same, for the data of 'to' */
 
     mcf_vm_manager manager;
     NetInfo net;
@@ -82,7 +84,7 @@ private:
     QWidget *tools;
     QButtonGroup *buttons;
     QStackedWidget *pages;
-    TestPage ping, trace;
+    TestPage ping, tcp, trace;
     QWidget *tablePage, *offNote; /* the note says that the network is off */
     HostPanel *hostPage;
     QTableWidget *table;
