@@ -88,10 +88,13 @@ static const char more_usage[] = /* a compiler need not take longer strings */
     "                              cc=reno or cc=tahoe, its congestion control\n"
     "  traffic listen NETWORK HOST udp|tcp PORT\n"
     "                              count what comes to a port of a test host\n"
+    "  traffic forward NETWORK HOST udp|tcp PORT TO TOPORT\n"
+    "                              send what comes to a port of a test host on to a port of\n"
+    "                              another device, and the answers back\n"
     "  traffic start NETWORK [HOST [NAME]]\n"
     "  traffic stop NETWORK [HOST [NAME]]\n"
     "                              start or stop all, those of a host, or one, naming a\n"
-    "                              listener like udp/5001\n"
+    "                              listener or forwarded port like udp/5001\n"
     "  traffic window NETWORK HOST NAME\n"
     "                              print the last minute of a TCP stream, for a spreadsheet:\n"
     "                              seconds, congestion window and slow start threshold in\n"
@@ -489,6 +492,10 @@ static void print_traffic(void *context, char *line)
         snprintf(what, sizeof what, "%s %s", field[1], field[2]);
         printf("%-40s %-8s %10s packets, %s, from %s%s%s\n", what, field[3], field[4], bytes_text(got, field[5]), field[6],
                field[7][0] ? "  " : "", field[7]);
+    } else if (n == 10 && !strcmp(field[0], "forward")) {
+        snprintf(what, sizeof what, "%s %s -> %s port %s", field[1], field[2], field[3], field[4]);
+        printf("%-40s %-8s passed on %s packets, %s, %s connections%s%s%s\n", what, field[5], field[6], bytes_text(got, field[7]), field[8],
+               field[9][0] ? "  Note: " : "", field[9], field[9][0] ? "." : "");
     } else if (n >= 13 && !strcmp(field[0], "send")) {
         const double seconds = strtod(field[12], NULL) / 1000, packets = strtod(field[8], NULL);
         snprintf(what, sizeof what, "%s %s -> %s", field[1], field[2], field[3]);
@@ -562,7 +569,7 @@ static int egress_command(int argc, char **argv)
 static int traffic_command(int argc, char **argv)
 {
     static const struct { const char *name; int least, most; } kinds[] = {
-        {"start", 2, 4}, {"stop", 2, 4}, {"send", 6, 13}, {"listen", 5, 6}, {"remove", 4, 4}};
+        {"start", 2, 4}, {"stop", 2, 4}, {"send", 6, 13}, {"listen", 5, 6}, {"forward", 7, 7}, {"remove", 4, 4}};
     char first[24];
     if (argc == 2 && !strcmp(argv[0], "show"))
         return finish(request(argv[1], "traffic", NULL, 0, print_traffic), "", "");

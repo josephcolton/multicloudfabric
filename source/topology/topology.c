@@ -808,6 +808,39 @@ const char *mcf_listener_read(mcf_listener *l, char **field, int count)
     return NULL;
 }
 
+const char *mcf_forward_read(mcf_forward *w, char **field, int count)
+{
+    if (count != 4 || (strcmp(field[0], "udp") != 0 && strcmp(field[0], "tcp") != 0) || strlen(field[2]) >= sizeof w->to)
+        return "write a forwarded port like -forward|tcp|8080|server|80";
+    if (!read_port(field[1], &w->port) || !read_port(field[3], &w->to_port))
+        return "a port must be from 1 to 65535";
+    w->tcp = field[0][0] == 't';
+    strcpy(w->to, field[2]);
+    return NULL;
+}
+
+static int parse_forward(parser *p, int device, char **field, int count)
+{
+    mcf_topology *t = p->t;
+    if (t->forward_count == MCF_MAX_FORWARDS)
+        return fail(p, "there are more than %d forwarded ports", MCF_MAX_FORWARDS);
+    mcf_forward *w = &t->forwards[t->forward_count];
+    w->device = device;
+    const char *wrong = mcf_forward_read(w, field + 1, count - 1);
+    if (!wrong)
+        wrong = mcf_forward_problem(t, w);
+    if (wrong)
+        return fail(p, "%s", wrong);
+    for (int i = 0; i < t->forward_count; i++)
+        if (t->forwards[i].device == device && t->forwards[i].port == w->port && t->forwards[i].tcp == w->tcp)
+            return fail(p, "'%s' already forwards port %u", t->devices[device].name, w->port);
+    for (int i = 0; i < t->listener_count; i++)
+        if (t->listeners[i].device == device && t->listeners[i].port == w->port && t->listeners[i].tcp == w->tcp)
+            return fail(p, "'%s' already listens at port %u, so it cannot forward that", t->devices[device].name, w->port);
+    t->forward_count++;
+    return 1;
+}
+
 static int parse_stream(parser *p, int device, char **field, int count)
 {
     mcf_topology *t = p->t;
@@ -994,6 +1027,8 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
         return pass != 2 || parse_reservation(p, *device, field, count);
     if (type == MCF_TEST && !strcmp(field[0], "-send"))
         return pass != 0 || parse_stream(p, *device, field, count);
+    if (type == MCF_TEST && !strcmp(field[0], "-forward")) /* once all devices and listeners are known */
+        return pass != 1 || parse_forward(p, *device, field, count);
     if (type == MCF_TEST && !strcmp(field[0], "-listen"))
         return pass != 0 || parse_listener(p, *device, field, count);
     return fail(p, "'%s' is not a setting for this kind of device", field[0]);
@@ -1073,6 +1108,7 @@ static const char *target_problem(const mcf_topology *t, int device, const char 
     return d == device ? "that is the device itself" : NULL;
 }
 
+const char *mcf_forward_problem(const mcf_topology *t, const mcf_forward *w) { return target_problem(t, w->device, w->to); }
 const char *mcf_flow_problem(const mcf_topology *t, const mcf_flow *s) { return target_problem(t, s->device, s->to); }
 
 int mcf_read_subnet(const char *s, uint32_t *network, uint32_t *mask)

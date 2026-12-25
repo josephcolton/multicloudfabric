@@ -129,6 +129,7 @@ Section
   File "${SOURCE}\docs\examples\three-routers.topology"
   File "${SOURCE}\docs\examples\cross-traffic.topology"
   File "${SOURCE}\docs\examples\egress-costs.topology"
+  File "${SOURCE}\docs\examples\relay.topology"
   File "${SOURCE}\docs\examples\link_sweep.py"
   SetOverwrite on
 

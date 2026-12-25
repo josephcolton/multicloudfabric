@@ -37,8 +37,9 @@ public:
         QString name, label;
         QPoint at; /* its middle */
         QList<Iface> ifaces; /* a switch has none here, since its ports are made as needed */
-        QList<Flow> flows; /* these two are only for test hosts */
+        QList<Flow> flows; /* these three are only for test hosts */
         QList<QStringList> listeners; /* such as "udp", "5001" */
+        QList<Flow> forwards; /* ports that go on to 'to'. The words are its name (unused), the name of that, and the rest. */
     };
     struct End {
         int device = 0;
@@ -82,6 +83,8 @@ public:
 
     Flow flow(const QStringList &words) const; /* finds where it goes */
     QStringList flowWords(const Flow &flow) const; /* with the present name of that */
+    QStringList forwardWords(const Flow &f) const; /* such as "tcp", "8080", "server", "80" */
+    Flow forward(const QStringList &words) const; /* from those */
     QString egressTo(const Egress &e) const { return flowWords(e.to)[1]; }
     /* Sets a price, and the destination too if it had another 'before'. */
     void setEgress(const End &from, const QString &before, const QString &to, const QString &price);

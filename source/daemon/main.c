@@ -620,6 +620,13 @@ static void say_traffic(void)
                  l.set.tcp ? "tcp" : "udp", l.set.port, l.on ? "running" : "off", l.packets, l.bytes, l.from ? ip : "-", l.set.at_start ? "start=auto" : "");
         say(line);
     }
+    mcf_forward_status w;
+    for (int i = 0; mcf_relay_rule(mcf_fabric_relay(fabric), i, now, &w); i++) {
+        snprintf(line, sizeof line, "forward|%s|%s/%u|%s|%u|%s|%" PRIu64 "|%" PRIu64 "|%d|%s\n", topology->devices[w.set.device].name,
+                 w.set.tcp ? "tcp" : "udp", w.set.port, w.set.to, w.set.to_port, w.on ? "running" : "off", w.packets, w.bytes,
+                 w.connections, w.note);
+        say(line);
+    }
     for (int i = 0; mcf_traffic_stream(traffic, i, now, &s); i++) {
         mcf_flow_format(settings, sizeof settings, &s.set);
         snprintf(arrived, sizeof arrived, "-|-|-|-");
@@ -649,6 +656,22 @@ static const char *traffic_request(char **word, int count)
     const int device = all ? -1 : find_device(word[1]);
     if (!all && (device < 0 || topology->devices[device].type != MCF_TEST))
         return "there is no test host of that name";
+    mcf_relay *relay = mcf_fabric_relay(fabric);
+    if (count == 3 && mcf_relay_has(relay, device, word[2]) && (on || !strcmp(word[0], "stop")))
+        return mcf_relay_switch(relay, device, word[2], on);
+    if (count == 3 && mcf_relay_has(relay, device, word[2]) && !strcmp(word[0], "remove"))
+        return mcf_relay_remove(relay, device, word[2]);
+    if (count >= 3 && !strcmp(word[0], "forward")) {
+        mcf_forward w = {.device = device};
+        mcf_listener_status l;
+        const char *wrong = mcf_forward_read(&w, word + 2, count - 2);
+        for (int i = 0; !wrong && mcf_traffic_listener(traffic, i, &l); i++)
+            if (l.set.device == device && l.set.port == w.port && l.set.tcp == w.tcp)
+                wrong = "it already listens at that port";
+        if (!wrong)
+            wrong = mcf_forward_problem(topology, &w);
+        return wrong ? wrong : mcf_relay_add(relay, &w);
+    }
     if (count <= 3 && (on || !strcmp(word[0], "stop")))
         return mcf_traffic_switch(traffic, device, count == 3 ? word[2] : NULL, on, mcf_clock_ns());
     if (count == 4 && !strcmp(word[0], "window")) {
@@ -673,6 +696,10 @@ static const char *traffic_request(char **word, int count)
     if (count >= 3 && !strcmp(word[0], "listen")) {
         mcf_listener l = {.device = device};
         const char *wrong = mcf_listener_read(&l, word + 2, count - 2);
+        char name[16];
+        snprintf(name, sizeof name, "%s/%u", l.tcp ? "tcp" : "udp", l.port);
+        if (!wrong && mcf_relay_has(relay, device, name))
+            wrong = "it already forwards that port";
         return wrong ? wrong : mcf_traffic_add_listener(traffic, &l);
     }
     if (count >= 3 && !strcmp(word[0], "send")) {

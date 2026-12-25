@@ -39,7 +39,7 @@ Design Design::read(const QString &text, const mcf_topology &t)
     QList<Late> reserved;
     QList<QStringList> links, costs;
     struct Send { int from; QStringList words; };
-    QList<Send> sends;
+    QList<Send> sends, forwards;
     for (QString line : text.split('\n')) {
         line = line.section('#', 0, 0).remove(QChar(0xFEFF)).trimmed();
         QStringList field = line.split('|');
@@ -76,6 +76,8 @@ Design Design::read(const QString &text, const mcf_topology &t)
             reserved.append({field[1], field[2]});
         } else if (field[0] == "-send") {
             sends.append({d.devices.last().id, field.mid(1)});
+        } else if (field[0] == "-forward") {
+            forwards.append({d.devices.last().id, field.mid(1)});
         } else if (field[0] == "-listen") {
             d.devices.last().listeners.append(field.mid(1));
         } else if (d.devices.last().type != MCF_SWITCH) {
@@ -114,6 +116,8 @@ Design Design::read(const QString &text, const mcf_topology &t)
             i->reserved = r.address;
     for (const Send &s : std::as_const(sends))
         d.find(s.from)->flows.append(d.flow(s.words));
+    for (const Send &s : std::as_const(forwards))
+        d.find(s.from)->forwards.append(d.forward(s.words));
     for (const QStringList &field : std::as_const(costs))
         d.egress.append({end(field[0]), d.flow({QString(), field[1]}), field[2]});
     for (const QStringList &field : std::as_const(links))
@@ -154,6 +158,8 @@ QByteArray Design::text() const
                 section += "-send|" + flowWords(flow).join('|') + '\n';
             for (const QStringList &words : d.listeners)
                 section += "-listen|" + words.join('|') + '\n';
+            for (const Flow &f : d.forwards)
+                section += "-forward|" + forwardWords(f).join('|') + '\n';
             for (const Iface &i : d.ifaces)
                 for (const End &other : i.dhcp ? lan({d.id, i.name}) : QList<End>())
                     if (const Iface *host = iface(other); !host->reserved.isEmpty() && find(other.device)->type == MCF_HOST)
@@ -197,6 +203,14 @@ QStringList Design::flowWords(const Flow &flow) const
         words[1] = d->name + flow.iface;
     return words;
 }
+
+QStringList Design::forwardWords(const Flow &f) const
+{
+    const QStringList words = flowWords(f);
+    return {words[2], words[3], words[1], words[4]};
+}
+
+Design::Flow Design::forward(const QStringList &words) const { return flow({QString(), words[2], words[0], words[1], words[3]}); }
 
 void Design::setEgress(const End &from, const QString &before, const QString &to, const QString &price)
 {
@@ -571,7 +585,8 @@ void Design::remove(int id)
             removeLink(link);
     devices.removeIf([id](const Device &d) { return d.id == id; });
     for (Device &d : devices)
-        d.flows.removeIf([id](const Flow &f) { return f.to == id; });
+        for (QList<Flow> *all : {&d.flows, &d.forwards})
+            all->removeIf([id](const Flow &f) { return f.to == id; });
     tidyEgress();
     separate();
 }

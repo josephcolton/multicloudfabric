@@ -252,7 +252,8 @@ QWidget *DeviceDialog::makeTable()
 bool DeviceDialog::hasTraffic(const mcf_device *d) const
 {
     const mcf_topology &t = *topology;
-    return std::any_of(t.streams, t.streams + t.stream_count, [&](const mcf_flow &flow) {
+    const bool forwards = std::any_of(t.forwards, t.forwards + t.forward_count, [&](const mcf_forward &w) { return &t.devices[w.device] == d; });
+    return forwards || std::any_of(t.streams, t.streams + t.stream_count, [&](const mcf_flow &flow) {
         const int to = targetOwner(text(flow.to));
         return &t.devices[flow.device] == d || (to >= 0 && &t.devices[t.ifaces[to].device] == d);
     });

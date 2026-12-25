@@ -17,6 +17,7 @@ add_library(mcfabric STATIC
   source/network/dhcp.c
   source/network/egress.c
   source/network/fabric.c
+  source/network/relay.c
   source/network/routing.c
   source/network/shaper.c
   source/network/tcp.c
@@ -160,7 +161,7 @@ add_executable(test-frame-stream tests/unit/test_frame_stream.c)
 target_link_libraries(test-frame-stream PRIVATE mcfabric)
 add_test(NAME frame_stream COMMAND test-frame-stream)
 
-foreach(name topology fabric traffic egress)
+foreach(name topology fabric traffic egress relay)
   add_executable(test-${name} tests/unit/test_${name}.c)
   target_link_libraries(test-${name} PRIVATE mcfabric)
   add_test(NAME ${name} COMMAND test-${name} ${CMAKE_SOURCE_DIR}/docs/examples)

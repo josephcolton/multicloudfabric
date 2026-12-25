@@ -27,6 +27,10 @@ bool askFlow(QWidget *parent, const QList<FlowTarget> &targets, const QStringLis
 /* The same for a port where it counts, such as "udp", "5001". */
 bool askListener(QWidget *parent, QStringList *words);
 
+/* The same for a port that is forwarded, such as "tcp", "8080", "server", "80". */
+bool askForward(QWidget *parent, const QList<FlowTarget> &targets, QStringList *words);
+QString forwardText(const QStringList &words, const QString &to); /* such as "TCP port 8080 goes on to Server, port 80" */
+
 mcf_flow readFlow(const QStringList &words); /* all zero if that is not possible */
 /* What a stream does, such as "UDP to Sink, port 5001, 5 Mbps". */
 QString flowText(const mcf_flow &flow, const QString &to);

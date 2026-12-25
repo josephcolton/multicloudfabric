@@ -48,11 +48,12 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
         connect(b, &QPushButton::clicked, this, method);
         return b;
     };
-    addFlow = button(tr("&Send..."), "trafficSend", tr("Add packets to send to another device"), [this] { change(false, false); });
-    addPort = button(tr("&Listen..."), "trafficListen", tr("Add a port where packets are counted"), [this] { change(false, true); });
+    addFlow = button(tr("&Send..."), "trafficSend", tr("Add packets to send to another device"), [this] { change(false, Sends); });
+    addPort = button(tr("&Listen..."), "trafficListen", tr("Add a port where packets are counted"), [this] { change(false, Listens); });
+    addForward = button(tr("&Forward..."), "trafficForward", tr("Send what comes to a port on to another device, like a relay"), [this] { change(false, Forwards); });
     edit = button(tr("&Change..."), "trafficEdit", tr("Change the chosen line"), [this] {
         if (const int row = chosen(); row >= 0)
-            change(true, rows[row].listens);
+            change(true, rows[row].kind);
     });
     remove = button(tr("&Remove"), "trafficRemove", tr("Remove the chosen line"), [this] {
         if (const int row = chosen(); row >= 0)
@@ -61,7 +62,7 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
     startAll = button(tr("Start &all"), "trafficStart", tr("Start all traffic in this network"), [this] { emit wanted("traffic|start"); });
     stopAll = button(tr("S&top all"), "trafficStop", tr("Stop all traffic in this network"), [this] { emit wanted("traffic|stop"); });
     auto *row = new QHBoxLayout;
-    for (QPushButton *b : {addFlow, addPort, edit, remove})
+    for (QPushButton *b : {addFlow, addPort, addForward, edit, remove})
         row->addWidget(b);
     row->addStretch();
     row->addWidget(startAll);
@@ -120,13 +121,18 @@ void TrafficPanel::take(const QStringList &lines, const QString &error)
     notes.clear();
     for (const QString &line : lines) {
         const QStringList f = line.split('|');
-        if (f.value(1) != device || (f[0] == "listen" ? f.size() < 8 : f[0] != "send" || f.size() < 14))
+        if (f.value(1) != device || f.size() < (f[0] == "listen" ? 8 : f[0] == "forward" ? 10 : f[0] == "send" ? 14 : 1000))
             continue;
         Row r;
         r.name = f[2];
-        r.listens = f[0] == "listen";
-        r.on = r.listens ? f[3] == "running" : f[5] == "running" || f[5] == "waiting";
-        if (r.listens) {
+        r.kind = f[0] == "listen" ? Listens : f[0] == "forward" ? Forwards : Sends;
+        r.on = r.kind == Listens ? f[3] == "running" : f[5] == "running" || f[5] == "waiting";
+        if (r.kind == Forwards) {
+            r.words = f[2].split('/') + QStringList{f[3], f[4]};
+            r.sent = f[7].toDouble();
+            if (!f[9].isEmpty())
+                notes[r.name] = f[9];
+        } else if (r.kind == Listens) {
             r.words = f[2].split('/');
             if (!f[7].isEmpty())
                 r.words.append(f[7]);
@@ -148,7 +154,7 @@ void TrafficPanel::take(const QStringList &lines, const QString &error)
                 notes[r.name] = f[14];
         }
         for (const Row &old : before) {
-            if (old.name != r.name || old.listens != r.listens || seconds <= 0 || !r.on || r.sent < old.sent || r.arrived < old.arrived)
+            if (old.name != r.name || old.kind != r.kind || seconds <= 0 || !r.on || r.sent < old.sent || r.arrived < old.arrived)
                 continue;
             r.sends = (r.sent - old.sent) * 8 / seconds;
             r.arrives = (r.arrived - old.arrived) * 8 / seconds;
@@ -166,7 +172,7 @@ void TrafficPanel::take(const QStringList &lines, const QString &error)
 QString TrafficPanel::shown() const
 {
     const int row = chosen();
-    const auto tcp = [this](int i) { return !rows[i].listens && rows[i].words.value(2) == "tcp"; };
+    const auto tcp = [this](int i) { return rows[i].kind == Sends && rows[i].words.value(2) == "tcp"; };
     if (row >= 0 && tcp(row))
         return rows[row].name;
     for (int i = 0; i < rows.size(); i++)
@@ -234,13 +240,14 @@ void TrafficPanel::fill()
             b->setProperty("on", r.on);
             b->setText(r.on ? tr("Stop") : tr("Start"));
             quint32 address;
-            const mcf_flow flow = r.listens ? mcf_flow{} : readFlow(r.words);
-            const QString what = r.listens ? listenerText(r.words) : flowText(flow, readAddress(r.words.value(1), &address, nullptr) ? r.words[1] : deviceTitle(&net, r.words.value(1)));
+            const QString target = r.words.value(r.kind == Forwards ? 2 : 1), to = readAddress(target, &address, nullptr) ? target : deviceTitle(&net, target);
+            const QString what = r.kind == Listens ? listenerText(r.words) : r.kind == Forwards ? forwardText(r.words, to) : flowText(readFlow(r.words), to);
             const auto rate = [](double v) { return v < 0 ? QString("-") : rateText(v); };
-            const bool counted = r.listens || r.packets >= 0;
-            const QString texts[ColumnCount] = {QString(), what, r.listens ? QString() : rate(r.sends), counted ? rate(r.arrives) : tr("not known"),
-                r.listens ? QString() : notes.value(r.name + "/lost"), r.listens ? QString() : r.latency < 0 || !counted ? QString("-") : delayText(r.latency),
-                sizeText(r.listens ? r.arrived : r.sent)};
+            const bool counted = r.kind != Sends || r.packets >= 0;
+            const QString texts[ColumnCount] = {QString(), what, r.kind == Listens ? QString() : rate(r.sends),
+                r.kind == Forwards ? QString() : counted ? rate(r.arrives) : tr("not known"),
+                r.kind != Sends ? QString() : notes.value(r.name + "/lost"), r.kind != Sends ? QString() : r.latency < 0 || !counted ? QString("-") : delayText(r.latency),
+                sizeText(r.kind == Listens ? r.arrived : r.sent)};
             for (int c = 0; c < ColumnCount; c++) {
                 if (!table->item(i, c))
                     table->setItem(i, c, new QTableWidgetItem);
@@ -253,7 +260,7 @@ void TrafficPanel::fill()
         }
         table->resizeRowsToContents();
     }
-    for (QPushButton *b : {addFlow, addPort, startAll, stopAll})
+    for (QPushButton *b : {addFlow, addPort, addForward, startAll, stopAll})
         b->setEnabled(net.running);
     edit->setEnabled(net.running && chosen() >= 0);
     remove->setEnabled(net.running && chosen() >= 0);
@@ -261,7 +268,7 @@ void TrafficPanel::fill()
                    rows.isEmpty() && clock > 0 ? tr("It sends nothing yet. Press Send, or press Listen to count what others send.") : said.join("<br>"));
 }
 
-void TrafficPanel::change(bool old, bool listens)
+void TrafficPanel::change(bool old, Kind kind)
 {
     const int row = old ? chosen() : -1;
     if (old && row < 0)
@@ -269,18 +276,18 @@ void TrafficPanel::change(bool old, bool listens)
     QStringList words = row >= 0 ? rows[row].words : QStringList(), taken;
     const QString was = row >= 0 ? rows[row].name : QString();
     for (const Row &r : std::as_const(rows))
-        if (r.name != was && !r.listens)
+        if (r.name != was && r.kind == Sends)
             taken.append(r.name);
     QList<FlowTarget> targets;
     for (int d = 0; d < net.topology->device_count; d++)
         if (device == QString::fromUtf8(net.topology->devices[d].name))
             targets = flowTargets(*net.topology, d);
     const QString here = device; /* the window may show another by the time that the form closes */
-    if (listens ? !askListener(this, &words) : !askFlow(this, targets, taken, &words))
+    if (kind == Listens ? !askListener(this, &words) : kind == Forwards ? !askForward(this, targets, &words) : !askFlow(this, targets, taken, &words))
         return;
-    const QString name = listens ? words[0] + "/" + words[1] : words[0];
+    const QString name = kind != Sends ? words[0] + "/" + words[1] : words[0];
     problem.clear();
     if (!was.isEmpty() && was != name)
         emit wanted("traffic|remove|" + here + "|" + was);
-    emit wanted(QString("traffic|%1|%2|%3").arg(listens ? "listen" : "send", here, words.join('|')));
+    emit wanted(QString("traffic|%1|%2|%3").arg(kind == Listens ? "listen" : kind == Forwards ? "forward" : "send", here, words.join('|')));
 }
