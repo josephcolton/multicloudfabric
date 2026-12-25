@@ -51,6 +51,9 @@ static const char usage[] =
     "                              network's links, so their settings do not slow it down\n"
     "  net ping NETWORK FROM TARGET\n"
     "                              ping an address or device from an echo host or router\n"
+    "  net tcpping NETWORK FROM TARGET [PORT]\n"
+    "                              measure how long a TCP port takes to answer: the time from\n"
+    "                              SYN to SYN-ACK. Without PORT, 22, which is SSH\n"
     "  net trace NETWORK FROM TARGET\n"
     "                              show the routers on the way, like traceroute\n"
     "  net routes NETWORK DEVICE   show the routing table of a router or echo host\n"
@@ -606,8 +609,14 @@ static int net_command(int argc, char **argv)
         return argc == 2 && !confirm("Forget the network %s and unplug its VMs?", argv[1]) ? 1 :
                finish(mcf_lab_delete(&manager, argv[1]), "Deleted the network '%s'.\n", argv[1]);
     if (argc == 4 && (!strcmp(argv[0], "ping") || !strcmp(argv[0], "trace")))
-        return finish(mcf_lab_test(&manager, argv[1], argv[2], argv[3], argv[0][0] == 't', print_result, NULL),
-                      "", "");
+        return finish(mcf_lab_test(&manager, argv[1], argv[2], argv[3],
+                                   argv[0][0] == 't' ? MCF_TRACE : MCF_PING, 0, print_result, NULL), "", "");
+    if ((argc == 4 || argc == 5) && !strcmp(argv[0], "tcpping")) {
+        unsigned port = MCF_USUAL_PORT;
+        if (argc == 5 && !number_option(argv[4], 1, 65535, &port))
+            return usage_error("the port must be from 1 to 65535, not ", argv[4]);
+        return finish(mcf_lab_test(&manager, argv[1], argv[2], argv[3], MCF_TCP_PING, (int)port, print_result, NULL), "", "");
+    }
     if (argc == 3 && (!strcmp(argv[0], "routes") || !strcmp(argv[0], "arp") || !strcmp(argv[0], "macs")))
         return finish(request(argv[1], argv[0], argv + 2, 1, argv[0][0] == 'r' ? print_route : print_learned), "", "");
     if ((argc == 2 || (argc == 3 && !strcmp(argv[2], "--headless"))) && !strcmp(argv[0], "start-vms"))

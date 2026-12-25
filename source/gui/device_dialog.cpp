@@ -32,13 +32,14 @@ QList<Tool> toolsOf(const mcf_device &d)
         return {Tool::Macs};
     if (d.type == MCF_BACKBONE)
         return {Tool::Routes, Tool::Arp};
-    return {Tool::Ping, Tool::Trace, Tool::Routes, Tool::Arp};
+    return {Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Routes, Tool::Arp};
 }
 
 QString toolText(Tool tool)
 {
     switch (tool) {
     case Tool::Ping: return DeviceDialog::tr("Ping");
+    case Tool::Tcp: return DeviceDialog::tr("TCP ping");
     case Tool::Trace: return DeviceDialog::tr("Traceroute");
     case Tool::Routes: return DeviceDialog::tr("Routing table");
     case Tool::Arp: return DeviceDialog::tr("ARP table");
@@ -49,7 +50,7 @@ QString toolText(Tool tool)
 
 static QString toolName(Tool tool)
 {
-    static const char *const names[] = {"ping", "trace", "routes", "arp", "mac"};
+    static const char *const names[] = {"ping", "tcp", "trace", "routes", "arp", "mac"};
     return names[int(tool)];
 }
 
@@ -81,7 +82,7 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     auto *row = new QHBoxLayout(tools);
     row->setContentsMargins(0, 0, 0, 0);
     buttons = new QButtonGroup(this);
-    for (Tool t : {Tool::Ping, Tool::Trace, Tool::Routes, Tool::Arp, Tool::Macs}) {
+    for (Tool t : {Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Routes, Tool::Arp, Tool::Macs}) {
         auto *b = new QToolButton;
         b->setObjectName(toolName(t));
         b->setText(toolText(t));
@@ -95,8 +96,9 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
         row->addWidget(b);
     }
 
-    ping = makeTest(false);
-    trace = makeTest(true);
+    ping = makeTest(Tool::Ping);
+    tcp = makeTest(Tool::Tcp);
+    trace = makeTest(Tool::Trace);
     tablePage = makeTable();
     hostPage = new HostPanel;
     connect(hostPage, &HostPanel::vmChosen, this, [this](const QString &vm) { emit vmChosen(name(), vm); });
@@ -114,7 +116,7 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     off->addStretch();
     offNote->setVisible(!net.running);
     pages = new QStackedWidget;
-    for (QWidget *page : std::initializer_list<QWidget *>{ping.page, trace.page, tablePage, hostPage})
+    for (QWidget *page : std::initializer_list<QWidget *>{ping.page, tcp.page, trace.page, tablePage, hostPage})
         pages->addWidget(page);
 
     auto *head = new QHBoxLayout;
@@ -140,13 +142,15 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
 
 DeviceDialog::~DeviceDialog() { *closed = true; }
 
-DeviceDialog::TestPage DeviceDialog::makeTest(bool way)
+DeviceDialog::TestPage DeviceDialog::makeTest(Tool which)
 {
-    TestPage p;
+    const bool way = which == Tool::Trace, connects = which == Tool::Tcp;
+    const QString called = toolName(which);
+    TestPage p{};
     const mcf_topology &t = *topology;
     p.page = new QWidget;
     p.to = new QComboBox;
-    p.to->setObjectName(way ? "traceTo" : "pingTo");
+    p.to->setObjectName(called + "To");
     p.to->setEditable(true);
     p.to->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     p.to->setInsertPolicy(QComboBox::NoInsert);
@@ -158,19 +162,31 @@ DeviceDialog::TestPage DeviceDialog::makeTest(bool way)
         else if (x.address)
             p.to->addItem(deviceIcon(d.type), QString("%1 (%2)").arg(text(d.label), addressText(x.address)), addressText(x.address));
     }
-    p.go = new QPushButton(way ? tr("&Trace the way") : tr("&Ping"));
-    p.go->setObjectName(way ? "traceGo" : "pingGo");
-    p.go->setToolTip(way ? tr("Show every router on the way") : tr("Ask it to answer, four times"));
+    p.go = new QPushButton(way ? tr("&Trace the way") : connects ? tr("TCP &ping") : tr("&Ping"));
+    p.go->setObjectName(called + "Go");
+    p.go->setToolTip(way ? tr("Show every router on the way") :
+                     connects ? tr("Measure four times how long the port takes to answer") : tr("Ask it to answer, four times"));
     p.result = new QPlainTextEdit;
-    p.result->setObjectName(way ? "traceResult" : "pingResult");
+    p.result->setObjectName(called + "Result");
     p.result->setAccessibleName(tr("Result"));
     p.result->setReadOnly(true);
     p.result->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    p.result->setPlaceholderText(way ? tr("Choose a device, then press Trace the way.") : tr("Choose a device, then press Ping."));
+    p.result->setPlaceholderText(way ? tr("Choose a device, then press Trace the way.") :
+                                 connects ? tr("Choose a device and a port, then press TCP ping.") : tr("Choose a device, then press Ping."));
 
     auto *form = new QFormLayout;
     form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
     form->addRow(tr("T&o, or an address:"), p.to);
+    if (connects) {
+        p.port = new QComboBox;
+        p.port->setObjectName("tcpPort");
+        p.port->setEditable(true);
+        p.port->setInsertPolicy(QComboBox::NoInsert);
+        p.port->addItems({"22 (SSH)", "80 (HTTP)", "443 (HTTPS)", "5201 (iperf3)"});
+        p.port->setCurrentIndex(p.port->findText(QString("%1 ").arg(int(MCF_USUAL_PORT)), Qt::MatchStartsWith));
+        p.port->setToolTip(tr("Choose a port, or type its number. A program must listen there."));
+        form->addRow(tr("Po&rt:"), p.port);
+    }
     auto *row = new QHBoxLayout;
     row->addLayout(form, 1);
     row->addWidget(p.go);
@@ -178,7 +194,7 @@ DeviceDialog::TestPage DeviceDialog::makeTest(bool way)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addLayout(row);
     layout->addWidget(p.result, 1);
-    connect(p.go, &QPushButton::clicked, this, [this, p, way] { test(p, way); });
+    connect(p.go, &QPushButton::clicked, this, [this, p, which] { test(p, which); });
     return p;
 }
 
@@ -287,21 +303,23 @@ void DeviceDialog::showDevice()
     if (!has.isEmpty() && !has.contains(tool))
         tool = has[0];
     /* Results are from the device before, and it is of little use to ping itself. */
-    for (const TestPage &p : {ping, trace}) {
+    for (const TestPage &p : {ping, tcp, trace}) {
         p.result->clear();
         if (d->type != MCF_ECHO && d->type != MCF_ROUTER)
             continue;
         int chosen = p.to->findText(p.to->currentText());
         QString to = p.to->itemData(chosen).toString();
-        bool itself = chosen >= 0 && addressOwner(to) >= 0 && topology->devices[topology->ifaces[addressOwner(to)].device].name == name();
+        bool itself = chosen >= 0 && targetOwner(to) >= 0 && topology->devices[topology->ifaces[targetOwner(to)].device].name == name();
         if (!itself && p.to->property("chosen").toBool())
             continue;
         p.to->setProperty("chosen", true);
-        for (int pass = 0; pass < 2; pass++) /* another echo host if there is one */
+        /* Another echo host if there is one; or a virtual machine, as only those have open ports. */
+        const mcf_device_type best = p.port ? MCF_HOST : MCF_ECHO;
+        for (int pass = 0; pass < 2; pass++)
             for (int i = 0; i < p.to->count(); i++) {
-                int owner = addressOwner(p.to->itemData(i).toString());
+                int owner = targetOwner(p.to->itemData(i).toString());
                 const mcf_device *x = owner < 0 ? nullptr : &topology->devices[topology->ifaces[owner].device];
-                if (x != d && (pass || (x && x->type == MCF_ECHO))) {
+                if (x != d && (pass || (x && x->type == best))) {
                     p.to->setCurrentIndex(i);
                     pass = 2;
                     break;
@@ -324,8 +342,8 @@ void DeviceDialog::showTool()
         return;
     }
     buttons->button(int(tool))->setChecked(true);
-    if (tool == Tool::Ping || tool == Tool::Trace) {
-        const TestPage &p = tool == Tool::Ping ? ping : trace;
+    if (tool == Tool::Ping || tool == Tool::Tcp || tool == Tool::Trace) {
+        const TestPage &p = tool == Tool::Ping ? ping : tool == Tool::Tcp ? tcp : trace;
         pages->setCurrentWidget(p.page);
         p.go->setDefault(true);
         return;
@@ -350,6 +368,12 @@ int DeviceDialog::addressOwner(const QString &address) const
         if (topology->ifaces[i].address && addressText(topology->ifaces[i].address) == address)
             return i;
     return -1;
+}
+
+int DeviceDialog::targetOwner(const QString &target) const
+{
+    int i = addressOwner(target);
+    return i >= 0 ? i : mcf_topology_find(topology.data(), target.toUtf8().constData());
 }
 
 static void keepLine(void *context, char *line) { static_cast<QStringList *>(context)->append(QString::fromUtf8(line)); }
@@ -487,14 +511,23 @@ static int addLine(void *context, const char *line)
     return !*lines->closed;
 }
 
-void DeviceDialog::test(const TestPage &p, bool way)
+void DeviceDialog::test(const TestPage &p, Tool which)
 {
     int chosen = p.to->findText(p.to->currentText());
     QString target = chosen >= 0 ? p.to->itemData(chosen).toString() : p.to->currentText().trimmed();
     QString source = name();
     p.result->clear();
-    ping.go->setEnabled(false);
-    trace.go->setEnabled(false);
+    int port = 0;
+    if (p.port) {
+        bool ok = false;
+        port = p.port->currentText().section(' ', 0, 0, QString::SectionSkipEmpty).toInt(&ok);
+        if (!ok || port < 1 || port > 65535) {
+            p.result->setPlainText(tr("The port must be a number from 1 to 65535, such as 22."));
+            return;
+        }
+    }
+    for (QPushButton *go : {ping.go, tcp.go, trace.go})
+        go->setEnabled(false);
     auto *watcher = new QFutureWatcher<QString>(this);
     connect(watcher, &QFutureWatcherBase::resultReadyAt, this, [this, watcher, source, result = p.result](int i) {
         if (name() == source) /* another may have been chosen meanwhile */
@@ -502,14 +535,15 @@ void DeviceDialog::test(const TestPage &p, bool way)
     });
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
         watcher->deleteLater();
-        ping.go->setEnabled(true);
-        trace.go->setEnabled(true);
+        for (QPushButton *go : {ping.go, tcp.go, trace.go})
+            go->setEnabled(true);
     });
-    watcher->setFuture(QtConcurrent::run([m = manager, id = net.id, source, target, way, stop = closed]
+    const mcf_lab_tool how = which == Tool::Trace ? MCF_TRACE : which == Tool::Tcp ? MCF_TCP_PING : MCF_PING;
+    watcher->setFuture(QtConcurrent::run([m = manager, id = net.id, source, target, how, port, stop = closed]
                                          (QPromise<QString> &promise) mutable {
         Lines lines{&promise, stop};
         if (!mcf_lab_test(&m, id.toUtf8().constData(), source.toUtf8().constData(), target.toUtf8().constData(),
-                          way, addLine, &lines))
+                          how, port, addLine, &lines))
             promise.addResult(QString::fromUtf8(m.message));
     }));
 }

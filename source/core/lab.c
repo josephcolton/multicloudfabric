@@ -130,16 +130,18 @@ static const char *reason(int code)
            code == 13 ? "that private address is not in this network" : "it cannot be reached";
 }
 
-int mcf_lab_test(mcf_vm_manager *m, const char *id, const char *from, const char *to, int trace,
-                 mcf_lab_result line, void *context)
+int mcf_lab_test(mcf_vm_manager *m, const char *id, const char *from, const char *to, mcf_lab_tool tool,
+                 int port, mcf_lab_result line, void *context)
 {
-    char request[300], text[200];
-    int answered = 0, silent = 0;
+    char request[300], text[200], at[24] = "";
+    int answered = 0, silent = 0, trace = tool == MCF_TRACE, tcp = tool == MCF_TCP_PING;
     if (strpbrk(from, "|\n") || strpbrk(to, "|\n") || strlen(from) + strlen(to) > 200)
         return mcf_vm_fail(m, "'%s' is not an address or a device", to);
+    if (tcp)
+        snprintf(at, sizeof at, " port %d", port);
     for (int i = 1; i <= (trace ? HOPS : PINGS); i++) {
         answer a = {"timeout", "", 0, 0};
-        snprintf(request, sizeof request, "probe|%s|%s|%d", from, to, trace ? i : 64);
+        snprintf(request, sizeof request, "%s|%s|%s|%d", tcp ? "tcp" : "probe", from, to, tcp ? port : trace ? i : 64);
         /* While finding the way, ask twice: a link may lose packets, and the first
          * answer can take longer because routers look for each other's MAC. */
         for (int k = 0; k < (trace ? 2 : 1); k++) {
@@ -151,13 +153,15 @@ int mcf_lab_test(mcf_vm_manager *m, const char *id, const char *from, const char
         }
         int reply = !strcmp(a.kind, "reply"), expired = !strcmp(a.kind, "expired");
         int unreachable = !strcmp(a.kind, "unreachable");
-        if (!reply && !expired && !unreachable)
+        if (!strcmp(a.kind, "refused"))
+            snprintf(text, sizeof text, "%s refused in %.1f ms: nothing listens on port %d", a.from, a.ms, port);
+        else if (!reply && !expired && !unreachable)
             snprintf(text, sizeof text, trace ? "%2d  no answer" : "No answer", i);
         else if (trace)
             snprintf(text, sizeof text, "%2d  %-15s  %.1f ms%s%s", i, a.from, a.ms, unreachable ? "  " : "",
                      unreachable ? reason(a.code) : "");
         else if (reply)
-            snprintf(text, sizeof text, "Reply from %s in %.1f ms", a.from, a.ms);
+            snprintf(text, sizeof text, "Reply from %s%s in %.1f ms", a.from, at, a.ms);
         else
             snprintf(text, sizeof text, "%s says: %s", a.from, expired ? "too many routers on the way" : reason(a.code));
         answered |= reply;
@@ -167,7 +171,7 @@ int mcf_lab_test(mcf_vm_manager *m, const char *id, const char *from, const char
         if (!trace && i < PINGS)
             mcf_sleep(PING_MS);
     }
-    return answered || mcf_vm_fail(m, "%s did not answer", to);
+    return answered || (tcp ? mcf_vm_fail(m, "port %d of %s cannot be reached", port, to) : mcf_vm_fail(m, "%s did not answer", to));
 }
 
 static void remove_socket(const char *name, void *context)
