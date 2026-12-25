@@ -42,6 +42,7 @@
 #include "gui/drawing.h"
 #include "gui/network_editor.h"
 #include "gui/link_dialog.h"
+#include "gui/link_stats.h"
 #include "gui/network_page.h"
 #include "gui/stats_page.h"
 #include "gui/new_network_dialog.h"
@@ -199,7 +200,8 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     tabs->setDocumentMode(true);
     tabs->addTab(pages, tr("Virtual machines"));
     tabs->addTab(networkPage, tr("Networks"));
-    statsPage = new StatsPage(manager);
+    linkStats = new LinkStats(manager, this);
+    statsPage = new StatsPage(linkStats);
     tabs->addTab(statsPage, tr("Statistics"));
     connect(statsPage, &StatsPage::networkChosen, networkPage, &NetworkPage::select);
     connect(statsPage, &StatsPage::linkWanted, this, &MainWindow::changeLink);
@@ -425,6 +427,7 @@ void MainWindow::display(const QList<VmInfo> &now)
     }
     pages->setCurrentIndex(vms.isEmpty() ? 1 : 2);
     networkPage->display(networks, vms, busy);
+    linkStats->display(networks);
     statsPage->display(networks);
     if (const NetInfo *net = networkPage->selected())
         statsPage->choose(net->id);
@@ -1137,7 +1140,7 @@ void MainWindow::changeLink(const QString &iface)
     if (linker && linker->networkId() != net->id)
         delete linker;
     if (!linker) {
-        linker = new LinkDialog(manager, *net, this);
+        linker = new LinkDialog(manager, *net, linkStats, this);
         linker->setAttribute(Qt::WA_DeleteOnClose);
     }
     linker->choose(iface);
@@ -1246,7 +1249,7 @@ QString MainWindow::useFolder(const QString &folder)
     if (!mcf_vm_manager_open(&other, folder.toUtf8().constData()))
         return QString::fromUtf8(other.message);
     manager = other;
-    statsPage->setManager(manager);
+    linkStats->setManager(manager);
     QSettings().setValue("folder", folder);
     networks.clear();
     shuttingDown.clear();

@@ -84,6 +84,8 @@ if(MCF_GUI)
     source/gui/host_panel.cpp
     source/gui/link_dialog.cpp
     source/gui/link_form.cpp
+    source/gui/link_graphs.cpp
+    source/gui/link_stats.cpp
     source/gui/main_window.cpp
     source/gui/name_field.cpp
     source/gui/network_editor.cpp

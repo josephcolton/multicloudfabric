@@ -1263,7 +1263,7 @@ private slots:
         QVERIFY(mcf_lab_test(&manager, "three-routers", "echo1", "10.0.1.1", MCF_PING, 0, noLine, nullptr));
         QTRY_VERIFY(stats->item(limited, 3)->text().startsWith("2") && stats->item(limited, 3)->text().endsWith(" ms"));
         QVERIFY(stats->item(limited, 1)->text() != "0 bps" && stats->item(limited, 2)->text().endsWith("%"));
-        QTRY_VERIFY(find<QWidget>(w, "statsTraffic")->accessibleDescription().contains("highest"));
+        QTRY_VERIFY(find<QWidget>(*find<QWidget>(w, "statsGraphs"), "traffic")->accessibleDescription().contains("highest"));
         picture(w, "statistics");
         find<QPushButton>(w, "statsPause")->click();
         QVERIFY(find<QLabel>(w, "statsState")->text().startsWith("Paused"));
@@ -1271,6 +1271,17 @@ private slots:
         linker->choose("r2.int1");
         find<QPushButton>(w, "statsChange")->click();
         QVERIFY(find<QComboBox>(*linker, "link")->currentText().contains("Switch 1"));
+        /* The window of the link has the same graphs, with what was measured before. */
+        linker->choose("r1.int1");
+        find<QTabWidget>(*linker, "linkTabs")->setCurrentIndex(1);
+        auto *curve = find<QWidget>(*find<QWidget>(*linker, "linkGraphs"), "traffic");
+        QTRY_VERIFY(curve->accessibleDescription().contains("bps") && !curve->accessibleDescription().contains("highest 0 bps"));
+        picture(*linker, "link-statistics");
+        find<QPushButton>(*linker, "linkPause")->click();
+        QVERIFY(find<QPushButton>(w, "statsPause")->isChecked() && find<QLabel>(w, "statsState")->text().startsWith("Paused"));
+        find<QPushButton>(*linker, "linkPause")->click();
+        QVERIFY(!find<QPushButton>(w, "statsPause")->isChecked());
+        find<QTabWidget>(*linker, "linkTabs")->setCurrentIndex(0);
         QVERIFY(mcf_lab_request(&manager, "three-routers", "link|r1.int1|reset", nullptr, nullptr));
         QTRY_COMPARE(stats->item(limited, 2)->text(), "no limit");
         tabs->setCurrentIndex(1);

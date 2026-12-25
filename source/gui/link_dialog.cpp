@@ -14,11 +14,13 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QTabWidget>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QtConcurrent>
 
 #include "gui/link_form.h"
+#include "gui/link_graphs.h"
 
 enum { ReadMs = 1000, PictureSize = 40, BusyMs = 5000, MostMB = 500 };
 
@@ -27,10 +29,10 @@ static void keepLine(void *context, char *line)
     static_cast<QStringList *>(context)->append(QString::fromUtf8(line));
 }
 
-LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *parent)
-    : QDialog(parent), manager(m), net(now), topology(now.topology)
+LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, LinkStats *s, QWidget *parent)
+    : QDialog(parent), manager(m), net(now), topology(now.topology), stats(s)
 {
-    setWindowTitle(tr("Link settings: %1").arg(net.id));
+    setWindowTitle(tr("Link of %1").arg(net.id));
     auto *picture = new QLabel;
     picture->setPixmap(QIcon(":/icons/link.png").pixmap(PictureSize, PictureSize));
     link = new QComboBox;
@@ -99,9 +101,9 @@ LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *par
     auto *close = new QDialogButtonBox(QDialogButtonBox::Close);
     close->button(QDialogButtonBox::Close)->setAutoDefault(false);
     connect(close, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    auto *layout = new QVBoxLayout(this);
+    auto *settings = new QWidget;
+    auto *layout = new QVBoxLayout(settings);
     layout->setSpacing(10);
-    layout->addLayout(head);
     layout->addWidget(form);
     layout->addLayout(row);
     layout->addWidget(state);
@@ -111,8 +113,44 @@ LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *par
     layout->addWidget(recorded);
     layout->addStretch();
     layout->addWidget(note);
-    layout->addWidget(close);
-    resize(480, 570);
+
+    range = new QComboBox;
+    range->setObjectName("linkRange");
+    range->setAccessibleName(tr("Time shown"));
+    range->addItem(tr("Last minute"), 60);
+    range->addItem(tr("Last 5 minutes"), 300);
+    range->addItem(tr("Last hour"), 3600);
+    pause = new QPushButton;
+    pause->setObjectName("linkPause");
+    pause->setAutoDefault(false);
+    pause->setToolTip(tr("Stop measuring, to look at the graphs"));
+    graphs = new LinkGraphs(1);
+    graphs->setObjectName("linkGraphs");
+    auto *choices = new QHBoxLayout;
+    choices->addWidget(range);
+    choices->addWidget(pause);
+    choices->addStretch();
+    auto *statistics = new QWidget;
+    auto *second = new QVBoxLayout(statistics);
+    second->addLayout(choices);
+    second->addWidget(graphs, 1);
+    tabs = new QTabWidget;
+    tabs->setObjectName("linkTabs");
+    tabs->addTab(settings, tr("Settings"));
+    tabs->addTab(statistics, tr("Statistics"));
+    auto *all = new QVBoxLayout(this);
+    all->addLayout(head);
+    all->addWidget(tabs, 1);
+    all->addWidget(close);
+    resize(500, 660);
+    connect(tabs, &QTabWidget::currentChanged, this, [this](int page) {
+        if (page == 1)
+            stats->start(net.id);
+        showGraphs();
+    });
+    connect(pause, &QPushButton::clicked, this, [this] { stats->pause(!stats->paused()); });
+    connect(range, &QComboBox::currentIndexChanged, this, &LinkDialog::showGraphs);
+    connect(stats, &LinkStats::changed, this, &LinkDialog::showGraphs);
 
     connect(form, &LinkForm::changed, this, [this] {
         edited = true;
@@ -129,6 +167,7 @@ LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *par
         counts->clear();
         showState();
         showBusy();
+        showGraphs();
         read();
     };
     connect(link, &QComboBox::currentIndexChanged, this, start);
@@ -164,6 +203,7 @@ bool LinkDialog::display(const NetInfo &now)
     net = now;
     showState();
     showBusy();
+    showGraphs();
     return true;
 }
 
@@ -317,6 +357,20 @@ void LinkDialog::showBusy()
     busy->setVisible(!names.isEmpty());
     busy->setText(tr("<b>Too busy: %1.</b> The virtual machine cannot take frames as fast as they arrive, and misses "
                      "some. A speed test now measures this computer, not the link.").arg(names.join(", ").toHtmlEscaped()));
+}
+
+void LinkDialog::showGraphs()
+{
+    if (tabs->currentIndex() != 1)
+        return;
+    pause->setText(stats->paused() ? tr("&Continue") : tr("&Pause"));
+    const QList<LinkStats::Link> all = stats->links(net.id);
+    const LinkStats::Link *shown = nullptr;
+    for (const LinkStats::Link &l : all)
+        if (!l.path && l.ends[0] == link->currentData().toString())
+            shown = &l;
+    graphs->display(&net, shown, stats->clock(net.id), range->currentData().toDouble(),
+                    !net.running ? tr("The network is off") : stats->paused() ? tr("Paused") : tr("Measuring..."));
 }
 
 void LinkDialog::showState()
