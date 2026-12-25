@@ -310,6 +310,9 @@ static void answer_probe(mcf_fabric *f, int device, mcf_probe_state state, int c
     int same = f->probe_port ? protocol == MCF_TCP && mcf_get16(sent) == probe_port(f) && mcf_get16(sent + 2) == f->probe_port &&
                                    mcf_get32(sent + 4) == probe_sequence(f)
                              : protocol == MCF_ICMP && mcf_get16(sent + 4) == PROBE_ID && mcf_get16(sent + 6) == f->probe_number;
+    /* Echo hosts and routers say that a port is closed with an ICMP message. */
+    if (f->probe_port && state == MCF_PROBE_UNREACHABLE && code == 3 && from == to)
+        state = MCF_PROBE_REFUSED;
     if (f->probe.state == MCF_PROBE_WAITING && device == f->probe_device && to == f->probe_to && same)
         f->probe = (mcf_probe){state, from, code, f->now_ns - f->probe_sent};
 }

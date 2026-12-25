@@ -349,10 +349,12 @@ def routers():
     for router in ("r1", "r3"):  # one through the other, and one by itself
         assert "Reply from 91.189.92.22" in cli("net", "ping", NET, router, "91.189.92.22")
         assert "Reply from 10.0.1.128" in cli("net", "ping", NET, router, "client")
-        assert "Reply from 91.189.92.22 port 443" in cli("net", "tcpping", NET, router, "91.189.92.22", "443")
+        assert "Reply from 91.189.92.22:443 in " in cli("net", "tcpping", NET, router, "91.189.92.22", "443")
     for source in ("echo2", "r1"):
-        assert cli("net", "tcpping", NET, source, "client").count("Reply from 10.0.1.128 port 22 in ") == 4
-    cli("net", "tcpping", NET, "echo2", "client", "81", ok=False, says="port 81 of client cannot be reached")
+        for port, state in (("22", "open"), ("81", "closed")):  # both are answers
+            found = cli("net", "tcpping", NET, source, "client", port)
+            assert len(re.findall(rf"Reply from 10\.0\.1\.128:{port} in [\d.]+ ms: {state}", found)) == 4, found
+    cli("net", "tcpping", NET, "echo2", "10.0.1.99", ok=False, says="10.0.1.99 did not answer")
     cli("net", "tcpping", NET, "echo2", "client", "0", ok=False, says="from 1 to 65535")
     step("the VM, the routers and the echo hosts reached each other, and the internet")
 

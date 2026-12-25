@@ -73,7 +73,7 @@ An **echo host** is a simulated machine that answers ping and traceroute. [three
 | Icon | On | Shows |
 | --- | --- | --- |
 | **Ping**, **Traceroute** | Routers, echo hosts | Whether another device answers, and the routers on the way to it |
-| **TCP ping** | Routers, echo hosts | How long a TCP port of a virtual machine or a server on the internet takes to answer, such as 22 for SSH |
+| **TCP ping** | Routers, echo hosts | How long a TCP port of a virtual machine or a server on the internet takes to answer, such as 22 for SSH, and whether it is open or closed |
 | **Routing table** | Routers, echo hosts | Where it sends packets for each network |
 | **ARP table** | Routers, echo hosts | The MAC address it knows for each IP address nearby |
 | **MAC address table** | Switches | Which MAC addresses are at each port |
@@ -200,7 +200,7 @@ mcfabric-cli net ssh small-network client off
 - SSH goes straight to the VM, not over the network's links. Their settings do not slow it down, it does not add to their traffic, and it works even when the VM's cable is unplugged.
 - To the VM, it seems to come from a free address on its own network, the highest that MCFabric does not know to be in use. If you give a VM a fixed address, avoid the highest ones.
 - Only programs on this computer can use the port. It closes when the network stops.
-- `mcfabric-cli net tcpping small-network r1 server 22` measures how long a TCP port takes to answer, from SYN to SYN-ACK. An echo host can do it too.
+- `mcfabric-cli net tcpping small-network r1 server 22` measures how long a TCP port takes to answer, from SYN to SYN-ACK. An echo host can do it too. A closed port answers as well, so the test succeeds: each line ends in `open` or `closed`. If a script needs an open port, it must look for `open`.
 - To compare MTUs, change a link between two routers. A VM is not told about a smaller MTU on its own network until it renews its address, so its large packets would only disappear.
 - For the highest speeds, use [jumbo frames](docs/topology_format.md#mtu): on one computer they raised the most that two VMs reached from 1.7 to 3.7 Gbps.
 - If a VM is too busy to take frames as fast as they arrive, it misses some. They are counted as MISSED in `net status`, not as lost or dropped in `link show`, because the link did deliver them. If the number grows during a test, the result shows the limit of this computer, not of the link.
