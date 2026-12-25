@@ -13,6 +13,8 @@
 #define MCF_FRAME_HEADER 4u
 #define MCF_FRAME_MIN 14u    /* Ethernet header */
 #define MCF_FRAME_MAX 1518u  /* 1500-byte MTU + Ethernet header + VLAN tag */
+/* What a guest may send if somebody raised its MTU: 65535 and the same headers. */
+#define MCF_FRAME_LARGEST 65553u
 #define MCF_STREAM_CAPACITY (256u * 1024u)
 
 /* A bounded byte queue: write at the tail, consume from the head. */
@@ -23,6 +25,7 @@ typedef struct {
 
 typedef enum {
     MCF_FRAME_READY,    /* a whole frame is available */
+    MCF_FRAME_TOO_BIG,  /* the same, but larger than MCF_FRAME_MAX: skip it */
     MCF_FRAME_PARTIAL,  /* more bytes are needed */
     MCF_FRAME_INVALID   /* impossible length: the connection is unusable */
 } mcf_frame_result;
@@ -36,7 +39,7 @@ void mcf_stream_consume(mcf_stream *s, size_t length);
 size_t mcf_stream_queued(const mcf_stream *s);
 const uint8_t *mcf_stream_head(const mcf_stream *s);
 
-/* Looks at the next frame without consuming it. On READY, *frame points into
+/* Looks at the next frame without consuming it. On READY or TOO_BIG, *frame points into
  * the stream and stays valid until the stream is next changed. To consume the
  * frame, call mcf_stream_consume with MCF_FRAME_HEADER + *length. */
 mcf_frame_result mcf_stream_peek_frame(const mcf_stream *s,

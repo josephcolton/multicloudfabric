@@ -259,6 +259,18 @@ private slots:
         QVERIFY(d.find(r1)->ifaces[0].dhcp && !d.find(r1)->ifaces[1].dhcp && !d.find(r2)->ifaces[0].dhcp);
         QCOMPARE(check(d, t.data()), QString());
 
+        /* The settings of the whole network are read again, too. */
+        for (mcf_routing_mode way : {MCF_BY_HOPS, MCF_BY_LATENCY, MCF_BY_THROUGHPUT}) {
+            Design whole = d;
+            whole.routing = way;
+            whole.mtu = 1400;
+            whole.setLink(whole.links[0].id, "mtu", "1300");
+            QCOMPARE(check(whole, t.data()), QString());
+            Design same = Design::read(whole.text(), *t);
+            QVERIFY(same.routing == way && same.mtu == 1400 && same.text() == whole.text());
+            QVERIFY(t->links[0].settings.mtu == 1300 && t->links[1].settings.mtu == 1400);
+        }
+
         /* What cannot be linked, which changes nothing. */
         QByteArray before = d.text();
         QVERIFY(d.connect(s1, s1).contains("two different"));
@@ -482,6 +494,9 @@ private slots:
         find<QDoubleSpinBox>(w, "delay")->setValue(50);
         QTRY_COMPARE(find<QDoubleSpinBox>(w, "delay")->value(), 50.0);
         find<QDoubleSpinBox>(w, "loss")->setValue(1.5);
+        QCOMPARE(find<QDoubleSpinBox>(w, "mtu")->value(), 1500.0);
+        find<QDoubleSpinBox>(w, "mtu")->setValue(1300);
+        QTRY_COMPARE(find<QDoubleSpinBox>(w, "mtu")->value(), 1300.0);
         picture(w, "editor-link");
 
         /* Two links between the same devices are apart, and each can be removed:
@@ -527,6 +542,10 @@ private slots:
             QTRY_VERIFY(w.findChild<QComboBox *>("routing") != routing);
             QTRY_COMPARE(find<QComboBox>(w, "routing")->currentIndex(), way);
         }
+        QCOMPARE(find<QSpinBox>(w, "networkMtu")->value(), 1500);
+        find<QSpinBox>(w, "networkMtu")->setValue(1450);
+        QTRY_COMPARE(find<QSpinBox>(w, "networkMtu")->value(), 1450);
+        picture(w, "editor-network");
         for (const char *name : {"addRouter", "addSwitch", "addHost", "addEcho", "link"})
             QVERIFY(!find<QPushButton>(w, name)->icon().pixmap(28, 28).isNull());
 
@@ -548,7 +567,7 @@ private slots:
         QVERIFY(saves == 1 && !save->isEnabled());
         QByteArray text = last.text();
         for (const char *part : {"s1|Lab Switch\n", "|nat\n", "routing=latency\n", "address=10.7.0.1/24|dhcp=server",
-                                 "|delay=50ms|loss=1.5%\n", "s1|360|220\n", "host1|"})
+                                 "|delay=50ms|loss=1.5%|mtu=1300\n", "mtu=1450\n", "s1|360|220\n", "host1|"})
             QVERIFY2(text.contains(part), text.constData());
 
         /* A mistake prevents saving, and is explained. */
@@ -1141,11 +1160,13 @@ private slots:
         QCOMPARE(now(), "no impairment");
         delay->setValue(25);
         find<QDoubleSpinBox>(*linker, "bandwidth")->setValue(10);
+        QCOMPARE(find<QDoubleSpinBox>(*linker, "mtu")->value(), 1500.0);
+        find<QDoubleSpinBox>(*linker, "mtu")->setValue(1300);
         QTest::qWait(1500); /* what was typed stays until it is used */
         QVERIFY(delay->value() == 25 && use_->isEnabled() && now() == "no impairment");
         picture(*linker, "link");
         QTest::mouseClick(use_, Qt::LeftButton);
-        QTRY_COMPARE(now(), "delay=25ms bandwidth=10mbps");
+        QTRY_COMPARE(now(), "delay=25ms bandwidth=10mbps mtu=1300");
         QTRY_VERIFY(delay->isEnabled() && !use_->isEnabled() && delay->value() == 25);
         const auto noLine = [](void *, const char *) { return 1; };
         QTRY_VERIFY(find<QLabel>(*linker, "linkCounts")->text().contains("delivered"));
@@ -1155,7 +1176,7 @@ private slots:
         QVERIFY(!mcf_lab_test(&manager, "three-routers", "echo1", "10.0.1.1", 1, noLine, nullptr));
         picture(*linker, "link-unplugged");
         QTest::mouseClick(cable, Qt::LeftButton);
-        QTRY_COMPARE(now(), "delay=25ms bandwidth=10mbps");
+        QTRY_COMPARE(now(), "delay=25ms bandwidth=10mbps mtu=1300");
         QTRY_VERIFY(delay->isEnabled() && delay->value() == 25);
         /* Changes made elsewhere, such as by a script, are shown too; and all can be undone. */
         QVERIFY(mcf_lab_request(&manager, "three-routers", "link|r1.int1|loss=2%", nullptr, nullptr));

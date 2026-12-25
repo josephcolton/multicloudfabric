@@ -36,13 +36,13 @@ mcf_frame_result mcf_stream_peek_frame(const mcf_stream *s,
         return MCF_FRAME_PARTIAL;
     size_t n = ((size_t)p[0] << 24) | ((size_t)p[1] << 16) |
                ((size_t)p[2] << 8) | (size_t)p[3];
-    if (n < MCF_FRAME_MIN || n > MCF_FRAME_MAX)
+    if (n < MCF_FRAME_MIN || n > MCF_FRAME_LARGEST)
         return MCF_FRAME_INVALID;
     if (queued - MCF_FRAME_HEADER < n)
         return MCF_FRAME_PARTIAL;
     *frame = p + MCF_FRAME_HEADER;
     *length = n;
-    return MCF_FRAME_READY;
+    return n > MCF_FRAME_MAX ? MCF_FRAME_TOO_BIG : MCF_FRAME_READY;
 }
 
 int mcf_stream_put_frame(mcf_stream *s, const uint8_t *frame, size_t length)

@@ -9,6 +9,7 @@
 enum {
     MCF_MAX_DEVICES = 256, MCF_MAX_IFACES = 2048, MCF_MAX_LINKS = 1024,
     MCF_MAX_REGIONS = 128, MCF_MAX_METRICS = 8,
+    MCF_LOWEST_MTU = 576, MCF_MTU = 1500, /* the default is also the highest */
     MCF_MAX_RESERVATIONS = 256, MCF_DEVICE_NAME = 41, MCF_IFACE_NAME = 16
 };
 
@@ -39,6 +40,7 @@ typedef struct {
     uint64_t delay_us, jitter_us, bandwidth_bps; /* 0 bandwidth is unlimited */
     uint64_t queue_us; /* longest wait for the rate limit; 0 is the default */
     double loss; /* 0 to 1 */
+    unsigned mtu; /* the largest IP packet, in bytes; 0 is the default */
     int impaired;
 } mcf_link_settings;
 
@@ -54,6 +56,7 @@ extern const char *const mcf_routing_names[MCF_ROUTINGS]; /* as in routing= */
 typedef struct {
     char name[81];
     mcf_routing_mode routing;
+    unsigned mtu; /* of links and paths that do not say */
     int device_count, iface_count, link_count, reservation_count, region_count, metrics_count;
     mcf_device devices[MCF_MAX_DEVICES];
     mcf_iface ifaces[MCF_MAX_IFACES];
@@ -77,6 +80,7 @@ int mcf_topology_region(const mcf_topology *t, const char *name);
 /* Applies one setting, such as "delay=5ms". Returns 0 if it is not valid. */
 int mcf_settings_apply(mcf_link_settings *s, const char *setting);
 void mcf_settings_format(char *out, size_t size, const mcf_link_settings *s);
+unsigned mcf_settings_mtu(const mcf_link_settings *s);
 int mcf_is_router(const mcf_topology *t, int device); /* a router or backbone */
 int mcf_is_switch(const mcf_topology *t, int device); /* a switch or region */
 void mcf_format_ip(char out[16], uint32_t ip);

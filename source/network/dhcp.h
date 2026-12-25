@@ -18,6 +18,7 @@ typedef struct {
 
 typedef struct {
     uint32_t server, mask, first, last;
+    unsigned mtu; /* to tell clients, or 0 */
     int give_dns; /* offer the server's own address for DNS */
     mcf_dhcp_lease leases[MCF_DHCP_LEASES];
     /* Is this address kept for, or already used by, somebody else? */

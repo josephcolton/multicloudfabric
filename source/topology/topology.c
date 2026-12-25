@@ -383,6 +383,20 @@ static int with_unit(const char *s, const char *const units[], const double scal
     return 0;
 }
 
+/* Reads "mtu=1400". */
+static int parse_mtu(const char *setting, unsigned *mtu)
+{
+    unsigned value = 0;
+    char rest;
+    if (strncmp(setting, "mtu=", 4) != 0 || !isdigit((unsigned char)setting[4]) ||
+        sscanf(setting + 4, "%5u%c", &value, &rest) != 1 || value < MCF_LOWEST_MTU || value > MCF_MTU)
+        return 0;
+    *mtu = value;
+    return 1;
+}
+
+unsigned mcf_settings_mtu(const mcf_link_settings *s) { return s->mtu ? s->mtu : MCF_MTU; }
+
 int mcf_settings_apply(mcf_link_settings *s, const char *setting)
 {
     static const char *const times[] = {"us", "ms", "s", NULL};
@@ -420,6 +434,8 @@ int mcf_settings_apply(mcf_link_settings *s, const char *setting)
         if (!with_unit(value, times, time_scale, &x) || x < 1 || x > MAX_DELAY_US)
             return 0;
         s->queue_us = (uint64_t)(x + 0.5);
+    } else if (n == 3 && !memcmp(setting, "mtu", n)) {
+        return parse_mtu(setting, &s->mtu);
     } else {
         return 0;
     }
@@ -441,6 +457,8 @@ void mcf_settings_format(char *out, size_t size, const mcf_link_settings *s)
         n += (size_t)snprintf(out + n, size - n, "bandwidth=%gmbps ", (double)s->bandwidth_bps / 1e6);
     if (s->queue_us && n < size)
         n += (size_t)snprintf(out + n, size - n, "queue=%gms ", (double)s->queue_us / 1000);
+    if (mcf_settings_mtu(s) != MCF_MTU && n < size)
+        n += (size_t)snprintf(out + n, size - n, "mtu=%u ", s->mtu);
     if (n && n < size)
         out[n - 1] = '\0';
 }
@@ -450,6 +468,9 @@ static int parse_settings(parser *p, mcf_link_settings *s, char **field, int cou
 {
     int delays = 0;
     for (int i = 0; i < count; i++) {
+        if (!strncmp(field[i], "mtu=", 4) && !parse_mtu(field[i], &s->mtu))
+            return fail(p, "'%s' is not a valid MTU; write a number from %d to %d", field[i] + 4,
+                        MCF_LOWEST_MTU, MCF_MTU);
         if (!mcf_settings_apply(s, field[i]))
             return fail(p, "'%s' is not a valid link setting", field[i]);
         delays += !strncmp(field[i], "delay=", 6) || !strncmp(field[i], "rtt=", 4);
@@ -788,6 +809,10 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
             return fail(p, "'%s' is not a way to choose routes; write routing=hops, routing=latency "
                         "or routing=throughput", field[0] + 8);
         }
+        if (count == 1 && !strncmp(field[0], "mtu=", 4))
+            return parse_mtu(field[0], &t->mtu) ||
+                   fail(p, "'%s' is not a valid MTU; write a number from %d to %d", field[0] + 4,
+                        MCF_LOWEST_MTU, MCF_MTU);
         return fail(p, "'%s' is not a global setting", field[0]);
     }
     if (!strcmp(section, "links"))
@@ -984,6 +1009,15 @@ static int parse_in(mcf_topology *t, const char *text, const char *folder)
         p->line = 0;
         ok = p->version ? check(p) : fail(p, "'version=1' is missing from [global]");
     }
+    if (!t->mtu)
+        t->mtu = MCF_MTU;
+    for (int i = 0; i < t->link_count; i++)
+        if (!t->links[i].settings.mtu)
+            t->links[i].settings.mtu = t->mtu;
+    for (int a = 0; a < t->region_count; a++)
+        for (int b = 0; b < t->region_count; b++)
+            if (!t->paths[a][b].settings.mtu)
+                t->paths[a][b].settings.mtu = t->mtu;
     free(p);
     return ok;
 }

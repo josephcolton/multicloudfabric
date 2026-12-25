@@ -27,6 +27,10 @@ static const uint8_t macs[HOSTS][6] = {{0x52, 0x54, 0, 0, 0, 1}, {0x52, 0x54, 0,
 static const uint8_t everyone[6] = {255, 255, 255, 255, 255, 255};
 static uint8_t gateway[2][6]; /* the router's MAC on the server's and client's LAN */
 
+enum { KEEP = 64 };
+static packet all[KEEP]; /* for the client, while keep_all is on */
+static int all_count, keep_all;
+
 static void to_host(void *context, int iface, const uint8_t *frame, size_t n)
 {
     (void)context;
@@ -35,6 +39,10 @@ static void to_host(void *context, int iface, const uint8_t *frame, size_t n)
             memcpy(last[i].data, frame, n);
             last[i].length = n;
             received[i]++;
+            if (keep_all && i == CLIENT && all_count < KEEP) {
+                memcpy(all[all_count].data, frame, n);
+                all[all_count++].length = n;
+            }
         }
 }
 
@@ -476,6 +484,102 @@ static void test_tables(void)
     CHECK(!mcf_fabric_routes(f, s1, routes));
 }
 
+static size_t seen_bytes;
+static uint8_t whole[70000];
+/* Sends a ping, and puts together the pieces of what comes back. Returns their number. */
+static int ping_in_pieces(uint32_t to, const uint8_t *mac, size_t payload, uint32_t bits, size_t largest)
+{
+    static uint8_t big[70000];
+    size_t total = ip(big, CLIENT, mac, MCF_ICMP, 0x0A000180, to, 0, payload) - 34;
+    int count = 0;
+    received[CLIENT] = 0;
+    seen_bytes = 0;
+    for (size_t at = 0; at < total; at += largest) { /* a VM splits what does not fit its own MTU */
+        uint8_t p[1600];
+        size_t n = total - at < largest ? total - at : largest;
+        mcf_ip_header(p, mac, macs[CLIENT], MCF_ICMP, 0x0A000180, to, n);
+        mcf_put16(p + 18, 77);
+        mcf_put16(p + 20, bits | (uint32_t)(at / 8) | (at + n < total ? 0x2000 : 0));
+        mcf_put16(p + 24, 0);
+        mcf_put16(p + 24, mcf_checksum(mcf_sum(0, p + 14, 20)));
+        memcpy(p + 34, big + 34 + at, n);
+        send(CLIENT, p, 34 + n);
+    }
+    for (int i = 0; i < all_count; i++) {
+        const uint8_t *q = all[i].data;
+        size_t at = (size_t)(mcf_get16(q + 20) & 0x1FFF) * 8, n = mcf_get16(q + 16) - 20u;
+        if (mcf_get16(q + 12) != MCF_TYPE_IP || q[23] != MCF_ICMP)
+            continue;
+        CHECK(!mcf_checksum(mcf_sum(0, q + 14, 20)) && all[i].length == 34 + n);
+        memcpy(whole + at, q + 34, n);
+        seen_bytes += n;
+        count++;
+    }
+    return count;
+}
+
+/* Links that take only small packets. */
+static void test_mtu(void)
+{
+    uint8_t p[1600];
+    uint32_t given;
+    mcf_probe r;
+    lab(TRIANGLE("mtu=1400", "", "r1.a|r2.a|mtu=1000\nr1.b|r3.a\nr2.b|r3.b\n"));
+    CHECK(dhcp(CLIENT, 1, 0, 0, &given) == 2 && given == 0x0A000180);
+    const uint8_t *o = last[CLIENT].data + 42 + 240;
+    unsigned told = 0;
+    for (; o < last[CLIENT].data + last[CLIENT].length && *o != 255; o += 2 + o[1])
+        if (*o == 26 && o[1] == 2)
+            told = mcf_get16(o + 2);
+    CHECK(told == 1400);
+    send(CLIENT, p, arp(p, CLIENT, 1, 0x0A000180, 0x0A000101));
+    const uint8_t *mac = t->ifaces[mcf_topology_find(t, "r1.lan")].mac;
+    const uint32_t there = 0x0A000201;
+    CHECK(probe("r1", there, 64, &r) >= 0 && r.state == MCF_PROBE_REPLY); /* now the neighbors are known */
+    /* What fits is passed on whole. */
+    keep_all = 1;
+    all_count = 0;
+    CHECK(ping_in_pieces(there, mac, 980, 0x4000, 9999) == 1 && whole[0] == 0 && seen_bytes == 980);
+    /* What does not is refused if it must not be split, with the size that fits. */
+    all_count = 0;
+    CHECK(ping_in_pieces(there, mac, 981, 0x4000, 9999) == 1 && whole[0] == 3 && whole[1] == 4 && mcf_get16(whole + 6) == 1000);
+    CHECK(mcf_get32(all[0].data + 26) == 0x0A000101 && !mcf_checksum(mcf_sum(0, whole, seen_bytes)));
+    /* Otherwise it is split, also on the way back, and the answer is complete. */
+    static const size_t sizes[] = {981, 1380, 4008, 20001};
+    for (int i = 0; i < 4; i++) {
+        all_count = 0;
+        int pieces = ping_in_pieces(there, mac, sizes[i], 0, 1376);
+        CHECK(pieces >= 2 && seen_bytes == sizes[i] && whole[0] == 0 && !mcf_checksum(mcf_sum(0, whole, sizes[i])));
+        CHECK(whole[sizes[i] - 1] == 0x5A);
+        for (int k = 0; k < all_count; k++)
+            CHECK(all[k].length <= 14 + 1000);
+    }
+    /* A packet with a piece missing gets no answer. */
+    all_count = 0;
+    CHECK(ping_in_pieces(there, mac, 2000, 0x2000, 1376) == 0);
+    /* On its own link, nobody tells the VM anything. */
+    mcf_pipe *wire = mcf_fabric_link(f, ifaces[CLIENT]);
+    uint64_t before = wire->dropped;
+    all_count = 0;
+    CHECK(ping_in_pieces(there, mac, 1381, 0x4000, 9999) == 0 && wire->dropped == before + 1);
+    static uint8_t huge[9014];
+    memcpy(huge, p, 60);
+    send(CLIENT, huge, sizeof huge);
+    CHECK(wire->dropped == before + 2);
+    /* From the internet, it is split even if it must not be, since nobody there can be told. */
+    lab(TRIANGLE("", "-iface|w|nat\n", "r1.a|r2.a\nr1.b|r3.a|mtu=1200\nr2.b|r3.b\n"));
+    CHECK(dhcp(CLIENT, 1, 0, 0, &given) == 2);
+    send(CLIENT, p, arp(p, CLIENT, 1, 0x0A000180, 0x0A000101));
+    size_t n = ip(p, OTHER, everyone, MCF_TCP, 0x01010101, 0x0A000180, 5555, 1480);
+    mcf_put16(p + 20, 0x4000);
+    mcf_put16(p + 24, 0);
+    mcf_put16(p + 24, mcf_checksum(mcf_sum(0, p + 14, 20)));
+    received[CLIENT] = 0;
+    mcf_fabric_from_internet(f, device_named("r3"), p, n, now * MS);
+    CHECK(received[CLIENT] == 2);
+    keep_all = 0;
+}
+
 static void test_routing(const char *folder, uint8_t *end)
 {
     char path[1024];
@@ -899,6 +1003,7 @@ int main(int argc, char **argv)
     test_backbone();
     hostile(end);
     test_routing(argv[1], end);
+    test_mtu();
     mcf_fabric_free(f);
     free(t);
     FINISH();

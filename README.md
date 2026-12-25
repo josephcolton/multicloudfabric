@@ -43,7 +43,7 @@ MCFabric keeps its own copy of a topology file. After changing the file in a tex
 
 ## Change links while the network is on
 
-Click a link on the map, set its delay, jitter, loss or bandwidth, and press **Use these settings**. The change works at once, and the virtual machines and their programs keep running. **Unplug the cable** cuts the link, and **Back to normal** returns to the settings that the network was saved with.
+Click a link on the map, set its delay, jitter, loss, bandwidth or [MTU](docs/topology_format.md#mtu), and press **Use these settings**. The change works at once, and the virtual machines and their programs keep running. **Unplug the cable** cuts the link, and **Back to normal** returns to the settings that the network was saved with.
 
 The changes last until the network is turned off. Routers keep the routes that they chose when the network started. To repeat a test under many conditions, use a script: see [Run experiments](#run-experiments).
 
@@ -163,7 +163,7 @@ The network runs in the background until you stop it. Stopping it is like unplug
 
 VMs can reach the internet through a router with a `nat` interface, but not this computer or the network it is on.
 
-Test it with `python tests/vm/test_net.py`, which needs the cloud image described below, about 5 GB of free memory and about four minutes.
+Test it with `python tests/vm/test_net.py`, which needs the cloud image described below, about 5 GB of free memory and about five minutes.
 
 ## Change links and emulate clouds
 
@@ -199,6 +199,7 @@ mcfabric-cli net ssh small-network client off
 - SSH goes straight to the VM, not over the network's links. Their settings do not slow it down, it does not add to their traffic, and it works even when the VM's cable is unplugged.
 - To the VM, it seems to come from a free address on its own network, the highest that MCFabric does not know to be in use. If you give a VM a fixed address, avoid the highest ones.
 - Only programs on this computer can use the port. It closes when the network stops.
+- To compare MTUs, change a link between two routers. A VM is not told about a smaller MTU on its own network until it renews its address, so its large packets would only disappear.
 - `link set small-network client reset delay=50ms` first returns to the topology file's settings, so that conditions do not add up.
 
 ## Test a single cable

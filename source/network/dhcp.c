@@ -122,6 +122,12 @@ static size_t answer(const mcf_dhcp *d, const uint8_t *m, uint8_t type, uint32_t
         p = put_option(p, 1, d->mask);
         p = put_option(p, 3, d->server);
         p = put_option(p, 28, d->server | ~d->mask);
+        if (d->mtu) {
+            *p++ = 26;
+            *p++ = 2;
+            mcf_put16(p, d->mtu);
+            p += 2;
+        }
         if (d->give_dns)
             p = put_option(p, 6, d->server);
     }

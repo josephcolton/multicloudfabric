@@ -43,7 +43,7 @@ int main(void)
     CHECK(seen == 2 && mcf_stream_queued(&b) == 0);
 
     /* Impossible lengths are rejected as soon as the header arrives. */
-    uint32_t bad[] = {0, MCF_FRAME_MIN - 1, MCF_FRAME_MAX + 1, 0xFFFFFFFFu};
+    uint32_t bad[] = {0, MCF_FRAME_MIN - 1, MCF_FRAME_LARGEST + 1, 0xFFFFFFFFu};
     for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
         mcf_stream_reset(&a);
         put_header(&a, bad[i]);
@@ -52,6 +52,21 @@ int main(void)
     mcf_stream_reset(&a);
     CHECK(!mcf_stream_put_frame(&a, frame, MCF_FRAME_MIN - 1));
     CHECK(!mcf_stream_put_frame(&a, frame, MCF_FRAME_MAX + 1));
+
+    /* One that is too big can be skipped, and the next is read as usual. */
+    mcf_stream_reset(&a);
+    put_header(&a, MCF_FRAME_LARGEST);
+    for (size_t left = MCF_FRAME_LARGEST; left; left -= n) {
+        CHECK(mcf_stream_peek_frame(&a, &f, &n) == MCF_FRAME_PARTIAL);
+        n = left < 1000 ? left : 1000;
+        memset(mcf_stream_space(&a, &room), 7, n);
+        mcf_stream_commit(&a, n);
+    }
+    CHECK(mcf_stream_put_frame(&a, frame, 60));
+    CHECK(mcf_stream_peek_frame(&a, &f, &n) == MCF_FRAME_TOO_BIG && n == MCF_FRAME_LARGEST);
+    mcf_stream_consume(&a, MCF_FRAME_HEADER + n);
+    CHECK(mcf_stream_peek_frame(&a, &f, &n) == MCF_FRAME_READY && n == 60 && !memcmp(f, frame, n));
+    mcf_stream_reset(&a);
 
     /* A full stream refuses frames, then recovers with its data intact. */
     size_t count = 0;

@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Connects real Ubuntu VMs to MCFabric networks and tests from inside them.
 
-    python tests/vm/test_net.py [routed | own-dhcp | routers | experiment]
+    python tests/vm/test_net.py [routed | own-dhcp | routers | experiment | mtu]
 
 routed    docs/examples/small-network.topology: a server and another machine in
           a DMZ, a client on its own LAN, and one router between them
 own-dhcp  a LAN whose DHCP server is one of the VMs, as a student would set up
 routers   docs/examples/three-routers.topology, with a VM at Router 1 and the
           internet at Router 3
+mtu       links that take only small packets
 experiment  docs/examples/link_sweep.py: SSH from this computer to the VMs, and a
           test repeated while the link between them changes
 
@@ -131,6 +132,32 @@ check trace-tcp trace 10.0.3.10 10.0.1.1 10.0.13.2 10.0.3.10 -- -T -p 81
 check trace-internet first
 say END
 """
+
+MTU = PRELUDE + r"""
+# fits SIZE TO: whether a packet of this size arrives, without being split.
+fits() { ping -c2 -W2 -M do -s $(($1-28)) $2 | grep -o "2 received"; }
+silent() { ! fits "$@"; }
+told() { ping -c1 -W2 -M do -s 1372 10.0.3.10 | grep -o "Frag needed.*mtu = 1300"; }
+path() { tracepath -n -m 6 10.0.3.10 | tee /dev/stderr | grep -q "Resume: pmtu 1300"; }
+download() { curl -sSL --max-time 60 -r 0-$((SIZE-1)) https://cloud-images.ubuntu.com/releases/26.04/release/NAME | sha256sum | cut -c1-64; }
+check address address
+card=$(ip -o route show default | awk '{print $5; exit}')
+check dhcp grep -x 1400 /sys/class/net/$card/mtu
+check near fits 1400 10.0.1.10
+check told told
+check far fits 1300 10.0.3.10
+check path path
+check split bash -c 'ping -c2 -M dont -s 1372 10.0.3.10 | grep -o "2 received"'
+check large bash -c 'ping -c2 -M dont -s 8000 10.0.3.10 | grep -o "2 received"'
+check internet download
+# A VM that ignores the network's MTU: nobody tells it, but it stays connected.
+ip link set $card mtu 1500; ip route flush cache
+check silent silent 1500 10.0.1.10
+ip link set $card mtu 9000; ip route flush cache
+check jumbo silent 9000 10.0.1.10
+check still ping -c2 -W1 10.0.1.10
+say END
+""".replace("SIZE", str(SIZE)).replace("NAME", NAME)
 
 
 def step(text):
@@ -313,6 +340,30 @@ def routers():
     step("the VM, the routers and the echo hosts reached each other, and the internet")
 
 
+def mtu():
+    global NET
+    NET = "mtu"
+    text = (ROOT / "docs" / "examples" / "three-routers.topology").read_text()
+    for old, new in (("version=1", "version=1\nmtu=1400"), ("r1.int3|r3.int2", "r1.int3|r3.int2|mtu=1300"),
+                     ("-iface|int3|address=10.0.23.2/30", "-iface|int3|address=10.0.23.2/30\n-iface|int4|nat"),
+                     ("[links]", "[hosts]\nclient|Client\n-iface|int1\n\n[links]\nclient.int1|s1.intX")):
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    file = HOME / "mtu.topology"
+    file.write_text(text)
+    cli("net", "start", str(file))
+    make("sizer", MTU)
+    cli("net", "attach", NET, "client", "sizer")
+    cli("vm", "start", "sizer", "--headless")
+    found = results("sizer")
+    with open(IMAGE, "rb") as f:
+        assert hashlib.sha256(f.read(SIZE)).hexdigest() in found["internet"]
+    step("large packets were split, refused or dropped where they should be, and downloads worked")
+    cli("link", "set", NET, "r1.int3", "mtu=9000", ok=False, says="not valid")
+    cli("link", "set", NET, "r1.int3", "mtu=1200")
+    assert "mtu=1200" in cli("link", "show", NET)
+
+
 def experiment():
     global NET
     NET = "small-network"
@@ -387,11 +438,11 @@ def experiment():
     step("SSH worked while the cable was cut, stayed off the link, and was turned off again")
 
 
-PARTS = {"routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment}
+PARTS = {"routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment, "mtu": mtu}
 if len(sys.argv) == 1:
     runs = [subprocess.Popen([sys.executable, __file__, part]) for part in ("routed", "own-dhcp")]
-    runs[1].wait()  # makes room in memory for the next one
-    runs.append(subprocess.Popen([sys.executable, __file__, "routers"]))
+    runs[1].wait()  # makes room in memory for the next two
+    runs += [subprocess.Popen([sys.executable, __file__, part]) for part in ("routers", "mtu")]
     runs[0].wait()
     runs.append(subprocess.Popen([sys.executable, __file__, "experiment"]))
     failed = [r.args[-1] for r in runs if r.wait() != 0]
@@ -400,13 +451,13 @@ if len(sys.argv) == 1:
 
 PART = sys.argv[1]
 HOME = BASE / "runs" / f"net-{PART}"
-VMS = ("ada", "web1", "bob", "dhcp-server", "dhcp-client", "walker")
+VMS = ("ada", "web1", "bob", "dhcp-server", "dhcp-client", "walker", "sizer")
 
 
 def stop_all():
     for vm in VMS:
         subprocess.run([str(CLI), "--home", str(HOME), "vm", "stop", vm], capture_output=True)
-    for net in ("small-network", "own-dhcp", "routers"):
+    for net in ("small-network", "own-dhcp", "routers", "mtu"):
         subprocess.run([str(CLI), "--home", str(HOME), "net", "stop", net], capture_output=True)
 
 
