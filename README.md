@@ -147,6 +147,12 @@ mcfabric-cli traffic stop cross-traffic
 
 The settings are those of [`[test-hosts]`](docs/topology_format.md#test-hosts).
 
+### Relay traffic
+
+A test host can also send what comes to one of its ports on to another device, like a relay in the cloud. In the editor, or in its window under **Traffic**, press **Forward**: choose the port here, the device it goes on to, and the port there.
+
+In [relay.topology](docs/examples/relay.topology), the direct way is slow, and the way through a relay is fast but costs more. Start one stream at a time in the window of **Client**, and compare the speed with the [egress costs](#see-what-traffic-costs). From scripts, use `mcfabric-cli traffic forward relay relay tcp 8080 server 80`.
+
 ## Build and test
 
 On Windows, this needs MSYS2 (UCRT64 GCC), CMake, Ninja, Python 3 and libslirp (`mingw-w64-ucrt-x86_64-libslirp`). If libslirp is not installed in MSYS2, set `MCF_SLIRP_ROOT` to the folder that holds it. On Linux, this needs GCC, CMake 3.21 or later, Ninja, Python 3 and libslirp 4.7 or later with its development files. On Ubuntu 26.04, install `gcc libc6-dev cmake ninja-build python3 libslirp-dev`, and `qemu-system-x86 qemu-utils` to run VMs. On Alpine, install `gcc musl-dev cmake ninja python3 libslirp-dev`. Then use the `linux` preset instead of `mingw`.

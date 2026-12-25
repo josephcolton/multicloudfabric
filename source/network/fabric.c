@@ -69,6 +69,7 @@ struct mcf_fabric {
     mcf_probe probe;
     mcf_traffic *traffic;
     mcf_book *egress;
+    mcf_relay *relay;
     assembly *assemblies[ASSEMBLIES]; /* made when needed */
     uint16_t next_id; /* for packets that are split */
     int probe_device, probe_port; /* 0 for a ping */
@@ -637,6 +638,10 @@ static void to_router(mcf_fabric *f, int device, int iface, uint8_t *p, size_t n
     size_t l4 = MCF_ETH + (size_t)(p[14] & 15) * 4;
     uint32_t source = mcf_get32(p + 26), dest = mcf_get32(p + 30);
     int fragment = mcf_get16(p + 20) & 0x3FFF;
+    if (is_test(f, device) && mcf_relay_take(f->relay, device, p, n, l4, f->now_ns)) {
+        route(f, device, iface, p, n);
+        return;
+    }
     if (p[23] == MCF_UDP && !fragment && mcf_traffic_hear(f->traffic, device, p, n, l4, f->now_ns))
         return;
     if (p[23] == MCF_ICMP) {
@@ -872,6 +877,7 @@ static int find_all(void *context, const char *name, uint32_t out[MCF_EGRESS_ADD
     return count;
 }
 
+mcf_relay *mcf_fabric_relay(mcf_fabric *f) { return f->relay; }
 mcf_book *mcf_fabric_egress(mcf_fabric *f) { return f->egress; }
 
 mcf_traffic *mcf_fabric_traffic(mcf_fabric *f, int64_t now)
@@ -896,7 +902,8 @@ mcf_fabric *mcf_fabric_new(const mcf_topology *t, const mcf_fabric_callbacks *ca
     f->paths = calloc(regions * regions + 1, sizeof *f->paths);
     f->traffic = mcf_traffic_new(t, &(mcf_traffic_callbacks){send_traffic, find_for_traffic, f}, 0);
     f->egress = mcf_book_new(t, find_all, f);
-    if (!f->paths || !f->routing || !f->traffic || !f->egress)
+    f->relay = mcf_relay_new(t, find_for_traffic, f);
+    if (!f->paths || !f->routing || !f->traffic || !f->egress || !f->relay)
         goto fail;
     for (size_t a = 0; a < regions; a++)
         for (size_t b = 0; b < regions; b++)
@@ -948,6 +955,7 @@ void mcf_fabric_free(mcf_fabric *f)
     mcf_shaper_free(&f->shaper);
     mcf_traffic_free(f->traffic);
     mcf_book_free(f->egress);
+    mcf_relay_free(f->relay);
     mcf_routing_free(f->routing);
     free(f->paths);
     free(f);
@@ -1051,6 +1059,7 @@ void mcf_fabric_tick(mcf_fabric *f, int64_t now_ns)
     set_time(f, now_ns);
     int64_t now = f->now;
     mcf_traffic_tick(f->traffic, now_ns);
+    mcf_relay_tick(f->relay, now_ns);
     for (int d = 0; d < f->t->device_count; d++) {
         router_state *r = f->routers[d];
         for (int i = 0; r && i < NEIGHBORS; i++) {

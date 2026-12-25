@@ -31,14 +31,16 @@ signals:
     void momentsWanted(const QString &name, qint64 since);
 
 private:
+    enum Kind { Sends, Listens, Forwards };
     struct Row {
+        Kind kind = Sends;
         QString name; /* of a stream, or like "udp/5001" */
         QStringList words; /* as in a topology file */
-        bool listens = false, on = false;
+        bool on = false;
         double sent = 0, arrived = 0, packets = 0, delay = 0; /* until now; bytes, and all delays together */
         double sends = -1, arrives = -1, latency = -1; /* in the last second, or -1 */
     };
-    void change(bool edit, bool listens);
+    void change(bool edit, Kind kind);
     void fill();
     int chosen() const; /* a row, or -1 */
     QString shown() const; /* the TCP stream in the graph: the chosen one, or else the first; or empty */
@@ -56,5 +58,5 @@ private:
     Graph *graph;
     QTableWidget *table;
     QLabel *state;
-    QPushButton *addFlow, *addPort, *edit, *remove, *startAll, *stopAll;
+    QPushButton *addFlow, *addPort, *addForward, *edit, *remove, *startAll, *stopAll;
 };

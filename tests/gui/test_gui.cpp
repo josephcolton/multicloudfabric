@@ -1473,6 +1473,26 @@ private slots:
         QTRY_VERIFY(!e.findChild<QToolButton *>("flow-stream1"));
         e.hide();
 
+        /* A port that goes on to another device, whose name can change. */
+        form("forwardForm", [this](QDialog &f) {
+            find<QSpinBox>(f, "flowPort")->setValue(8081);
+            picture(f, "forward-form");
+        });
+        QTest::mouseClick(find<QPushButton>(e, "addForward"), Qt::LeftButton);
+        QTRY_VERIFY(e.findChild<QToolButton *>("forward-tcp-8081"));
+        QCOMPARE(find<QToolButton>(e, "forward-tcp-8081")->text(), "TCP port 8081 goes on to Test Host 2, port 80");
+        form("forwardForm", [this](QDialog &f) { find<QSpinBox>(f, "forwardToPort")->setValue(81); });
+        find<QToolButton>(e, "forward-tcp-8081")->setChecked(true);
+        QTest::mouseClick(find<QPushButton>(e, "change-forward-tcp-8081"), Qt::LeftButton);
+        QTRY_VERIFY(find<QToolButton>(e, "forward-tcp-8081")->text().endsWith("port 81"));
+        d.find(a)->forwards = {d.forward({"udp", "53", "sink", "5353"})};
+        d.find(b)->name = "renamed";
+        QVERIFY(d.text().contains("-forward|udp|53|renamed|5353\n"));
+        QCOMPARE(check(d, t.data()), QString());
+        QVERIFY(t->forward_count == 1 && Design::read(d.text(), *t).text() == d.text());
+        d.remove(b);
+        QVERIFY(d.find(a)->forwards.isEmpty() && !check(d, t.data()).contains("device"));
+
         /* A real network: 5 Mbps and a TCP stream through a link of 10. */
         QString said;
         MainWindow w(manager);
@@ -1513,6 +1533,21 @@ private slots:
         table->selectRow(1);
         QTest::mouseClick(find<QPushButton>(*dialog, "trafficRemove"), Qt::LeftButton);
         QTRY_COMPARE(table->rowCount(), 1);
+        /* It can relay too: what the other one sends here goes on to the consumer. */
+        form("forwardForm", [this](QDialog &f) {
+            auto *to = find<QComboBox>(f, "flowTo");
+            to->setCurrentIndex(to->findText("Consumer"));
+            find<QSpinBox>(f, "forwardToPort")->setValue(6000);
+        });
+        QTest::mouseClick(find<QPushButton>(*dialog, "trafficForward"), Qt::LeftButton);
+        QTRY_COMPARE(table->rowCount(), 2);
+        QCOMPARE(cell(0, 1), "TCP port 8080 goes on to Consumer, port 6000");
+        QVERIFY(mcf_lab_request(&manager, "cross-traffic", "traffic|send|bulk|hop|video|tcp|port=8080|start=auto", nullptr, nullptr));
+        QTRY_VERIFY(cell(0, 2).endsWith("Mbps") && cell(0, 6).endsWith("MB"));
+        picture(*dialog, "device-relay");
+        QTest::mouseClick(find<QPushButton>(*dialog, "switch-tcp/8080"), Qt::LeftButton);
+        QTRY_COMPARE(find<QPushButton>(*dialog, "switch-tcp/8080")->text(), "Start");
+        QVERIFY(mcf_lab_request(&manager, "cross-traffic", "traffic|remove|bulk|hop", nullptr, nullptr));
         /* TCP takes what is left, and its window is drawn. */
         QVERIFY(!find<QWidget>(*dialog, "windowGraph")->isVisible());
         dialog->choose("bulk");

@@ -492,7 +492,11 @@ gen|Generator
 sink|Sink
 -iface|int1|address=10.0.2.10/24
 -listen|tcp|5001|start=auto
+relay|Relay
+-iface|int1|address=10.0.2.11/24
+-forward|tcp|8080|server|80
 [links]
+relay.int1|s2.intX
 r1.a|s1.intX
 client.int1|s1.intX
 gen.int1|s1.intX
@@ -526,6 +530,17 @@ r1.b|r2.b
                "c.shutdown(1); print(c.recv(9))\"")
     assert r.stdout.strip() == b"b''", r
     step("a test host took all that Linux sent, and both said goodbye")
+
+    # A real file through a relay, with losses on the way, from a real web server.
+    ssh_to("server", "head -c 3000000 /dev/urandom > big; sudo systemd-run --unit=web --working-directory=$PWD python3 -m http.server 80; sleep 1")
+    there = ssh_to("server", "sha256sum < big").stdout
+    here = ssh_to("client", "curl -s --max-time 50 http://10.0.2.11:8080/big | sha256sum").stdout
+    assert there == here and len(there) > 60, (there, here)
+    seen = ssh_to("server", "journalctl -u web -o cat").stdout.decode()
+    assert "10.0.2.11 - -" in seen, seen
+    text = cli("traffic", "show", NET)
+    assert re.search(r"relay tcp/8080 -> server port 80 +running +passed on \d+ packets, 3\.\d MB, 1 connections", text), text
+    step("a relay passed on a file between two VMs unchanged")
 
     # Alone, and then side by side, through a link with a queue of 100 ms.
     cli("link", "set", NET, "r1.b", "reset", "bandwidth=20mbps", "delay=20ms")

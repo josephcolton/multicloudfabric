@@ -98,6 +98,12 @@ TCP begins with slow start: each packet that arrives lets it send two more, unti
 
 Reno and CUBIC use selective acknowledgments, as in Linux, and begin with a window of 10 packets. Tahoe has none and begins with one, as in 1988. If a retransmission is lost too and no later packet shows that, they wait for a timeout and begin anew with one packet. They are written for MCFabric and have been compared with those of Linux, but do not have all of its refinements, such as leaving slow start before the first loss. For measurements to publish, use virtual machines.
 
+`-forward|tcp|8080|server|80` sends what comes to a port of the test host on to a port of another device, for `tcp` or `udp`, and the answers back the same way. This makes a relay without a virtual machine. It works from the start of the network, and can be stopped to see what happens then.
+
+- It passes on the packets themselves with other addresses, like port forwarding in Linux (`iptables` with DNAT and masquerading). The destination sees the test host as the sender. A TCP connection goes from end to end, so its speed depends on the whole way, while a relay such as `socat` would make two connections, one for each part.
+- The relay pays the [egress cost](#egress) of what it sends on, by where that goes.
+- It does not send anything out of the network, and drops UDP packets that were split.
+
 A test host knows what arrives of a UDP stream only if that goes to another test host. Of a TCP stream, it knows this from the acknowledgments. A UDP or ICMP stream begins with one ping, so that the devices on the way know each other's MAC addresses; if nobody answers that, it begins after a second.
 
 ### `[backbones]`

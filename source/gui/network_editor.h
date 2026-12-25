@@ -97,6 +97,7 @@ private:
     void trafficBoxes(const Design::Device &d, QVBoxLayout *layout);
     void editFlow(int device, int at); /* the one at this place, or a new one if that is -1 */
     void editListener(int device, int at);
+    void editForward(int device, int at);
     void add(mcf_device_type type, const QPoint &at);
     void link(int a, int b);
     void remove(int device); /* or a link */

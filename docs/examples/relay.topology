@@ -1,0 +1,59 @@
+# A detour that is faster but costs more. The direct way from the client to the
+# server is slow. The relay is on a faster way, sends on what comes to its port,
+# and pays for that. Start one stream at a time, and compare speed and cost:
+#   mcfabric-cli traffic start relay client direct
+#   mcfabric-cli traffic start relay client relayed
+#   mcfabric-cli traffic show relay
+#   mcfabric-cli egress show relay
+[global]
+version=1
+name=Relay
+currency=USD
+
+[routers]
+r1|Router 1
+-iface|int1|address=10.0.1.1/24
+-iface|int2|address=10.0.12.1/30
+-iface|int3|address=10.0.13.1/30
+r2|Router 2
+-iface|int1|address=10.0.2.1/24
+-iface|int2|address=10.0.12.2/30
+-iface|int3|address=10.0.23.1/30
+r3|Router 3
+-iface|int1|address=10.0.3.1/24
+-iface|int2|address=10.0.13.2/30
+-iface|int3|address=10.0.23.2/30
+
+[test-hosts]
+client|Client
+-iface|int1|address=10.0.1.10/24
+-send|direct|server|tcp|port=80|total=50mb
+-send|relayed|relay|tcp|port=8080|total=50mb
+relay|Relay
+-iface|int1|address=10.0.3.10/24
+-forward|tcp|8080|server|80
+server|Server
+-iface|int1|address=10.0.2.10/24
+-listen|tcp|80|start=auto
+
+[links]
+client.int1|r1.int1
+server.int1|r2.int1
+relay.int1|r3.int1
+r1.int2|r2.int2|bandwidth=20mbps|delay=60ms
+r1.int3|r3.int2|bandwidth=100mbps|delay=15ms
+r2.int3|r3.int3|bandwidth=100mbps|delay=15ms
+
+[egress]                   # The price of each GB that leaves there, by destination
+client.int1|server|0.09
+client.int1|relay|0.02
+relay.int1|server|0.09
+relay.int1|default|0.02
+
+[layout]
+client|120|240
+r1|320|240
+r2|620|240
+server|820|240
+r3|470|110
+relay|470|20

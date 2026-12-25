@@ -62,7 +62,7 @@ configure_file(${SOURCE}/LICENSE ${FOLDER}/LICENSE.txt COPYONLY)
 # The GPL asks for the source code to be offered with the program.
 file(GLOB_RECURSE sources RELATIVE ${SOURCE} ${SOURCE}/packaging/* ${SOURCE}/source/* ${SOURCE}/tests/*
   ${SOURCE}/docs/*.md ${SOURCE}/docs/examples/small-*.topology
-  ${SOURCE}/docs/examples/three-*.topology ${SOURCE}/docs/examples/cross-*.topology ${SOURCE}/docs/examples/egress-*.topology ${SOURCE}/docs/examples/*.py)
+  ${SOURCE}/docs/examples/three-*.topology ${SOURCE}/docs/examples/cross-*.topology ${SOURCE}/docs/examples/egress-*.topology ${SOURCE}/docs/examples/relay.topology ${SOURCE}/docs/examples/*.py)
 list(FILTER sources EXCLUDE REGEX "__pycache__")
 list(APPEND sources CMakeLists.txt CMakePresets.json LICENSE README.md)
 list(JOIN sources "\n" sources)

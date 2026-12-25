@@ -244,6 +244,70 @@ bool askFlow(QWidget *parent, const QList<FlowTarget> &targets, const QStringLis
     return true;
 }
 
+QString forwardText(const QStringList &words, const QString &to)
+{
+    return QObject::tr("%1 port %2 goes on to %3, port %4").arg(words.value(0).toUpper(), words.value(1), to, words.value(3));
+}
+
+bool askForward(QWidget *parent, const QList<FlowTarget> &targets, QStringList *words)
+{
+    const bool fresh = words->size() != 4;
+    QDialog d(parent);
+    d.setObjectName("forwardForm");
+    d.setWindowTitle(QObject::tr("Forward a port"));
+    auto *layout = new QVBoxLayout(&d);
+    auto *note = new QLabel(QObject::tr("What comes to this port is sent on to another device, and the answers come back the same way."));
+    note->setWordWrap(true);
+    layout->addWidget(note);
+    auto *form = new QFormLayout;
+    layout->addLayout(form);
+    auto *kind = new QComboBox;
+    kind->setObjectName("flowKind");
+    kind->addItems({"TCP", "UDP"});
+    kind->setCurrentIndex(words->value(0) == "udp");
+    auto port = [](const char *name, const QString &value) {
+        auto *box = new QSpinBox;
+        box->setObjectName(name);
+        box->setRange(1, 65535);
+        box->setValue(value.toInt());
+        return box;
+    };
+    auto *from = port("flowPort", words->value(1, "8080")), *toPort = port("forwardToPort", words->value(3, "80"));
+    auto *to = new QComboBox;
+    to->setObjectName("flowTo");
+    to->setEditable(true);
+    to->setInsertPolicy(QComboBox::NoInsert);
+    for (const FlowTarget &t : targets)
+        to->addItem(t.icon, t.text, t.name);
+    if (!fresh) {
+        const int i = to->findData((*words)[2]);
+        to->setCurrentIndex(i);
+        if (i < 0)
+            to->setEditText((*words)[2]);
+    }
+    form->addRow(QObject::tr("&Type:"), kind);
+    form->addRow(QObject::tr("&Port here:"), from);
+    form->addRow(QObject::tr("&Send on to:"), to);
+    form->addRow(QObject::tr("Port t&here:"), toPort);
+    auto *wrong = new QLabel(QObject::tr("Choose where to send it."));
+    wrong->setStyleSheet("background: #fff3cd; color: #4d3800; padding: 4px;");
+    wrong->hide();
+    layout->addWidget(wrong);
+    QString target;
+    QObject::connect(finish(&d, layout), &QDialogButtonBox::accepted, &d, [&] {
+        const int i = to->findText(to->currentText());
+        target = i >= 0 ? to->itemData(i).toString() : to->currentText().trimmed();
+        const bool good = !target.isEmpty() && !target.contains(QRegularExpression("[|#\\s]"));
+        wrong->setVisible(!good);
+        if (good)
+            d.accept();
+    });
+    if (d.exec() != QDialog::Accepted)
+        return false;
+    *words = {kind->currentText().toLower(), QString::number(from->value()), target, QString::number(toPort->value())};
+    return true;
+}
+
 bool askListener(QWidget *parent, QStringList *words)
 {
     QDialog d(parent);

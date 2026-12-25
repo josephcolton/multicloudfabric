@@ -882,7 +882,7 @@ void NetworkEditor::trafficBoxes(const Design::Device &d, QVBoxLayout *layout)
 {
     const int device = d.id;
     layout->addWidget(heading(tr("Traffic")));
-    layout->addWidget(hint(tr("It begins when you press Start in the window of this device, while the network is on.")));
+    layout->addWidget(hint(tr("What it sends begins when you press Start in the window of this device, while the network is on.")));
     auto button = [this](const QString &text, const QString &name, std::function<void()> then) {
         auto *b = new QPushButton(text);
         b->setObjectName(name);
@@ -911,9 +911,16 @@ void NetworkEditor::trafficBoxes(const Design::Device &d, QVBoxLayout *layout)
     for (int i = 0; i < d.listeners.size(); i++)
         box(listenerText(d.listeners[i]), "listener-" + d.listeners[i].join('-'), QString(),
             [=, this] { editListener(device, i); }, [=, this] { change([=](Design &x) { x.find(device)->listeners.removeAt(i); }); });
+    for (int i = 0; i < d.forwards.size(); i++) {
+        const QStringList words = design.forwardWords(d.forwards[i]);
+        const Design::Device *to = design.find(d.forwards[i].to);
+        box(forwardText(words, to ? to->label : words[2]), "forward-" + words[0] + "-" + words[1], QString(),
+            [=, this] { editForward(device, i); }, [=, this] { change([=](Design &x) { x.find(device)->forwards.removeAt(i); }); });
+    }
     auto *row = new QHBoxLayout;
     row->addWidget(button(tr("Send..."), "addFlow", [=, this] { editFlow(device, -1); }));
     row->addWidget(button(tr("Listen..."), "addListener", [=, this] { editListener(device, -1); }));
+    row->addWidget(button(tr("Forward..."), "addForward", [=, this] { editForward(device, -1); }));
     row->addStretch();
     layout->addLayout(row);
 }
@@ -980,6 +987,20 @@ void NetworkEditor::editFlow(int device, int at)
             x.find(device)->flows[at] = flow;
         else
             x.find(device)->flows.append(flow);
+    });
+}
+
+void NetworkEditor::editForward(int device, int at)
+{
+    QStringList words = at >= 0 ? design.forwardWords(design.find(device)->forwards[at]) : QStringList();
+    if (!askForward(this, targets(device), &words))
+        return;
+    change([&](Design &x) {
+        const Design::Flow f = x.forward(words);
+        if (at >= 0)
+            x.find(device)->forwards[at] = f;
+        else
+            x.find(device)->forwards.append(f);
     });
 }
 
