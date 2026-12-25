@@ -21,6 +21,8 @@
 #include "gui/drawing.h"
 #include "gui/host_panel.h"
 #include "gui/network_page.h"
+#include "gui/cloud_catalog.h"
+#include "gui/region_table.h"
 #include "gui/traffic_panel.h"
 
 enum { ToolIconSize = 48, DeviceIconSize = 40, ReadMs = 1000 };
@@ -32,7 +34,7 @@ QList<Tool> toolsOf(const mcf_device &d)
     if (d.type == MCF_SWITCH || d.type == MCF_REGION)
         return {Tool::Macs};
     if (d.type == MCF_BACKBONE)
-        return {Tool::Routes, Tool::Arp};
+        return {Tool::Regions, Tool::Routes, Tool::Arp};
     if (d.type == MCF_TEST)
         return {Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Traffic, Tool::Routes, Tool::Arp};
     return {Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Routes, Tool::Arp};
@@ -48,19 +50,31 @@ QString toolText(Tool tool)
     case Tool::Arp: return DeviceDialog::tr("ARP table");
     case Tool::Macs: return DeviceDialog::tr("MAC address table");
     case Tool::Traffic: return DeviceDialog::tr("Traffic");
+    case Tool::Regions: return DeviceDialog::tr("Regions");
     }
     return {};
 }
 
 static QString toolName(Tool tool)
 {
-    static const char *const names[] = {"ping", "tcp", "trace", "routes", "arp", "mac", "flows"};
+    static const char *const names[] = {"ping", "tcp", "trace", "routes", "arp", "mac", "flows", "cloud"};
     return names[int(tool)];
 }
 
 QIcon toolIcon(Tool tool) { return QIcon(QString(":/icons/%1.png").arg(toolName(tool))); }
 
 static QString text(const char *s) { return QString::fromUtf8(s); }
+
+/* With those that are off too, so that they replace what was there. */
+static QStringList allSettings(QStringList settings)
+{
+    for (const char *off : {"delay=0ms", "jitter=0ms", "loss=0%", "bandwidth=unlimited", "mtu=1500"}) {
+        const QString name = QString(off).section('=', 0, 0) + "=";
+        if (std::none_of(settings.cbegin(), settings.cend(), [&](const QString &s) { return s.startsWith(name); }))
+            settings.append(off);
+    }
+    return settings;
+}
 
 DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *parent)
     : QDialog(parent), manager(m), net(now), topology(now.topology),
@@ -86,7 +100,7 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     auto *row = new QHBoxLayout(tools);
     row->setContentsMargins(0, 0, 0, 0);
     buttons = new QButtonGroup(this);
-    for (Tool t : {Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Traffic, Tool::Routes, Tool::Arp, Tool::Macs}) {
+    for (Tool t : {Tool::Regions, Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Traffic, Tool::Routes, Tool::Arp, Tool::Macs}) {
         auto *b = new QToolButton;
         b->setObjectName(toolName(t));
         b->setText(toolText(t));
@@ -116,6 +130,22 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
             readTable();
         });
     });
+    regionPage = new RegionTable(true);
+    connect(regionPage, &RegionTable::cleared, this, [this] { ask("egress|clear", [this](const QStringList &, const QString &) { reading = false; readTable(); }); });
+    connect(regionPage, &RegionTable::changed, this, [this](const RegionWay &way, const RegionWay &back) {
+        QStringList requests;
+        for (const RegionWay *w : {&way, &back})
+            if (!w->from.isEmpty() && w->to != w->from && w->to != "internet") /* all settings, also those that are off now */
+                requests.append(QStringList({"oneway", w->from, w->to, allSettings(w->settings).join('|')}).join('|'));
+        if (way.price >= 0)
+            requests.append(QString("egress|set|%1|%2|%3").arg(way.from, way.to).arg(way.price, 0, 'g', 10));
+        askAll(requests, [this](const QStringList &, const QString &error) {
+            reading = false;
+            readTable();
+            if (!error.isEmpty())
+                regionPage->complain(error);
+        });
+    });
     connect(trafficPage, &TrafficPanel::momentsWanted, this, [this](const QString &stream, qint64 since) {
         ask(QString("traffic|window|%1|%2|%3").arg(name(), stream).arg(since), [this, stream](const QStringList &lines, const QString &error) {
             if (error.isEmpty())
@@ -134,7 +164,7 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     off->addStretch();
     offNote->setVisible(!net.running);
     pages = new QStackedWidget;
-    for (QWidget *page : std::initializer_list<QWidget *>{ping.page, tcp.page, trace.page, tablePage, hostPage, trafficPage})
+    for (QWidget *page : std::initializer_list<QWidget *>{ping.page, tcp.page, trace.page, tablePage, hostPage, trafficPage, regionPage})
         pages->addWidget(page);
 
     auto *head = new QHBoxLayout;
@@ -378,6 +408,16 @@ void DeviceDialog::showTool()
         p.go->setDefault(true);
         return;
     }
+    if (tool == Tool::Regions) {
+        pages->setCurrentWidget(regionPage);
+        regionPage->setUsable(net.running);
+        showRegions({});
+        if (net.running) {
+            timer.start();
+            readTable();
+        }
+        return;
+    }
     if (tool == Tool::Traffic) {
         trafficPage->display(net, name());
         pages->setCurrentWidget(trafficPage);
@@ -417,7 +457,9 @@ int DeviceDialog::targetOwner(const QString &target) const
 
 static void keepLine(void *context, char *line) { static_cast<QStringList *>(context)->append(QString::fromUtf8(line)); }
 
-void DeviceDialog::ask(const QString &request, const std::function<void(const QStringList &, const QString &)> &done)
+void DeviceDialog::ask(const QString &request, const std::function<void(const QStringList &, const QString &)> &done) { askAll({request}, done); }
+
+void DeviceDialog::askAll(const QStringList &requests, const std::function<void(const QStringList &, const QString &)> &done)
 {
     struct Answer {
         QStringList lines;
@@ -429,10 +471,11 @@ void DeviceDialog::ask(const QString &request, const std::function<void(const QS
         if (id == asked)
             done(watcher->result().lines, watcher->result().error);
     });
-    watcher->setFuture(QtConcurrent::run([m = manager, id = net.id, request]() mutable {
+    watcher->setFuture(QtConcurrent::run([m = manager, id = net.id, requests]() mutable {
         Answer a;
-        if (!mcf_lab_request(&m, id.toUtf8().constData(), request.toUtf8().constData(), keepLine, &a.lines))
-            a.error = QString::fromUtf8(m.message);
+        for (const QString &request : requests)
+            if (a.error.isEmpty() && !mcf_lab_request(&m, id.toUtf8().constData(), request.toUtf8().constData(), keepLine, &a.lines))
+                a.error = QString::fromUtf8(m.message);
         return a;
     }));
 }
@@ -442,6 +485,10 @@ void DeviceDialog::readTable()
     if (reading) /* the one before has not been answered yet */
         return;
     reading = true;
+    if (tool == Tool::Regions) {
+        readRegions();
+        return;
+    }
     if (tool == Tool::Traffic) {
         ask("traffic", [this](const QStringList &lines, const QString &error) {
             reading = false;
@@ -458,6 +505,54 @@ void DeviceDialog::readTable()
         else
             state->setText(error);
     });
+}
+
+void DeviceDialog::readRegions()
+{
+    askAll({"links", "egress"}, [this](const QStringList &lines, const QString &error) {
+        reading = false;
+        if (error.isEmpty())
+            showRegions(lines);
+        else
+            regionPage->complain(error);
+    });
+}
+
+/* The ways between the regions of this cloud, as in the topology, and as they are now if that is known. */
+void DeviceDialog::showRegions(const QStringList &lines)
+{
+    const mcf_topology &t = *topology;
+    QList<RegionWay> ways;
+    QMap<QString, int> at;
+    const auto region = [&t](int i) { return QString::fromUtf8(t.devices[t.ifaces[mcf_topology_peer(&t, i)].device].name); };
+    for (int a = 0; a < t.iface_count; a++)
+        for (int b = 0; name() == text(t.devices[t.ifaces[a].device].name) && b <= t.iface_count; b++) {
+            if (b < t.iface_count && t.ifaces[b].device != t.ifaces[a].device)
+                continue;
+            const mcf_region_path &path = b < t.iface_count ? t.paths[t.ifaces[a].region][t.ifaces[b].region] : t.internet[t.ifaces[a].region];
+            RegionWay w;
+            w.from = region(a);
+            w.to = b < t.iface_count ? region(b) : QString("internet");
+            w.settings = a == b || b == t.iface_count ? QStringList() : settingsText(path.settings);
+            w.price = path.has_price ? path.price : -1;
+            at[w.from + "|" + w.to] = int(ways.size());
+            ways.append(w);
+        }
+    for (const QString &line : lines) {
+        const QStringList f = line.split('|');
+        const int i = at.value(f.value(1) + "|" + f.value(2), -1);
+        if (i < 0)
+            continue;
+        if (f[0] == "path" && f.size() > 7) {
+            ways[i].settings = f[3] == "down" ? QStringList("down") : f[3].contains('=') ? f[3].split(' ') : QStringList();
+            ways[i].bytes = f[7].toDouble();
+        } else if (f[0] == "region" && f.size() == 6) {
+            ways[i].price = f[3].toDouble();
+            ways[i].bytes = f[4].toDouble();
+            ways[i].cost = f[5].toDouble();
+        }
+    }
+    regionPage->display(ways, text(t.currency));
 }
 
 void DeviceDialog::clearTable()

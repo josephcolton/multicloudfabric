@@ -1119,8 +1119,10 @@ static int parse_egress(parser *p, char **field, int count);
 static int parse_line(parser *p, int pass, char *section, int *device, char *line)
 {
     static const char *const kinds[] = {"routers", "switches", "hosts", "backbones", "test-hosts",
-                                         "echo-hosts", "traffic-hosts"}; /* what they were called before */
-    static const mcf_device_type types[] = {MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_TEST, MCF_TEST, MCF_TEST};
+                                         "echo-hosts", "traffic-hosts", /* what they were called before */
+                                         "clouds"}; /* another name for backbones */
+    static const mcf_device_type types[] = {MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_TEST, MCF_TEST, MCF_TEST,
+                                            MCF_BACKBONE};
     enum { KINDS = sizeof kinds / sizeof *kinds };
     mcf_topology *t = p->t;
     char *field[MAX_FIELDS + 1];

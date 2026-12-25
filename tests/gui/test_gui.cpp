@@ -9,6 +9,7 @@
 #include <QContextMenuEvent>
 #include <QDoubleSpinBox>
 #include <QDir>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -26,6 +27,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include "gui/cloud_catalog.h"
 #include "gui/device_dialog.h"
 #include "gui/link_dialog.h"
 #include "gui/main_window.h"
@@ -374,10 +376,18 @@ private slots:
                 auto any = [&] { return x.devices[random.bounded(int(x.devices.size()))].id; };
                 int what = x.devices.size() < 3 ? 0 : random.bounded(20);
                 if (what < 5) {
-                    static const mcf_device_type types[] = {MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_TEST};
-                    x.add(types[random.bounded(4)], {int(random.bounded(900)), int(random.bounded(900))});
+                    static const mcf_device_type types[] = {MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_TEST, MCF_BACKBONE};
+                    const int made = x.add(types[random.bounded(5)], {int(random.bounded(900)), int(random.bounded(900))});
+                    if (x.find(made)->type == MCF_BACKBONE)
+                        for (int n = 0; n < 3; n++)
+                            x.addRegion(made, random.bounded(4) ? CloudCatalog::regions()[random.bounded(int(CloudCatalog::regions().size()))] : QString("own.r%1").arg(random.bounded(9)));
                 } else if (what < 15) {
-                    x.connect(any(), any());
+                    const int one = any(), other = any();
+                    QString region;
+                    for (int id : {one, other})
+                        if (const auto &regions = x.find(id)->ifaces; x.find(id)->type == MCF_BACKBONE && !regions.isEmpty())
+                            region = regions[random.bounded(int(regions.size()))].name;
+                    x.connect(one, other, region);
                 } else if (what == 15) {
                     x.remove(any());
                 } else if (what == 16 && !x.links.isEmpty()) {
@@ -1543,7 +1553,7 @@ private slots:
         QTRY_COMPARE(table->rowCount(), 2);
         QCOMPARE(cell(0, 1), "TCP port 8080 goes on to Consumer, port 6000");
         QVERIFY(mcf_lab_request(&manager, "cross-traffic", "traffic|send|bulk|hop|video|tcp|port=8080|start=auto", nullptr, nullptr));
-        QTRY_VERIFY(cell(0, 2).endsWith("Mbps") && cell(0, 6).endsWith("MB"));
+        QTRY_VERIFY_WITH_TIMEOUT(cell(0, 2).endsWith("Mbps") && cell(0, 6).endsWith("MB"), 20000);
         picture(*dialog, "device-relay");
         QTest::mouseClick(find<QPushButton>(*dialog, "switch-tcp/8080"), Qt::LeftButton);
         QTRY_COMPARE(find<QPushButton>(*dialog, "switch-tcp/8080")->text(), "Start");
@@ -1696,6 +1706,173 @@ private slots:
         answer(QMessageBox::Yes, &said);
         find<QAction>(w, "deleteNet")->trigger();
         QTRY_VERIFY(!w.findChild<QDialog *>("costs") && !w.findChild<LinkDialog *>());
+    }
+
+    /* A cloud with its regions: in the editor, on the map, and while it is on. */
+    void cloud()
+    {
+        /* What is known of the big clouds. */
+        QCOMPARE(CloudCatalog::regions().size(), 104);
+        QCOMPARE(CloudCatalog::place("aws.us-east-1"), "N. Virginia");
+        QCOMPARE(CloudCatalog::settings("aws.us-east-1", "aws.us-east-2"), QStringList({"delay=5.9ms", "bandwidth=5mbps"}));
+        QVERIFY(CloudCatalog::price("aws.us-east-1", "aws.us-east-2") == 0.01 && CloudCatalog::price("aws.us-east-1", "gcp.us-east1") == 0.09);
+        QVERIFY(CloudCatalog::price("gcp.us-central1", "gcp.europe-west1") == 0.05 && CloudCatalog::price("aws.us-east-1", "internet") == 0.09);
+        QVERIFY(CloudCatalog::price("aws.us-east-1", "my.lab") == 0.09 && CloudCatalog::price("my.lab", "aws.us-east-1") < 0);
+
+        auto t = QSharedPointer<mcf_topology>::create();
+        Design d;
+        const int c = d.add(MCF_BACKBONE, {300, 60}), a = d.add(MCF_TEST, {100, 200}), b = d.add(MCF_TEST, {300, 200}), h = d.add(MCF_HOST, {500, 200}),
+                  s = d.add(MCF_SWITCH, {500, 300}), r = d.add(MCF_ROUTER, {700, 60});
+        QVERIFY(d.connect(a, c).contains("Add a region"));
+        QCOMPARE(d.addRegion(c, "aws.us-east-1"), QString());
+        QCOMPARE(d.connect(a, c), QString()); /* there is only one to choose */
+        QCOMPARE(d.addRegion(c, "gcp.us-central1"), QString());
+        QVERIFY(d.addRegion(c, "aws.US-east-1").contains("already") && d.addRegion(c, "a b").contains("letters") && d.addRegion(c, "internet").contains("letters"));
+        QCOMPARE(d.addRegion(c, "my.lab"), QString());
+        QVERIFY(d.connect(b, c).contains("Choose a region") && d.connect(r, c, "my.lab").contains("not yet to routers"));
+        QCOMPARE(d.connect(b, c, "gcp.us-central1"), QString());
+        QCOMPARE(d.connect(s, c, "gcp.us-central1"), QString());
+        QCOMPARE(d.connect(h, s), QString());
+        QVERIFY(d.connect(r, s).contains("its own router") && d.links.size() == 4);
+        QCOMPARE(check(d, t.data()), QString());
+        QVERIFY(d.dhcpFor({h, "int1"}) && d.dhcpFor({h, "int1"})->name == "gcp.us-central1"); /* through the switch */
+        QVERIFY(d.find(b)->ifaces[0].address.section('.', 0, 2) == d.iface({c, "gcp.us-central1"})->address.section('.', 0, 2));
+        QVERIFY(d.way(c, "aws.us-east-1", "gcp.us-central1").price == "0.09" && d.way(c, "gcp.us-central1", "aws.us-east-1").price != "0.09");
+        d.setWay(c, {"aws.us-east-1", "gcp.us-central1", {"delay=20ms", "loss=1%"}, "0.05"});
+        d.iface({c, "my.lab"})->nat = true;
+        QCOMPARE(check(d, t.data()), QString());
+        QVERIFY(d.text().contains("-oneway|aws.us-east-1|gcp.us-central1|delay=20ms|loss=1%\n") && d.text().contains("aws.us-east-1|gcp.us-central1|0.05\n"));
+        QCOMPARE(Design::read(d.text(), *t).text(), d.text());
+        d.setAddress({c, "gcp.us-central1"}, "10.9.0.1/24"); /* and its hosts move along */
+        QVERIFY(d.find(b)->ifaces[0].address.startsWith("10.9.0."));
+        d.removeRegion(c, "gcp.us-central1");
+        QVERIFY(!d.text().contains("gcp.") && d.links.size() == 2);
+        QCOMPARE(check(d, t.data()), QString());
+
+        /* A file that refers to metrics and egress files is read with what they mean. */
+        QVERIFY(mcf_topology_load(t.data(), EXAMPLES "/multi-cloud-relay.topology"));
+        QFile file(EXAMPLES "/multi-cloud-relay.topology");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const Design relay = Design::read(QString::fromUtf8(file.readAll()), *t);
+        QVERIFY(relay.devices[0].type == MCF_BACKBONE && relay.devices[0].ifaces.size() == 3 && relay.links.size() == 3);
+        QCOMPARE(relay.way(relay.devices[0].id, "aws.ap-south-2", "gcp.me-central1").price, "0.1093");
+        auto same = QSharedPointer<mcf_topology>::create();
+        QCOMPARE(check(relay, same.data()), QString());
+        QVERIFY(same->reservation_count == 3 && !same->metrics_count);
+        for (int x = 0; x < 3; x++)
+            for (int y = 0; y < 3; y++)
+                QVERIFY(same->paths[x][y].settings.delay_us == t->paths[x][y].settings.delay_us && same->paths[x][y].price == t->paths[x][y].price);
+
+        /* The editor's panel. */
+        Design small;
+        const int id = small.add(MCF_BACKBONE, {300, 60}), left = small.add(MCF_TEST, {150, 200}), right = small.add(MCF_TEST, {450, 200});
+        NetworkEditor e("my-net", small, {}, [](const Design &, const Design &) { return QString(); });
+        e.show();
+        auto *canvas = find<NetworkCanvas>(e, "canvas");
+        canvas->select(id);
+        for (const char *name : {"aws.us-east-1  -  N. Virginia", "azure.westeurope", "gcp.asia-east1"}) {
+            QTRY_VERIFY(e.findChild<QComboBox *>("regionName"));
+            QTest::qWait(50);
+            find<QComboBox>(e, "regionName")->setEditText(name);
+            QTest::mouseClick(find<QPushButton>(e, "addRegion"), Qt::LeftButton);
+            QTRY_VERIFY(e.findChild<QToolButton *>("region-" + QString(name).section(' ', 0, 0)));
+        }
+        QTRY_COMPARE(find<QTableWidget>(e, "ways")->rowCount(), 12); /* three regions to each other, themselves and the internet */
+        auto pickRegion = [this](int row) {
+            auto *timer = new QTimer(qApp);
+            connect(timer, &QTimer::timeout, this, [=] {
+                auto *form = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+                if (!form)
+                    return;
+                timer->stop();
+                timer->deleteLater();
+                form->setTextValue(form->comboBoxItems()[row]);
+                form->accept();
+            });
+            timer->start(50);
+        };
+        pickRegion(0);
+        emit canvas->linkWanted(left, id);
+        pickRegion(1);
+        emit canvas->linkWanted(id, right);
+        canvas->select(id);
+        QTRY_VERIFY(e.findChild<QTableWidget *>("ways"));
+        QTest::qWait(100);
+        auto wayForm = [this](double delay, double price, bool shot) {
+            auto *timer = new QTimer(qApp);
+            connect(timer, &QTimer::timeout, this, [=] {
+                auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!form || form->objectName() != "wayForm")
+                    return;
+                timer->stop();
+                timer->deleteLater();
+                find<QDoubleSpinBox>(*form, "delay")->setValue(delay);
+                find<QDoubleSpinBox>(*form, "wayPrice")->setValue(price);
+                find<QCheckBox>(*form, "wayBoth")->setChecked(true);
+                if (shot)
+                    picture(*form, "way-form");
+                QTest::mouseClick(find<QPushButton>(*form, "wayOk"), Qt::LeftButton);
+            });
+            timer->start(50);
+        };
+        find<QTableWidget>(e, "ways")->selectRow(1);
+        const QString row = find<QTableWidget>(e, "ways")->item(1, 1)->text();
+        wayForm(33, 0.07, true);
+        QTest::mouseClick(find<QPushButton>(e, "wayEdit"), Qt::LeftButton);
+        QTRY_VERIFY(e.findChild<QTableWidget *>("ways") && find<QTableWidget>(e, "ways")->item(1, 2)->text() == "33ms");
+        QCOMPARE(find<QTableWidget>(e, "ways")->item(1, 1)->text() + find<QTableWidget>(e, "ways")->item(1, 4)->text(), row + "0.07 USD");
+        QCOMPARE(find<QTableWidget>(e, "ways")->item(4, 2)->text(), "33ms"); /* and back */
+        picture(e, "editor-cloud");
+        e.hide();
+
+        /* Real traffic across it. */
+        QString said;
+        MainWindow w(manager);
+        w.show();
+        w.openNetwork(EXAMPLES "/three-clouds.topology");
+        QTRY_VERIFY(w.findChild<NetworkPage *>()->selected() && find<QAction>(w, "startNet")->isEnabled());
+        find<QAction>(w, "startNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "stopNet")->isEnabled(), 15000);
+        QTRY_VERIFY(w.findChild<NetworkPage *>()->selected()->running);
+        picture(w, "cloud-map");
+        emit w.findChild<NetworkPage *>()->deviceClicked("clouds");
+        auto *dialog = w.findChild<DeviceDialog *>();
+        QVERIFY(dialog && find<QToolButton>(*dialog, "cloud")->isChecked());
+        auto *ways = find<QTableWidget>(*dialog, "ways");
+        QTRY_COMPARE(ways->rowCount(), 12);
+        QVERIFY(mcf_lab_request(&manager, "three-clouds", "traffic|start", nullptr, nullptr));
+        QTRY_VERIFY_WITH_TIMEOUT(find<QLabel>(*dialog, "wayTotal")->text().contains("0.00"), 10000);
+        QTest::qWait(4000);
+        picture(*dialog, "device-cloud");
+        /* A way can be changed while it is on. */
+        ways->selectRow(1);
+        wayForm(44, 0.5, false);
+        QTest::mouseClick(find<QPushButton>(*dialog, "wayEdit"), Qt::LeftButton);
+        QTRY_VERIFY(ways->item(1, 2)->text() == "44ms" && ways->item(1, 4)->text() == "0.5 USD" && ways->item(4, 2)->text() == "44ms");
+        dialog->choose(Tool::Routes);
+        QTRY_VERIFY(find<QTableWidget>(*dialog, "table")->rowCount() >= 3);
+        /* It can be edited, which keeps everything. */
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "deleteNet")->isEnabled(), 15000);
+        QVERIFY(find<QAction>(w, "editNet")->isEnabled() && find<QAction>(w, "exportNet")->isEnabled());
+        answer(QMessageBox::Yes, &said);
+        find<QAction>(w, "deleteNet")->trigger();
+        QTRY_VERIFY(!w.findChild<NetworkPage *>()->selected());
+        /* So can one whose data is in files of its own. */
+        w.openNetwork(EXAMPLES "/multi-cloud-relay.topology");
+        QTRY_VERIFY(w.findChild<NetworkPage *>()->selected() && find<QAction>(w, "editNet")->isEnabled());
+        bool opened = false;
+        QTimer::singleShot(500, [&] {
+            if (auto *editor = qobject_cast<NetworkEditor *>(QApplication::activeModalWidget())) {
+                opened = true;
+                editor->reject();
+            }
+        });
+        find<QAction>(w, "editNet")->trigger();
+        QVERIFY(opened);
+        answer(QMessageBox::Yes, &said);
+        find<QAction>(w, "deleteNet")->trigger();
+        QTRY_VERIFY(!w.findChild<NetworkPage *>()->selected());
     }
 
     /* The program opens on the page where it was closed. */

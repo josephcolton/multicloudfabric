@@ -38,6 +38,8 @@ struct Drawing {
     static QRectF boxAt(const QPointF &middle);
 };
 
+/* The device whose box stands for this one: for a region, its cloud. */
+int drawnAs(const mcf_topology &t, int device);
 /* Places for the middles of the devices, in the order of the topology: where its
  * file says if that has them all, or else routers above switches above hosts. */
 QList<QPointF> placeDevices(const mcf_topology &t);

@@ -801,6 +801,14 @@ static const char *obey(char **word, int count)
         const mcf_link_settings *original[2] = {&topology->paths[x][y].settings,
                                                 &topology->paths[y][x].settings};
         return change(pipes, original, word + 3, count - 3);
+    } else if (count >= 3 && !strcmp(word[0], "oneway")) {
+        int a = mcf_topology_region(topology, word[1]), b = mcf_topology_region(topology, word[2]);
+        if (a < 0 || b < 0 || a == b || topology->ifaces[a].device != topology->ifaces[b].device)
+            return "those are not two regions of one backbone";
+        mcf_pipe *pipes[2] = {mcf_fabric_path(fabric, a, b), mcf_fabric_path(fabric, a, b)};
+        const mcf_link_settings *settings = &topology->paths[topology->ifaces[a].region][topology->ifaces[b].region].settings;
+        const mcf_link_settings *original[2] = {settings, settings};
+        return change(pipes, original, word + 3, count - 3);
     } else if (!strcmp(word[0], "egress")) {
         return egress_request(word + 1, count - 1);
     } else if (!strcmp(word[0], "traffic")) {

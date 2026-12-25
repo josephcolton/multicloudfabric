@@ -12,6 +12,7 @@
 #include "gui/vms.h"
 
 class HostPanel;
+class RegionTable;
 class TrafficPanel;
 class QButtonGroup;
 class QComboBox;
@@ -23,7 +24,7 @@ class QTableWidget;
 class QToolButton;
 
 /* What can be done at a device. */
-enum class Tool { Ping, Tcp, Trace, Routes, Arp, Macs, Traffic };
+enum class Tool { Ping, Tcp, Trace, Routes, Arp, Macs, Traffic, Regions };
 QList<Tool> toolsOf(const mcf_device &d); /* none for a host, whose VM has its own */
 QString toolText(Tool tool);
 QIcon toolIcon(Tool tool);
@@ -65,6 +66,8 @@ private:
     void test(const TestPage &with, Tool tool);
     /* Sends a request, and then calls 'done' with the answer, or with an error. */
     void ask(const QString &request, const std::function<void(const QStringList &, const QString &)> &done);
+    /* The same for several, one after the other, until one goes wrong. */
+    void askAll(const QStringList &requests, const std::function<void(const QStringList &, const QString &)> &done);
     void readTable();
     void fillTable(const QStringList &lines);
     void clearTable();
@@ -90,6 +93,9 @@ private:
     QWidget *tablePage, *offNote; /* the note says that the network is off */
     HostPanel *hostPage;
     TrafficPanel *trafficPage;
+    RegionTable *regionPage;
+    void readRegions();
+    void showRegions(const QStringList &lines);
     QTableWidget *table;
     QLabel *about, *state;
     QPushButton *clear, *turnOn;

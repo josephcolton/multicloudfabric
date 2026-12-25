@@ -6,7 +6,9 @@
 #include <QContextMenuEvent>
 #include <QComboBox>
 #include <QDrag>
+#include <QCompleter>
 #include <QFormLayout>
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -25,10 +27,12 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include "gui/cloud_catalog.h"
 #include "gui/drawing.h"
 #include "gui/egress_panel.h"
 #include "gui/link_form.h"
 #include "gui/networks.h"
+#include "gui/region_table.h"
 #include "gui/traffic_forms.h"
 
 enum { GRID = 10, UNDO_STEPS = 200, IconSize = 28 };
@@ -139,6 +143,9 @@ QList<Drawing::Line> NetworkCanvas::lines() const
                 address[k] = i->address;
         }
         line.note = linkNote(address[0], address[1]);
+        for (const Design::End &end : link.end)
+            if (design.find(end.device)->type == MCF_BACKBONE)
+                line.note = end.iface; /* the region */
         line.chosen = link.id == chosen || marked.contains(link.id);
         all.append(line);
     }
@@ -164,9 +171,11 @@ void NetworkCanvas::paintEvent(QPaintEvent *)
         for (const Design::Iface &i : d.ifaces) {
             if (d.type == MCF_TEST)
                 box.lines.append(i.address.section('/', 0, 0));
-            if (i.nat)
+            if (i.nat && d.type == MCF_ROUTER)
                 box.lines.append(tr("Internet"));
         }
+        if (d.type == MCF_BACKBONE)
+            box.lines.append(d.ifaces.size() == 1 ? tr("1 region") : tr("%1 regions").arg(d.ifaces.size()));
         if (d.type == MCF_HOST)
             box.lines[1] = vms.value(d.id, tr("Virtual machine"));
         picture.boxes.append(box);
@@ -349,14 +358,16 @@ NetworkEditor::NetworkEditor(const QString &network, const Design &d, const QMap
     };
     auto *tools = new QHBoxLayout;
     for (auto [type, name] : {std::pair(MCF_ROUTER, "addRouter"), {MCF_SWITCH, "addSwitch"},
-                              {MCF_HOST, "addHost"}, {MCF_TEST, "addTest"}}) {
+                              {MCF_HOST, "addHost"}, {MCF_TEST, "addTest"}, {MCF_BACKBONE, "addCloud"}}) {
         auto *b = new DeviceButton(type, typeName(type));
         b->setIcon(deviceIcon(type));
         b->setIconSize({IconSize, IconSize});
         b->setObjectName(name);
         b->setToolTip(type == MCF_HOST ? tr("A place for a virtual machine. Drag it to the drawing, or press it.") :
                       type == MCF_TEST ? tr("Answers ping, and sends and counts traffic, without a virtual machine. Drag it to the "
-                                            "drawing, or press it.") : tr("Drag it to the drawing, or press it."));
+                                            "drawing, or press it.") :
+                      type == MCF_BACKBONE ? tr("Regions of clouds, with the measured delays between them and what they charge. "
+                                                "Drag it to the drawing, or press it.") : tr("Drag it to the drawing, or press it."));
         connect(b, &QPushButton::clicked, this, [this, type] { add(type, canvas->freeSpot()); });
         tools->addWidget(b);
     }
@@ -420,7 +431,7 @@ NetworkEditor::NetworkEditor(const QString &network, const Design &d, const QMap
     });
     connect(canvas, &NetworkCanvas::linkWanted, this, &NetworkEditor::link);
     connect(canvas, &NetworkCanvas::deviceDropped, this, [this](int type, const QPoint &at) {
-        if (type == MCF_ROUTER || type == MCF_SWITCH || type == MCF_HOST || mcf_device_type(type) == MCF_TEST)
+        if (type == MCF_ROUTER || type == MCF_SWITCH || type == MCF_HOST || type == MCF_TEST || type == MCF_BACKBONE)
             add(mcf_device_type(type), at);
     });
     connect(canvas, &NetworkCanvas::deleteWanted, this, [this] { remove(canvas->selected()); });
@@ -510,8 +521,21 @@ void NetworkEditor::add(mcf_device_type type, const QPoint &at)
 
 void NetworkEditor::link(int a, int b)
 {
-    QString problem;
-    change([&](Design &d) { problem = d.connect(a, b); });
+    QString problem, region;
+    for (int device : {a, b}) {
+        const Design::Device *d = design.find(device);
+        const mcf_device_type other = design.find(device == a ? b : a)->type;
+        if (d->type != MCF_BACKBONE || d->ifaces.size() < 2 || other == MCF_ROUTER || other == MCF_BACKBONE)
+            continue;
+        QStringList names;
+        for (const Design::Iface &i : d->ifaces)
+            names.append(i.name);
+        bool ok = false;
+        region = QInputDialog::getItem(this, tr("Choose a region"), tr("Where in %1 is it?").arg(d->label), names, 0, false, &ok);
+        if (!ok)
+            return;
+    }
+    change([&](Design &d) { problem = d.connect(a, b, region); });
     if (!problem.isEmpty())
         say(problem);
 }
@@ -665,7 +689,7 @@ void NetworkEditor::showPanel()
     int at = canvas->selected();
     const Design::Device *device = design.find(at);
     const Design::Link *link = design.findLink(at);
-    QWidget *now = device ? devicePanel(*device) : link ? linkPanel(*link) : networkPanel();
+    QWidget *now = device && device->type == MCF_BACKBONE ? cloudPanel(*device) : device ? devicePanel(*device) : link ? linkPanel(*link) : networkPanel();
     if (old) { /* a list may be calling this, so it goes later */
         panel->takeWidget();
         old->hide();
@@ -877,6 +901,111 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
     return w;
 }
 
+/* The regions of a cloud, and what is between them. */
+QWidget *NetworkEditor::cloudPanel(const Design::Device &d)
+{
+    const int cloud = d.id;
+    auto *w = new QWidget;
+    auto *layout = new QVBoxLayout(w);
+    auto *form = new QFormLayout;
+    layout->addWidget(heading(typeName(d.type)));
+    layout->addLayout(form);
+    form->addRow(tr("Label:"), textField(d.label, "label", anyText, 60, [=, this](const QString &text) {
+        change([&](Design &x) { x.find(cloud)->label = text; });
+    }));
+    form->addRow(tr("Name:"), textField(d.name, "name", nameText, MCF_DEVICE_NAME - 1, [=, this](const QString &text) {
+        change([&](Design &x) { x.find(cloud)->name = text; });
+    }));
+    layout->addWidget(heading(tr("Regions")));
+    if (d.ifaces.isEmpty())
+        layout->addWidget(hint(tr("None yet. Choose one below, such as aws.us-east-1. Then link hosts to it.")));
+    for (const Design::Iface &i : d.ifaces) {
+        const Design::End end{cloud, i.name};
+        const QString key = QString("%1/%2").arg(cloud).arg(i.name), place = CloudCatalog::place(i.name);
+        auto *box = new Section(place.isEmpty() ? i.name : QString("%1  -  %2").arg(i.name, place), "region-" + i.name, opened.value(key, false));
+        connect(box->header, &QToolButton::toggled, this, [=, this](bool on) { opened[key] = on; });
+        box->form->addRow(tr("Address:"), textField(i.address, qPrintable("address-" + i.name), addressText_, 18, [=, this](const QString &text) {
+            change([&](Design &x) { x.setAddress(end, text); });
+        }));
+        auto *dhcp = new QCheckBox(tr("Give out addresses (DHCP)"));
+        dhcp->setObjectName("dhcp-" + i.name);
+        dhcp->setChecked(i.dhcp);
+        connect(dhcp, &QCheckBox::clicked, this, [=, this](bool on) { change([=](Design &x) { x.setDhcp(end, on); }); });
+        box->form->addRow(dhcp);
+        auto *internet = new QCheckBox(tr("Connected to the internet"));
+        internet->setObjectName("internet-" + i.name);
+        internet->setChecked(i.nat);
+        connect(internet, &QCheckBox::clicked, this, [=, this](bool on) { change([=](Design &x) { x.iface(end)->nat = on; }); });
+        box->form->addRow(internet);
+        auto *drop = new QPushButton(tr("Remove this region"));
+        drop->setObjectName("drop-" + i.name);
+        drop->setAutoDefault(false);
+        connect(drop, &QPushButton::clicked, this, [=, this] { change([=](Design &x) { x.removeRegion(cloud, end.iface); }); }, Qt::QueuedConnection);
+        box->form->addRow(drop);
+        layout->addWidget(box);
+    }
+    auto *all = new QComboBox;
+    all->setObjectName("regionName");
+    all->setEditable(true);
+    all->setInsertPolicy(QComboBox::NoInsert);
+    all->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    const QStringList known = CloudCatalog::regions();
+    for (const QString &name : known) {
+        bool used = false;
+        for (const Design::Iface &i : d.ifaces)
+            used = used || i.name == name;
+        const QString place = CloudCatalog::place(name);
+        if (!used)
+            all->addItem(place.isEmpty() ? name : QString("%1  -  %2").arg(name, place), name);
+    }
+    all->setCurrentIndex(-1);
+    all->lineEdit()->setPlaceholderText(tr("Type a name or place"));
+    all->completer()->setFilterMode(Qt::MatchContains);
+    all->completer()->setCompletionMode(QCompleter::PopupCompletion);
+    auto *addButton = new QPushButton(tr("Add"));
+    addButton->setObjectName("addRegion");
+    addButton->setAutoDefault(false);
+    connect(addButton, &QPushButton::clicked, this, [=, this] {
+        const int at = all->findText(all->currentText());
+        const QString name = at >= 0 ? all->itemData(at).toString() : all->currentText().trimmed();
+        QString problem;
+        change([&](Design &x) { problem = x.addRegion(cloud, name); });
+        if (!problem.isEmpty())
+            say(name.isEmpty() ? tr("Choose a region from the list, or type a name of your own.") : problem);
+    }, Qt::QueuedConnection);
+    auto *row = new QHBoxLayout;
+    row->addWidget(all, 1);
+    row->addWidget(addButton);
+    layout->addLayout(row);
+
+    layout->addSpacing(8);
+    layout->addWidget(heading(tr("Between regions")));
+    layout->addWidget(hint(tr("Measured delays and list prices are filled in for the regions of AWS, Azure and Google. Change them as you like.")));
+    auto *table = new RegionTable(false);
+    QList<RegionWay> ways;
+    for (const Design::Iface &a : d.ifaces) {
+        QStringList to;
+        for (const Design::Iface &b : d.ifaces)
+            to.append(b.name);
+        to.append("internet");
+        for (const QString &b : std::as_const(to)) {
+            const Design::Way way = design.way(cloud, a.name, b);
+            ways.append({a.name, b, way.settings, way.price.isEmpty() ? -1 : way.price.toDouble(), -1, 0});
+        }
+    }
+    table->display(ways, design.currency);
+    connect(table, &RegionTable::changed, this, [=, this](const RegionWay &way, const RegionWay &back) {
+        change([&](Design &x) {
+            for (const RegionWay *r : {&way, &back})
+                if (!r->from.isEmpty())
+                    x.setWay(cloud, {r->from, r->to, r->settings, r->price < 0 ? QString() : QString::number(r->price, 'g', 10)});
+        });
+    }, Qt::QueuedConnection);
+    layout->addWidget(table);
+    layout->addStretch();
+    return w;
+}
+
 /* What a test host sends, and where it listens, each in a box. */
 void NetworkEditor::trafficBoxes(const Design::Device &d, QVBoxLayout *layout)
 {
@@ -947,7 +1076,7 @@ EgressPanel *NetworkEditor::egressPanel(const QList<Design::End> &ends)
     QMap<QString, Design::End> byName;
     for (const Design::End &end : ends) {
         const Design::Device *d = design.find(end.device);
-        if (d->type == MCF_SWITCH)
+        if (d->type == MCF_SWITCH || d->type == MCF_BACKBONE)
             continue;
         const QString name = d->name + "." + end.iface;
         QString other = tr("the internet");

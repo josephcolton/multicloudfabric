@@ -70,7 +70,9 @@ static const char usage[] =
     "                              delay=20ms, bandwidth=10mbps or mtu=1400; or down, up,\n"
     "                              or reset, which returns to the topology file's settings\n"
     "  path set NETWORK REGION REGION CHANGE...\n"
-    "                              the same between two regions of a backbone\n";
+    "                              the same between two regions of a cloud, both ways\n"
+    "  path oneway NETWORK REGION REGION CHANGE...\n"
+    "                              the same, only from the first to the second\n";
 static const char more_usage[] = /* a compiler need not take longer strings */
     "  egress show NETWORK         show what the traffic that left cost so far\n"
     "  egress set NETWORK INTERFACE TO PRICE\n"
@@ -595,6 +597,8 @@ static int path_command(int argc, char **argv)
 {
     if (argc >= 5 && !strcmp(argv[0], "set"))
         return finish(request(argv[1], "path", argv + 2, argc - 2, NULL), "Changed the path from %s.\n", argv[2]);
+    if (argc >= 5 && !strcmp(argv[0], "oneway"))
+        return finish(request(argv[1], "oneway", argv + 2, argc - 2, NULL), "Changed the path from %s.\n", argv[2]);
     return usage_error("unknown or incomplete 'path' command: ", argc ? argv[0] : "");
 }
 
