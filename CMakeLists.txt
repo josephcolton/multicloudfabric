@@ -18,6 +18,7 @@ add_library(mcfabric STATIC
   source/network/fabric.c
   source/network/routing.c
   source/network/shaper.c
+  source/network/traffic.c
   source/network/transport/frame_stream.c
   source/network/transport/wire.c
   source/platform/net.c
@@ -95,6 +96,8 @@ if(MCF_GUI)
     source/gui/new_network_dialog.cpp
     source/gui/new_vm_dialog.cpp
     source/gui/stats_page.cpp
+    source/gui/traffic_forms.cpp
+    source/gui/traffic_panel.cpp
     source/gui/vm_chooser.cpp
     source/gui/vms.cpp)
   target_link_libraries(mcfabric-ui PUBLIC mcfabric Qt6::Widgets Qt6::Concurrent)
@@ -102,6 +105,7 @@ if(MCF_GUI)
     source/gui/icons/router.png source/gui/icons/switch.png source/gui/icons/host.png
     source/gui/icons/echo.png source/gui/icons/link.png
     source/gui/icons/ping.png source/gui/icons/tcp.png source/gui/icons/trace.png source/gui/icons/routes.png
+    source/gui/icons/traffic.png source/gui/icons/flows.png
     source/gui/icons/arp.png source/gui/icons/mac.png
     source/gui/icons/start.png source/gui/icons/shutdown.png source/gui/icons/poweroff.png
     source/gui/icons/settings.png source/gui/icons/more.png source/gui/icons/create.png)
@@ -117,7 +121,7 @@ if(MCF_GUI)
   add_dependencies(test-gui mcfabric-gui mcfabricd) # both programs copy the same libraries
   # Two halves that can run at the same time. Both need the VM that newVmForm makes.
   add_test(NAME gui_network COMMAND test-gui - newVmForm network)
-  add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library rememberPage)
+  add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library traffic rememberPage)
   set_tests_properties(gui_network gui_forms PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
   foreach(program mcfabric-gui test-gui)
     target_link_libraries(${program} PRIVATE mcfabric-ui)
@@ -151,7 +155,7 @@ add_executable(test-frame-stream tests/unit/test_frame_stream.c)
 target_link_libraries(test-frame-stream PRIVATE mcfabric)
 add_test(NAME frame_stream COMMAND test-frame-stream)
 
-foreach(name topology fabric)
+foreach(name topology fabric traffic)
   add_executable(test-${name} tests/unit/test_${name}.c)
   target_link_libraries(test-${name} PRIVATE mcfabric)
   add_test(NAME ${name} COMMAND test-${name} ${CMAKE_SOURCE_DIR}/docs/examples)

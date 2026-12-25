@@ -177,7 +177,7 @@ mcf_route mcf_routing_find(const mcf_routing *r, int device, uint32_t ip)
         if (lan < 0 && t->devices[x->device].type == MCF_ROUTER)
             lan = x->lan;
     }
-    if (t->devices[device].type == MCF_ECHO) {
+    if (mcf_is_simulated(t, device)) {
         for (int i = 0; i < t->iface_count; i++)
             if (t->ifaces[i].device == device && t->ifaces[i].link >= 0 && t->ifaces[i].gateway)
                 return (mcf_route){i, t->ifaces[i].gateway};
@@ -247,7 +247,7 @@ int mcf_routing_list(const mcf_routing *r, int device, mcf_route_entry *out)
         if (p->exit >= 0)
             out[count++] = describe(r, NULL, p);
     }
-    for (int i = 0; i < t->iface_count && t->devices[device].type == MCF_ECHO; i++)
+    for (int i = 0; i < t->iface_count && mcf_is_simulated(t, device); i++)
         if (t->ifaces[i].device == device && t->ifaces[i].link >= 0 && t->ifaces[i].gateway) {
             out[count++] = (mcf_route_entry){.way = {i, t->ifaces[i].gateway}, .hops = -1};
             break;

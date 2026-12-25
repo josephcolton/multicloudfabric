@@ -1,0 +1,224 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "gui/traffic_forms.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QRegularExpressionValidator>
+#include <QSpinBox>
+#include <QVarLengthArray>
+#include <QVBoxLayout>
+
+#include "gui/link_graphs.h"
+
+mcf_flow readFlow(const QStringList &words)
+{
+    mcf_flow flow{};
+    QList<QByteArray> texts;
+    QVarLengthArray<char *> fields;
+    for (const QString &word : words)
+        texts.append(word.toUtf8());
+    for (QByteArray &text : texts)
+        fields.append(text.data());
+    if (mcf_flow_read(&flow, fields.data(), int(fields.size())))
+        flow = mcf_flow{};
+    return flow;
+}
+
+QString sizeText(double bytes)
+{
+    const char *unit = bytes < 999.5 ? "B" : bytes < 999.5e3 ? "kB" : bytes < 999.5e6 ? "MB" : "GB";
+    const double n = bytes < 999.5 ? bytes : bytes < 999.5e3 ? bytes / 1e3 : bytes < 999.5e6 ? bytes / 1e6 : bytes / 1e9;
+    return QString("%1 %2").arg(QString::number(n, 'f', bytes >= 999.5 && n < 99.95 ? 1 : 0), unit);
+}
+
+QString flowText(const mcf_flow &flow, const QString &to)
+{
+    QString text = flow.icmp ? QObject::tr("ICMP to %1, %2").arg(to, rateText(double(flow.rate_bps))) :
+                               QObject::tr("UDP to %1, port %2, %3").arg(to).arg(flow.port).arg(rateText(double(flow.rate_bps)));
+    if (flow.total)
+        text += ", " + QObject::tr("%1 in total").arg(sizeText(double(flow.total)));
+    return text;
+}
+
+QString listenerText(const QStringList &words) { return QObject::tr("Listens at UDP port %1").arg(words.value(1)); }
+
+static QDialogButtonBox *finish(QDialog *d, QVBoxLayout *layout)
+{
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Ok)->setObjectName("flowOk");
+    QObject::connect(buttons, &QDialogButtonBox::rejected, d, &QDialog::reject);
+    layout->addWidget(buttons);
+    return buttons;
+}
+
+static QCheckBox *autoBox(bool on)
+{
+    auto *box = new QCheckBox(QObject::tr("Start together with the network"));
+    box->setObjectName("flowAuto");
+    box->setChecked(on);
+    return box;
+}
+
+bool askFlow(QWidget *parent, const QList<FlowTarget> &targets, const QStringList &taken, QStringList *words)
+{
+    mcf_flow now = readFlow(*words);
+    const bool fresh = !now.rate_bps;
+    if (fresh) {
+        now.rate_bps = 1000000;
+        now.port = MCF_TRAFFIC_PORT;
+    }
+    QDialog d(parent);
+    d.setObjectName("flowForm");
+    d.setWindowTitle(fresh ? QObject::tr("Send traffic") : QObject::tr("Change the traffic"));
+    auto *layout = new QVBoxLayout(&d);
+    auto *form = new QFormLayout;
+    layout->addLayout(form);
+
+    auto *to = new QComboBox;
+    to->setObjectName("flowTo");
+    to->setEditable(true);
+    to->setInsertPolicy(QComboBox::NoInsert);
+    to->setToolTip(QObject::tr("A device, or the address of one in this network"));
+    for (const FlowTarget &t : targets)
+        to->addItem(t.icon, t.text, t.name);
+    if (!fresh) {
+        const int i = to->findData(QString::fromUtf8(now.to));
+        to->setCurrentIndex(i);
+        if (i < 0)
+            to->setEditText(QString::fromUtf8(now.to));
+    }
+    auto *kind = new QComboBox;
+    kind->setObjectName("flowKind");
+    kind->addItem(QObject::tr("UDP packets"), "udp");
+    kind->addItem(QObject::tr("ICMP: pings, which come back"), "icmp");
+    kind->setCurrentIndex(now.icmp);
+    auto *rate = new QDoubleSpinBox;
+    rate->setObjectName("flowRate");
+    rate->setDecimals(3);
+    rate->setRange(0.001, 10000);
+    rate->setSuffix(QObject::tr(" Mbps"));
+    rate->setStepType(QAbstractSpinBox::AdaptiveDecimalStepType);
+    rate->setValue(double(now.rate_bps) / 1e6);
+    rate->setToolTip(QObject::tr("As the links count it, with all headers"));
+    auto *amount = new QDoubleSpinBox;
+    amount->setObjectName("flowTotal");
+    amount->setDecimals(1);
+    amount->setRange(0, 10000000);
+    amount->setSpecialValueText(QObject::tr("until it is stopped"));
+    amount->setSuffix(QObject::tr(" MB"));
+    amount->setStepType(QAbstractSpinBox::AdaptiveDecimalStepType);
+    amount->setValue(double(now.total) / 1e6);
+    amount->setToolTip(QObject::tr("Stops after this much, or goes on if it is 0"));
+    auto number = [](const char *name, int least, int most, unsigned value, const QString &none) {
+        auto *box = new QSpinBox;
+        box->setObjectName(name);
+        box->setRange(none.isEmpty() ? least : least - 1, most);
+        box->setSpecialValueText(none); /* for the value below the least */
+        box->setValue(value ? int(value) : least - 1);
+        return box;
+    };
+    auto *port = number("flowPort", 1, 65535, now.port, QString());
+    auto *from = number("flowFrom", 1, 65535, now.from_port, QObject::tr("any"));
+    auto *size = number("flowSize", MCF_LOWEST_SIZE, MCF_HIGHEST_MTU, now.size, QObject::tr("as large as fits"));
+    size->setToolTip(QObject::tr("The size of each packet in bytes, as the MTU counts it"));
+    auto *name = new QLineEdit(QString::fromUtf8(now.name));
+    name->setObjectName("flowName");
+    name->setMaxLength(int(sizeof now.name) - 1);
+    name->setValidator(new QRegularExpressionValidator(QRegularExpression("[A-Za-z0-9][A-Za-z0-9_-]*"), name));
+    for (int n = 1; fresh && name->text().isEmpty(); n++)
+        if (!taken.contains(QString("stream%1").arg(n)))
+            name->setText(QString("stream%1").arg(n));
+    name->setToolTip(QObject::tr("A short name without spaces, for scripts"));
+    auto *begins = autoBox(now.at_start);
+    form->addRow(QObject::tr("&Send to:"), to);
+    form->addRow(QObject::tr("&Type:"), kind);
+    form->addRow(QObject::tr("S&peed:"), rate);
+    form->addRow(QObject::tr("&Amount:"), amount);
+    form->addRow(QObject::tr("To p&ort:"), port);
+    form->addRow(QObject::tr("&From port:"), from);
+    form->addRow(QObject::tr("Pac&ket size:"), size);
+    form->addRow(QObject::tr("&Name:"), name);
+    form->addRow(QString(), begins);
+    auto *wrong = new QLabel;
+    wrong->setObjectName("flowWrong");
+    wrong->setWordWrap(true);
+    wrong->setStyleSheet("background: #fff3cd; color: #4d3800; padding: 4px;");
+    wrong->hide();
+    layout->addWidget(wrong);
+    auto *buttons = finish(&d, layout);
+
+    const auto ports = [=] {
+        const bool udp = kind->currentData().toString() == "udp";
+        port->setEnabled(udp);
+        from->setEnabled(udp);
+    };
+    QObject::connect(kind, &QComboBox::currentIndexChanged, &d, ports);
+    ports();
+    QStringList made;
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &d, [&] {
+        const int i = to->findText(to->currentText());
+        const bool udp = kind->currentData().toString() == "udp";
+        const auto digits = [](double v) { return QString::number(v, 'f', 6).remove(QRegularExpression("\\.?0+$")); };
+        made = {name->text(), i >= 0 ? to->itemData(i).toString() : to->currentText().trimmed(), kind->currentData().toString(),
+                "rate=" + (rate->value() < 1 ? digits(rate->value() * 1000) + "kbps" : digits(rate->value()) + "mbps")};
+        if (udp)
+            made.append(QString("port=%1").arg(port->value()));
+        if (udp && from->value())
+            made.append(QString("from-port=%1").arg(from->value()));
+        if (size->value() >= MCF_LOWEST_SIZE)
+            made.append(QString("size=%1").arg(size->value()));
+        if (amount->value() > 0)
+            made.append("total=" + digits(amount->value()) + "mb");
+        if (begins->isChecked())
+            made.append("start=auto");
+        QString why;
+        if (taken.contains(made[0]))
+            why = QObject::tr("There is already traffic with this name here. Choose another.");
+        else if (made[1].isEmpty() || made[1].contains(QRegularExpression("[|#\\s]")))
+            why = QObject::tr("Choose where to send it.");
+        else if (!readFlow(made).rate_bps)
+            why = QObject::tr("It needs a name of letters and digits.");
+        wrong->setText(why);
+        wrong->setVisible(!why.isEmpty());
+        if (why.isEmpty())
+            d.accept();
+    });
+    if (d.exec() != QDialog::Accepted)
+        return false;
+    *words = made;
+    return true;
+}
+
+bool askListener(QWidget *parent, QStringList *words)
+{
+    QDialog d(parent);
+    d.setObjectName("listenerForm");
+    d.setWindowTitle(QObject::tr("Listen at a port"));
+    auto *layout = new QVBoxLayout(&d);
+    auto *note = new QLabel(QObject::tr("Counts the UDP packets that come to this port."));
+    layout->addWidget(note);
+    auto *form = new QFormLayout;
+    layout->addLayout(form);
+    auto *port = new QSpinBox;
+    port->setObjectName("flowPort");
+    port->setRange(1, 65535);
+    port->setValue(words->value(1, QString::number(MCF_TRAFFIC_PORT)).toInt());
+    auto *begins = autoBox(words->contains("start=auto"));
+    form->addRow(QObject::tr("&Port:"), port);
+    form->addRow(QString(), begins);
+    QObject::connect(finish(&d, layout), &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    if (d.exec() != QDialog::Accepted)
+        return false;
+    *words = {"udp", QString::number(port->value())};
+    if (begins->isChecked())
+        words->append("start=auto");
+    return true;
+}

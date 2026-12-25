@@ -61,6 +61,36 @@ An echo host is written like a host, with one interface that has its address: `-
 
 It answers traceroute in its ICMP, UDP and TCP modes. To UDP and TCP it answers "port unreachable", as a computer does when nothing is listening.
 
+### `[traffic-hosts]`
+
+A traffic host is an echo host that can also send and count bulk traffic, to load a network, to see how other traffic fares beside it, or to test a firewall. It is written like an echo host, followed by what it sends and where it listens:
+
+```text
+[traffic-hosts]
+video|Video
+-iface|int1|address=10.0.1.20/24
+-send|film|sink|udp|rate=5mbps|port=5001
+-send|pings|server|icmp|rate=100kbps|total=10mb
+sink|Consumer
+-iface|int1|address=10.0.2.20/24
+-listen|udp|5001
+```
+
+`-send|name|destination|type|settings...` describes a stream. The destination is a device, an interface such as `client.int1`, or an address in this network. Traffic is never sent to the internet. The type is `udp` or `icmp`, which sends pings, so that the same amount comes back.
+
+| Setting | Meaning |
+|---|---|
+| `rate=5mbps` | Its speed, from `1kbps` to `10gbps`. Default: `1mbps`. All headers count, as in a link's `bandwidth`. |
+| `total=100mb` | Stops after this much, in `kb`, `mb`, `gb` or `tb`. Default: goes on until it is stopped. |
+| `size=1000` | The size of each packet, from 64 to 9000 bytes, as an MTU counts it. Default: as large as fits. If a packet is too large for a link on the way, the next ones are smaller. |
+| `port=5001` | With UDP, the port that it goes to. Default: 5001. |
+| `from-port=6000` | With UDP, the port that it comes from. Default: one for each stream, from 30000. |
+| `start=auto` | Starts together with the network. Otherwise it waits until it is started. |
+
+`-listen|udp|port` counts what comes to a port, also from virtual machines, and can have `start=auto` too. To other ports, and while it is stopped, the answer is "port unreachable".
+
+A traffic host knows what arrives of a UDP stream only if that goes to another traffic host. A stream begins with one ping, so that the devices on the way know each other's MAC addresses; if nobody answers that, it begins after a second.
+
 ### `[backbones]`
 
 A backbone emulates the network between cloud regions. Each region acts as a small LAN with its own gateway. The backbone connects every listed region directly to every other, so a VM in one region can reach any other region with that pair's latency.
@@ -187,6 +217,7 @@ DHCP leases are tracked by MAC address, not by the client ID the guest sends. Cl
 ## Not in version 1
 
 - VLANs.
+- TCP streams from traffic hosts.
 
 ## Still to be designed
 

@@ -1,0 +1,31 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#pragma once
+
+#include <QIcon>
+#include <QList>
+#include <QStringList>
+
+extern "C" {
+#include "topology/topology.h"
+}
+
+class QWidget;
+
+/* A device that a stream can go to. */
+struct FlowTarget {
+    QString text, name; /* name: as in a topology file */
+    QIcon icon;
+};
+
+/* Asks for a stream of a traffic host. 'words' are its fields as in a topology file, such as
+ * "web", "sink", "udp", "rate=5mbps"; or none for a new one. 'taken' are the names of others.
+ * Returns false if it was cancelled. */
+bool askFlow(QWidget *parent, const QList<FlowTarget> &targets, const QStringList &taken, QStringList *words);
+/* The same for a port where it counts, such as "udp", "5001". */
+bool askListener(QWidget *parent, QStringList *words);
+
+mcf_flow readFlow(const QStringList &words); /* all zero if that is not possible */
+/* What a stream does, such as "UDP to Sink, port 5001, 5 Mbps". */
+QString flowText(const mcf_flow &flow, const QString &to);
+QString listenerText(const QStringList &words); /* such as "Listens at UDP port 5001" */
+QString sizeText(double bytes); /* such as "12 MB" */

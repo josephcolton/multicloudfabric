@@ -130,6 +130,7 @@ check trace-udp trace 10.0.2.10 10.0.1.1 10.0.12.2 10.0.2.10
 check trace-icmp trace 10.0.2.10 10.0.1.1 10.0.12.2 10.0.2.10 -- -I
 check trace-tcp trace 10.0.3.10 10.0.1.1 10.0.13.2 10.0.3.10 -- -T -p 81
 check trace-internet first
+check to-consumer bash -c 'for i in $(seq 300); do echo hello > /dev/udp/10.0.2.20/5001; done; echo sent'
 say END
 """
 
@@ -331,7 +332,10 @@ def routers():
     NET = "routers"
     text = (ROOT / "docs" / "examples" / "three-routers.topology").read_text()
     for old, new in (("-iface|int3|address=10.0.23.2/30", "-iface|int3|address=10.0.23.2/30\n-iface|int4|nat"),
-                     ("[links]", "[hosts]\nclient|Client\n-iface|int1\n\n[links]\nclient.int1|s1.intX")):
+                     ("[links]", "[hosts]\nclient|Client\n-iface|int1\n\n"
+                      "[traffic-hosts]\ngen|Generator\n-iface|int1|address=10.0.2.20/24\n-send|pings|client|icmp|rate=2mbps\n"
+                      "-send|web|client|udp|rate=2mbps\n-listen|udp|5001|start=auto\n\n"
+                      "[links]\nclient.int1|s1.intX\ngen.int1|s2.intX")):
         assert text.count(old) == 1
         text = text.replace(old, new)
     file = HOME / "routers.topology"
@@ -357,6 +361,22 @@ def routers():
     cli("net", "tcpping", NET, "echo2", "10.0.1.99", ok=False, says="10.0.1.99 did not answer")
     cli("net", "tcpping", NET, "echo2", "client", "0", ok=False, says="from 1 to 65535")
     step("the VM, the routers and the echo hosts reached each other, and the internet")
+
+    # A traffic host counts what the VM sent to it, and sends to the VM.
+    assert re.search(r"running +300 packets", cli("traffic", "show", NET)), cli("traffic", "show", NET)
+    cli("traffic", "start", NET, "gen")
+    time.sleep(6)
+    text = cli("traffic", "show", NET)
+    sent, lost, pings = re.search(r"gen pings -> client +running  sent .*\((\S+) Mbps\).*lost (\d+) of (\d+)", text).groups()
+    assert 1.98 < float(sent) < 2.02 and int(lost) == 0 and int(pings) > 600, text
+    assert "nothing listens at that port" in text, text  # says the VM
+    cli("traffic", "send", NET, "gen", "out", "1.1.1.1", "udp", "start=auto")
+    time.sleep(1)
+    assert "not in this network" in cli("traffic", "show", NET)
+    cli("traffic", "send", NET, "gen", "out", "nobody", "udp", ok=False, says="no such device")
+    cli("traffic", "stop", NET)
+    assert "running" not in cli("traffic", "show", NET)
+    step("traffic went both ways between a traffic host and the VM")
 
 
 def mtu():

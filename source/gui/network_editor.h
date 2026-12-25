@@ -12,6 +12,7 @@
 class QLabel;
 class QPushButton;
 class QScrollArea;
+class QVBoxLayout;
 
 /* Shows a design, and turns what the mouse does into requests to change it. */
 class NetworkCanvas : public QWidget {
@@ -87,6 +88,9 @@ private:
     QWidget *networkPanel();
     QWidget *devicePanel(const Design::Device &d);
     QWidget *linkPanel(const Design::Link &link);
+    void trafficBoxes(const Design::Device &d, QVBoxLayout *layout);
+    void editFlow(int device, int at); /* the one at this place, or a new one if that is -1 */
+    void editListener(int device, int at);
     void add(mcf_device_type type, const QPoint &at);
     void link(int a, int b);
     void remove(int device); /* or a link */

@@ -25,12 +25,20 @@ public:
         QString reserved; /* of a host: the address that DHCP keeps for it */
         bool dhcp = false, nat = false;
     };
+    /* What a traffic host sends, with the words of a topology file. */
+    struct Flow {
+        int to = 0;     /* the device, whose name is used instead of the one in the words; or 0 */
+        QString iface;  /* like ".int1", if it is needed */
+        QStringList words;
+    };
     struct Device {
         int id = 0;
         mcf_device_type type = MCF_HOST;
         QString name, label;
         QPoint at; /* its middle */
         QList<Iface> ifaces; /* a switch has none here, since its ports are made as needed */
+        QList<Flow> flows; /* these two are only for traffic hosts */
+        QList<QStringList> listeners; /* such as "udp", "5001" */
     };
     struct End {
         int device = 0;
@@ -63,6 +71,9 @@ public:
     const Link *findLink(int id) const;
     /* The router that gives a host its address, or null. */
     const Iface *dhcpFor(const End &host) const;
+
+    Flow flow(const QStringList &words) const; /* finds where it goes */
+    QStringList flowWords(const Flow &flow) const; /* with the present name of that */
 
     int add(mcf_device_type type, const QPoint &at);
     void remove(int id); /* a device or a link */

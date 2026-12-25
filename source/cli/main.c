@@ -70,7 +70,22 @@ static const char usage[] =
     "                              delay=20ms, bandwidth=10mbps or mtu=1400; or down, up,\n"
     "                              or reset, which returns to the topology file's settings\n"
     "  path set NETWORK REGION REGION CHANGE...\n"
-    "                              the same between two regions of a backbone\n"
+    "                              the same between two regions of a backbone\n";
+static const char more_usage[] = /* a compiler need not take longer strings */
+    "  traffic show NETWORK        show what traffic hosts send and count\n"
+    "  traffic send NETWORK HOST NAME TO udp|icmp [SETTING...]\n"
+    "                              add or change a stream of packets from a traffic host to\n"
+    "                              TO, a device or address in the network. A setting is\n"
+    "                              rate=5mbps, total=100mb, size=1000, or with UDP port=5001\n"
+    "                              or from-port=6000\n"
+    "  traffic listen NETWORK HOST udp PORT\n"
+    "                              count what comes to a port of a traffic host\n"
+    "  traffic start NETWORK [HOST [NAME]]\n"
+    "  traffic stop NETWORK [HOST [NAME]]\n"
+    "                              start or stop all, those of a host, or one, naming a\n"
+    "                              listener like udp/5001\n"
+    "  traffic remove NETWORK HOST NAME\n"
+    "                              forget a stream or listener\n"
     "  capture start NETWORK HOST FILE\n"
     "                              record a link's traffic in a file for Wireshark\n"
     "  capture stop NETWORK HOST\n"
@@ -366,8 +381,9 @@ static void print_host(void *context, char *line)
             strcpy(vm, "-");
         /* The address stays last, where scripts look for it. */
         printf("%-22s %-22s %-16s %-10s %8s  %s\n", field[1], field[2], vm, field[3], field[8], field[4]);
-    } else if (n == 4 && !strcmp(field[0], "echo")) {
-        printf("%-22s %-22s %-16s %-10s %8s  %s\n", field[1], field[2], "(echo host)", "connected", "-", field[3]);
+    } else if (n == 4 && (!strcmp(field[0], "echo") || !strcmp(field[0], "traffic"))) {
+        printf("%-22s %-22s %-16s %-10s %8s  %s\n", field[1], field[2],
+               field[0][0] == 'e' ? "(echo host)" : "(traffic host)", "connected", "-", field[3]);
     } else if (n == 3 && !strcmp(field[0], "ssh")) {
         printf("%-22s SSH from this computer: 127.0.0.1 port %s\n", "", field[2]);
     }
@@ -437,6 +453,59 @@ static int link_command(int argc, char **argv)
     return usage_error("unknown or incomplete 'link' command: ", argc ? argv[0] : "");
 }
 
+/* A number of bytes, such as "12.3 MB". */
+static const char *bytes_text(char out[24], const char *digits)
+{
+    const double n = strtod(digits, NULL);
+    snprintf(out, 24, n < 999.5 ? "%.0f B" : n < 999.5e3 ? "%.1f kB" : n < 999.5e6 ? "%.1f MB" : "%.2f GB",
+             n < 999.5 ? n : n < 999.5e3 ? n / 1e3 : n < 999.5e6 ? n / 1e6 : n / 1e9);
+    return out;
+}
+
+/* Prints a line of the traffic. The rates are averages since each began. */
+static void print_traffic(void *context, char *line)
+{
+    char *field[14], *s = line, what[80], sent[24], got[24];
+    int n = 0;
+    (void)context;
+    for (; s && n < 14; n++) {
+        field[n] = s;
+        if ((s = strchr(s, '|')) != NULL)
+            *s++ = '\0';
+    }
+    if (n >= 8 && !strcmp(field[0], "listen")) {
+        snprintf(what, sizeof what, "%s %s", field[1], field[2]);
+        printf("%-40s %-8s %10s packets, %s, from %s%s%s\n", what, field[3], field[4], bytes_text(got, field[5]), field[6],
+               field[7][0] ? "  " : "", field[7]);
+    } else if (n >= 13 && !strcmp(field[0], "send")) {
+        const double seconds = strtod(field[12], NULL) / 1000, packets = strtod(field[8], NULL);
+        snprintf(what, sizeof what, "%s %s -> %s", field[1], field[2], field[3]);
+        printf("%-40s %-8s sent %s in %.1f s (%.3f Mbps)", what, field[5], bytes_text(sent, field[7]), seconds,
+               seconds > 0 ? strtod(field[7], NULL) * 8e-6 / seconds : 0);
+        if (strcmp(field[8], "-") != 0)
+            printf(", arrived %s, lost %s of %s packets, %.1f ms", bytes_text(got, field[9]), field[10], field[6],
+                   packets > 0 ? strtod(field[11], NULL) / packets / 1000 : 0);
+        printf("\n%-40s %s\n", "", field[4]);
+        if (n > 13 && field[13][0])
+            printf("%-40s Note: %s.\n", "", field[13]);
+    }
+}
+
+static int traffic_command(int argc, char **argv)
+{
+    static const struct { const char *name; int least, most; } kinds[] = {
+        {"start", 2, 4}, {"stop", 2, 4}, {"send", 6, 13}, {"listen", 5, 6}, {"remove", 4, 4}};
+    char first[24];
+    if (argc == 2 && !strcmp(argv[0], "show"))
+        return finish(request(argv[1], "traffic", NULL, 0, print_traffic), "", "");
+    for (size_t i = 0; argc > 0 && i < sizeof kinds / sizeof *kinds; i++)
+        if (!strcmp(argv[0], kinds[i].name) && argc >= kinds[i].least && argc <= kinds[i].most) {
+            snprintf(first, sizeof first, "traffic|%s", argv[0]);
+            return finish(request(argv[1], first, argv + 2, argc - 2, NULL), "", "");
+        }
+    return usage_error("unknown or incomplete 'traffic' command: ", argc ? argv[0] : "");
+}
+
 static int path_command(int argc, char **argv)
 {
     if (argc >= 5 && !strcmp(argv[0], "set"))
@@ -502,7 +571,7 @@ static void print_learned(void *context, char *line)
 
 static int check_topology(const char *file)
 {
-    static const char *const kinds[] = {"router", "switch", "host", "backbone", "region", "echo"};
+    static const char *const kinds[] = {"router", "switch", "host", "backbone", "region", "echo", "traffic"};
     mcf_topology *t = malloc(sizeof *t);
     char id[MCF_NAME], ip[16];
     int ok = t != NULL, titled = 0;
@@ -666,6 +735,7 @@ int main(int argc, char **argv)
     }
     if (first >= argc || !strcmp(argv[first], "help") || !strcmp(argv[first], "--help")) {
         fputs(usage, first >= argc ? stderr : stdout);
+        fputs(more_usage, first >= argc ? stderr : stdout);
         return first >= argc ? 2 : 0;
     }
     if (!mcf_net_start()) {
@@ -687,6 +757,8 @@ int main(int argc, char **argv)
         result = link_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "path"))
         result = path_command(argc - first - 1, argv + first + 1);
+    else if (!strcmp(argv[first], "traffic"))
+        result = traffic_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "capture"))
         result = capture_command(argc - first - 1, argv + first + 1);
     else

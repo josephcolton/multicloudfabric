@@ -12,12 +12,13 @@
 
 struct Kind { mcf_device_type type; const char *section, *name; };
 static const Kind kinds[] = {{MCF_ROUTER, "routers", "r"}, {MCF_SWITCH, "switches", "s"},
-                             {MCF_HOST, "hosts", "host"}, {MCF_ECHO, "echo-hosts", "echo"}};
+                             {MCF_HOST, "hosts", "host"}, {MCF_ECHO, "echo-hosts", "echo"},
+                             {MCF_TRAFFIC, "traffic-hosts", "traffic"}};
 
 QString typeName(mcf_device_type type)
 {
     return type == MCF_ROUTER ? QObject::tr("Router") : type == MCF_SWITCH ? QObject::tr("Switch") :
-           type == MCF_ECHO ? QObject::tr("Echo Host") : QObject::tr("Host");
+           type == MCF_ECHO ? QObject::tr("Echo Host") : type == MCF_TRAFFIC ? QObject::tr("Traffic Host") : QObject::tr("Host");
 }
 
 /* --- Reading and writing ----------------------------------------------------- */
@@ -38,6 +39,8 @@ Design Design::read(const QString &text, const mcf_topology &t)
     struct Late { QString host, address; };
     QList<Late> reserved;
     QList<QStringList> links;
+    struct Send { int from; QStringList words; };
+    QList<Send> sends;
     for (QString line : text.split('\n')) {
         line = line.section('#', 0, 0).remove(QChar(0xFEFF)).trimmed();
         QStringList field = line.split('|');
@@ -66,6 +69,10 @@ Design Design::read(const QString &text, const mcf_topology &t)
             d.devices.append(x);
         } else if (field[0] == "-reserve") {
             reserved.append({field[1], field[2]});
+        } else if (field[0] == "-send") {
+            sends.append({d.devices.last().id, field.mid(1)});
+        } else if (field[0] == "-listen") {
+            d.devices.last().listeners.append(field.mid(1));
         } else if (d.devices.last().type != MCF_SWITCH) {
             Iface i;
             i.name = field[1];
@@ -100,6 +107,8 @@ Design Design::read(const QString &text, const mcf_topology &t)
     for (const Late &r : std::as_const(reserved))
         if (Iface *i = d.iface(end(r.host)))
             i->reserved = r.address;
+    for (const Send &s : std::as_const(sends))
+        d.find(s.from)->flows.append(d.flow(s.words));
     for (const QStringList &field : std::as_const(links))
         d.links.append({d.next++, {end(field[0]), end(field[1])}, field.mid(2)});
     return d;
@@ -123,7 +132,7 @@ QByteArray Design::text() const
                 section += "-iface|" + i.name;
                 if (i.nat)
                     section += "|nat";
-                if (d.type == MCF_ROUTER || d.type == MCF_ECHO)
+                if (d.type == MCF_ROUTER || isSimulated(d.type))
                     section += i.nat ? QString() : "|address=" + i.address;
                 if (i.dhcp)
                     section += "|dhcp=server";
@@ -132,6 +141,10 @@ QByteArray Design::text() const
                         section += QString("|%1=%2").arg(name, value);
                 section += '\n';
             }
+            for (const Flow &flow : d.flows)
+                section += "-send|" + flowWords(flow).join('|') + '\n';
+            for (const QStringList &words : d.listeners)
+                section += "-listen|" + words.join('|') + '\n';
             for (const Iface &i : d.ifaces)
                 for (const End &other : i.dhcp ? lan({d.id, i.name}) : QList<End>())
                     if (const Iface *host = iface(other); !host->reserved.isEmpty() && find(other.device)->type == MCF_HOST)
@@ -151,6 +164,27 @@ QByteArray Design::text() const
     return (out + layout).toUtf8();
 }
 
+Design::Flow Design::flow(const QStringList &words) const
+{
+    Flow f{0, {}, words};
+    const QString to = words.value(1);
+    for (const Device &x : devices) {
+        if (x.name == to)
+            return {x.id, {}, words};
+        if (x.name == to.section('.', 0, -2)) /* a longer name may still fit whole */
+            f = {x.id, "." + to.section('.', -1), words};
+    }
+    return f;
+}
+
+QStringList Design::flowWords(const Flow &flow) const
+{
+    QStringList words = flow.words;
+    if (const Device *d = find(flow.to))
+        words[1] = d->name + flow.iface;
+    return words;
+}
+
 QString Design::problem() const
 {
     static const QRegularExpression lineNumber("\\Aline [0-9]+: "), name("\\A[A-Za-z0-9][A-Za-z0-9._-]*\\z");
@@ -163,7 +197,7 @@ QString Design::problem() const
             return QObject::tr("The name of %1 can only have letters, digits, dots, hyphens and underscores, and "
                                "must start with a letter or digit.").arg(title);
         for (const Iface &i : d.ifaces) {
-            if ((d.type == MCF_ECHO || (d.type == MCF_ROUTER && !i.nat)) && !readAddress(i.address, &ip, &prefix))
+            if ((isSimulated(d.type) || (d.type == MCF_ROUTER && !i.nat)) && !readAddress(i.address, &ip, &prefix))
                 return QObject::tr("%1 needs an address like 192.168.0.1/24.").arg(title);
             if (!i.reserved.isEmpty() && !readAddress(i.reserved, &ip, nullptr))
                 return QObject::tr("Write the reserved address of %1 like 192.168.0.10, or leave it empty.").arg(title);
@@ -386,7 +420,7 @@ void Design::settle(const End &reference)
     }
     for (const End &end : all) {
         Iface *i = iface(end);
-        if (find(end.device)->type != MCF_ECHO)
+        if (!isSimulated(find(end.device)->type))
             continue;
         if (!(end == reference))
             move(i, 10);
@@ -404,7 +438,7 @@ void Design::settle(const End &reference)
         return;
     }
     /* An echo host that chose the subnet may be in the router's DHCP range. */
-    if (find(reference.device)->type == MCF_ECHO)
+    if (isSimulated(find(reference.device)->type))
         for (const End &end : all)
             if (find(end.device)->type == MCF_ROUTER) {
                 settle(end);
@@ -458,10 +492,12 @@ int Design::add(mcf_device_type type, const QPoint &at)
                 d.label = QString("%1 %2").arg(typeName(type)).arg(n);
             }
         }
-    if (type == MCF_HOST || type == MCF_ECHO) {
+    if (type == MCF_TRAFFIC) /* so that others can send to it at once */
+        d.listeners.append({"udp", QString::number(MCF_TRAFFIC_PORT)});
+    if (type == MCF_HOST || isSimulated(type)) {
         Iface i;
         i.name = "int1";
-        if (type == MCF_ECHO)
+        if (isSimulated(type))
             i.address = "192.168.0.10/24"; /* until it is linked to a network */
         d.ifaces.append(i);
     }
@@ -487,6 +523,8 @@ void Design::remove(int id)
         if (link.id == id || link.end[0].device == id || link.end[1].device == id)
             removeLink(link);
     devices.removeIf([id](const Device &d) { return d.id == id; });
+    for (Device &d : devices)
+        d.flows.removeIf([id](const Flow &f) { return f.to == id; });
     separate();
 }
 
@@ -533,7 +571,7 @@ QString Design::connect(int a, int b)
         for (const Iface &i : d->ifaces)
             if (end[k].iface.isEmpty() && !i.nat && !linked({d->id, i.name}))
                 end[k].iface = i.name;
-        if (end[k].iface.isEmpty() && (d->type == MCF_HOST || d->type == MCF_ECHO))
+        if (end[k].iface.isEmpty() && (d->type == MCF_HOST || isSimulated(d->type)))
             return QObject::tr("%1 already has a link. Use a switch to connect several devices.").arg(d->label);
     }
     for (int k = 0; k < 2; k++) {
@@ -579,7 +617,7 @@ QString Design::connect(int a, int b)
             router = e;
         else if (type == MCF_ROUTER && !reference.device)
             reference = e;
-        else if (type == MCF_ECHO && !echo.device)
+        else if (isSimulated(type) && !echo.device)
             echo = e;
     }
     bool direct = find(a)->type == MCF_ROUTER && find(b)->type == MCF_ROUTER;

@@ -106,6 +106,28 @@ mcfabric-cli net macs three-routers s1
 mcfabric-cli net clear three-routers s1
 ```
 
+## Make traffic
+
+A **traffic host** is an echo host that can also send bulk traffic, and count what arrives. Use it to load a link, to see how other traffic fares beside it, or to check the graphs and recordings. It needs no virtual machine. [cross-traffic.topology](docs/examples/cross-traffic.topology) has two that share a slow link.
+
+1. In the editor, drag **Traffic Host** to the drawing. Under **Traffic**, press **Send** to add a stream: where it goes, UDP or ICMP, its speed, and its ports. A new traffic host already listens at port 5001. Press **Listen** for more ports.
+2. Start the network. Nothing is sent yet.
+3. Click a traffic host. **Start** begins one stream, and **Start all** everything in the network. The table shows the speed, what arrives, the losses and the delay.
+
+A stream can go to a virtual machine too, and a virtual machine can send to a traffic host. Streams can be added and changed while the network is on. Those changes last until it is turned off.
+
+From scripts:
+
+```text
+mcfabric-cli traffic start cross-traffic               # or only: traffic start cross-traffic video film
+mcfabric-cli traffic show cross-traffic
+mcfabric-cli traffic send cross-traffic video film sink udp rate=20mbps    # change it, or add another
+mcfabric-cli traffic listen cross-traffic sink udp 7000
+mcfabric-cli traffic stop cross-traffic
+```
+
+The settings are those of [`[traffic-hosts]`](docs/topology_format.md#traffic-hosts).
+
 ## Build and test
 
 On Windows, this needs MSYS2 (UCRT64 GCC), CMake, Ninja, Python 3 and libslirp (`mingw-w64-ucrt-x86_64-libslirp`). If libslirp is not installed in MSYS2, set `MCF_SLIRP_ROOT` to the folder that holds it. On Linux, this needs GCC, CMake 3.21 or later, Ninja, Python 3 and libslirp 4.7 or later with its development files. On Ubuntu 26.04, install `gcc libc6-dev cmake ninja-build python3 libslirp-dev`, and `qemu-system-x86 qemu-utils` to run VMs. On Alpine, install `gcc musl-dev cmake ninja python3 libslirp-dev`. Then use the `linux` preset instead of `mingw`.

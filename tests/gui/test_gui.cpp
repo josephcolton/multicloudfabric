@@ -1384,6 +1384,129 @@ private slots:
         QVERIFY(find<QPushButton>(w, "openFirst")->isVisible());
     }
 
+    /* Traffic hosts, in the editor and while their network is on. */
+    void traffic()
+    {
+        /* What the form asks for; 'fill' changes it first. */
+        auto form = [this](const char *name, std::function<void(QDialog &)> fill) {
+            auto *timer = new QTimer(qApp);
+            connect(timer, &QTimer::timeout, this, [=] {
+                auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!d || d->objectName() != name)
+                    return;
+                timer->stop();
+                timer->deleteLater();
+                fill(*d);
+                QTest::mouseClick(find<QPushButton>(*d, "flowOk"), Qt::LeftButton);
+            });
+            timer->start(50);
+        };
+        /* Renaming a device takes the traffic to it along, and removing it ends that. */
+        auto t = QSharedPointer<mcf_topology>::create();
+        Design d;
+        const int s1 = d.add(MCF_SWITCH, {100, 100}), a = d.add(MCF_TRAFFIC, {100, 200}), b = d.add(MCF_TRAFFIC, {300, 200}), h = d.add(MCF_HOST, {500, 200});
+        for (int x : {a, b, h})
+            QCOMPARE(d.connect(s1, x), QString());
+        QVERIFY(d.find(a)->ifaces[0].address != d.find(b)->ifaces[0].address);
+        QCOMPARE(d.find(a)->label, "Traffic Host 1");
+        d.find(a)->flows = {d.flow({"one", "traffic2", "udp", "rate=2mbps"}), d.flow({"two", "host1.int1", "icmp"}), d.flow({"three", "192.168.0.77", "udp"})};
+        QCOMPARE(check(d, t.data()), QString());
+        QVERIFY(t->stream_count == 3 && t->listener_count == 2);
+        d.find(b)->name = "sink";
+        d.find(h)->name = "pc";
+        QVERIFY(d.text().contains("-send|one|sink|udp|rate=2mbps\n-send|two|pc.int1|icmp\n-send|three|192.168.0.77|udp\n-listen|udp|5001\n"));
+        QCOMPARE(check(d, t.data()), QString());
+        QCOMPARE(Design::read(d.text(), *t).text(), d.text());
+        d.remove(h);
+        QVERIFY(d.find(a)->flows.size() == 2 && !d.text().contains("|two|"));
+        QCOMPARE(check(d, t.data()), QString());
+
+        /* The editor's panel has a box for each. */
+        NetworkEditor e("my-net", d, {}, [](const Design &, const Design &) { return QString(); });
+        e.show();
+        find<NetworkCanvas>(e, "canvas")->select(a);
+        QTRY_VERIFY(e.findChild<QToolButton *>("flow-one"));
+        form("flowForm", [this](QDialog &f) {
+            QVERIFY(find<QComboBox>(f, "flowTo")->findText("Traffic Host 2") >= 0 && find<QComboBox>(f, "flowTo")->findText("Traffic Host 1") < 0);
+            QCOMPARE(find<QLineEdit>(f, "flowName")->text(), "stream1");
+            find<QDoubleSpinBox>(f, "flowRate")->setValue(0.5);
+            find<QDoubleSpinBox>(f, "flowTotal")->setValue(12.5);
+            find<QSpinBox>(f, "flowFrom")->setValue(7000);
+            picture(f, "flow-form");
+        });
+        QTest::mouseClick(find<QPushButton>(e, "addFlow"), Qt::LeftButton);
+        QTRY_VERIFY(e.findChild<QToolButton *>("flow-stream1"));
+        QCOMPARE(find<QToolButton>(e, "flow-stream1")->text(), "UDP to Traffic Host 2, port 5001, 500 kbps, 12.5 MB in total");
+        find<QToolButton>(e, "flow-stream1")->setChecked(true);
+        picture(e, "editor-traffic");
+        form("flowForm", [this](QDialog &f) {
+            QVERIFY(find<QDoubleSpinBox>(f, "flowTotal")->value() == 12.5 && find<QSpinBox>(f, "flowFrom")->value() == 7000);
+            find<QComboBox>(f, "flowKind")->setCurrentIndex(1);
+            QVERIFY(!find<QSpinBox>(f, "flowPort")->isEnabled());
+        });
+        QTest::mouseClick(find<QPushButton>(e, "change-flow-stream1"), Qt::LeftButton);
+        QTRY_COMPARE(find<QToolButton>(e, "flow-stream1")->text(), "ICMP to Traffic Host 2, 500 kbps, 12.5 MB in total");
+        QTest::mouseClick(find<QPushButton>(e, "drop-flow-stream1"), Qt::LeftButton);
+        QTRY_VERIFY(!e.findChild<QToolButton *>("flow-stream1"));
+        e.hide();
+
+        /* A real network: 5 and 8 Mbps through a link of 10. */
+        QString said;
+        MainWindow w(manager);
+        w.show();
+        w.openNetwork(EXAMPLES "/cross-traffic.topology");
+        QTRY_VERIFY(w.findChild<NetworkPage *>()->selected() && find<QAction>(w, "startNet")->isEnabled());
+        find<QAction>(w, "startNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "stopNet")->isEnabled(), 15000);
+        QTRY_VERIFY(w.findChild<NetworkPage *>()->selected()->running);
+        picture(w, "traffic-map");
+        emit w.findChild<NetworkPage *>()->deviceClicked("video");
+        auto *dialog = w.findChild<DeviceDialog *>();
+        QVERIFY(dialog && find<QToolButton>(*dialog, "flows")->isVisible() && find<QToolButton>(*dialog, "flows")->isChecked());
+        auto *table = find<QTableWidget>(*dialog, "trafficTable");
+        auto cell = [table](int row, int column) { return table->item(row, column) ? table->item(row, column)->text() : QString(); };
+        QTRY_COMPARE(table->rowCount(), 1);
+        QCOMPARE(cell(0, 1), "UDP to Consumer, port 5001, 5.0 Mbps");
+        QCOMPARE(cell(0, 6), "0 B"); /* nothing begins by itself */
+        QTest::mouseClick(find<QPushButton>(*dialog, "switch-film"), Qt::LeftButton);
+        QTRY_VERIFY(cell(0, 2) == "5.0 Mbps");
+        QTRY_VERIFY(find<QLabel>(*dialog, "trafficState")->text().contains("nothing listens at that port"));
+        QTest::mouseClick(find<QPushButton>(*dialog, "trafficStart"), Qt::LeftButton);
+        QTRY_VERIFY(!find<QLabel>(*dialog, "trafficState")->text().contains("nothing listens"));
+        QTRY_VERIFY(cell(0, 3).endsWith("Mbps") && cell(0, 5).endsWith(" ms"));
+        /* One more, added while it is on. */
+        form("flowForm", [this](QDialog &f) {
+            auto *to = find<QComboBox>(f, "flowTo");
+            to->setCurrentIndex(to->findText("Router 2"));
+            find<QComboBox>(f, "flowKind")->setCurrentIndex(1);
+            find<QLineEdit>(f, "flowName")->setText("extra");
+            find<QCheckBox>(f, "flowAuto")->setChecked(true);
+        });
+        QTest::mouseClick(find<QPushButton>(*dialog, "trafficSend"), Qt::LeftButton);
+        QTRY_COMPARE(table->rowCount(), 2);
+        QTRY_VERIFY(cell(1, 2).endsWith("Mbps") || cell(1, 2).endsWith("kbps"));
+        QTest::qWait(3000);
+        picture(*dialog, "device-traffic");
+        table->selectRow(1);
+        QTest::mouseClick(find<QPushButton>(*dialog, "trafficRemove"), Qt::LeftButton);
+        QTRY_COMPARE(table->rowCount(), 1);
+        dialog->choose("sink");
+        QTRY_COMPARE(table->rowCount(), 2);
+        QTRY_VERIFY(cell(0, 1) == "Listens at UDP port 5001" && cell(0, 3).endsWith("Mbps"));
+        picture(*dialog, "device-consumer");
+        QTest::mouseClick(find<QPushButton>(*dialog, "trafficStop"), Qt::LeftButton);
+        QTRY_COMPARE(find<QPushButton>(*dialog, "switch-udp/5001")->text(), "Start");
+        /* Its other tools are those of an echo host. */
+        dialog->choose(Tool::Routes);
+        QTRY_COMPARE(find<QTableWidget>(*dialog, "table")->rowCount(), 2);
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "deleteNet")->isEnabled(), 15000);
+        answer(QMessageBox::Yes, &said);
+        find<QAction>(w, "deleteNet")->trigger();
+        QTRY_VERIFY(!w.findChild<DeviceDialog *>());
+        QTRY_VERIFY(!w.findChild<NetworkPage *>()->selected());
+    }
+
     /* The program opens on the page where it was closed. */
     void rememberPage()
     {
