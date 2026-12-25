@@ -36,6 +36,12 @@ const char *mcf_book_remove(mcf_book *b, int iface, const char *to);
 void mcf_book_clear(mcf_book *b); /* counts from 0 again */
 int mcf_book_rule(const mcf_book *b, int i, mcf_egress_status *out); /* 0 if there are no more */
 /* What has left an interface cost, or -1 if it has no rules. */
+/* The same for a cloud: from a region, by its number, to another, itself, or the internet,
+ * which is region_count. */
+void mcf_book_add_region(mcf_book *b, int from, int to, const uint8_t *frame, size_t length);
+typedef struct { int priced; double price, cost; uint64_t bytes; } mcf_region_cost;
+mcf_region_cost *mcf_book_region(mcf_book *b, int from, int to); /* its price can be changed */
+
 double mcf_book_cost(const mcf_book *b, int iface);
 
 #endif

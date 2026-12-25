@@ -528,7 +528,7 @@ void MainWindow::updateActions()
     shutDownVmsAction->setEnabled(netIdle && !vmsFor(*net, VmAction::ShutDown).isEmpty());
     stopNetAction->setEnabled(netIdle && net->running);
     editNetAction->setEnabled(netIdle && net->topology && Design::canRead(*net->topology));
-    exportNetAction->setEnabled(netIdle && net->topology && !net->topology->metrics_count);
+    exportNetAction->setEnabled(netIdle && net->topology && !net->topology->metrics_count && !net->topology->prices_count);
     deleteNetAction->setEnabled(netIdle && !net->running);
     deleteNetAction->setToolTip(net && net->running ? tr("Stop the network first. Then it can be deleted.") : tr("Delete the network"));
     const VmInfo *vm = tabs->currentIndex() == 0 ? selected() : nullptr;

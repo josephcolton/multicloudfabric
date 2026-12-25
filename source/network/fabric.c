@@ -124,6 +124,21 @@ static void leave(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
 
 /* --- Switch ---------------------------------------------------------------- */
 
+/* The port of a region that leads to the rest of its cloud. */
+static int is_gateway(const mcf_fabric *f, int port)
+{
+    const int peer = mcf_topology_peer(f->t, port);
+    return peer >= 0 && f->t->devices[f->t->ifaces[peer].device].type == MCF_BACKBONE;
+}
+
+static int region_of(const mcf_fabric *f, int device)
+{
+    for (int i = 0; i < f->t->iface_count; i++)
+        if (f->t->ifaces[i].device == device && is_gateway(f, i))
+            return f->t->ifaces[mcf_topology_peer(f->t, i)].region;
+    return 0;
+}
+
 static mac_entry *mac_set(switch_state *s, const uint8_t *mac)
 {
     return s->entries[(mac[3] * 31u + mac[4] * 7u + mac[5]) % MAC_SETS];
@@ -151,8 +166,11 @@ static void switch_frame(mcf_fabric *f, int port, const uint8_t *frame, size_t n
         mac_entry *set = mac_set(s, frame);
         for (int i = 0; i < MAC_WAYS; i++)
             if (set[i].seen && f->now - set[i].seen < MAC_AGE_MS && !memcmp(set[i].mac, frame, 6)) {
-                if (set[i].port != port)
+                if (set[i].port != port) {
+                    if (f->t->devices[device].type == MCF_REGION && !is_gateway(f, port) && !is_gateway(f, set[i].port))
+                        mcf_book_add_region(f->egress, region_of(f, device), region_of(f, device), frame, n);
                     leave(f, set[i].port, frame, n);
+                }
                 return;
             }
     }
@@ -279,19 +297,30 @@ static void learn_neighbor(mcf_fabric *f, int iface, uint32_t ip, const uint8_t 
 static void cross_backbone(mcf_fabric *f, int from, int to, uint8_t *p, size_t n)
 {
     /* Targets below zero are regions; the others are the far ends of links. */
-    if (mcf_shaper_push(&f->shaper, mcf_fabric_path(f, from, to), -1 - to, p, n, f->now_ns))
+    mcf_pipe *path = mcf_fabric_path(f, from, to);
+    const uint64_t dropped = path->dropped;
+    const int now = mcf_shaper_push(&f->shaper, path, -1 - to, p, n, f->now_ns);
+    if (path->dropped == dropped)
+        mcf_book_add_region(f->egress, f->t->ifaces[from].region, f->t->ifaces[to].region, p, n);
+    if (now)
         reach_region(f, to, p, n);
 }
 
 /* --- Router: packets --------------------------------------------------------- */
 
 static void route(mcf_fabric *f, int device, int from, uint8_t *p, size_t n);
+static int is_backbone(const mcf_fabric *f, int device);
 
 static void to_internet(mcf_fabric *f, int device, const uint8_t *p, size_t n)
 {
     for (int i = 0; i < f->t->iface_count && f->t->devices[device].type == MCF_ROUTER; i++)
         if (f->t->ifaces[i].device == device && f->t->ifaces[i].nat)
             mcf_book_add(f->egress, i, p, n);
+    if (is_backbone(f, device)) {
+        const int i = mcf_routing_find(f->routing, device, mcf_get32(p + 26)).iface;
+        if (i >= 0)
+            mcf_book_add_region(f->egress, f->t->ifaces[i].region, f->t->region_count, p, n);
+    }
     f->callbacks.to_internet(f->context, device, p, n);
 }
 

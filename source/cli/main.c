@@ -76,7 +76,8 @@ static const char more_usage[] = /* a compiler need not take longer strings */
     "  egress set NETWORK INTERFACE TO PRICE\n"
     "                              set the price for each GB that leaves at an interface, such\n"
     "                              as client.int1, for TO: a device, address or subnet, or\n"
-    "                              'default' for all that no other price is for\n"
+    "                              'default' for all that no other price is for; or a\n"
+    "                              region of a cloud, for TO another, itself or 'internet'\n"
     "  egress remove NETWORK INTERFACE TO\n"
     "  egress clear NETWORK        count from 0 again\n"
     "  traffic show NETWORK        show what test hosts send and count\n"
@@ -537,8 +538,9 @@ static void print_egress(void *context, char *line)
     char from[80], to[80], got[24], bytes[24];
     double price, cost;
     if (sscanf(line, "currency|%7s", c->currency) == 1 ||
-        sscanf(line, "egress|%79[^|]|%79[^|]|%lf|%23[0-9]|%lf", from, to, &price, bytes, &cost) != 5)
-        return;
+        (sscanf(line, "egress|%79[^|]|%79[^|]|%lf|%23[0-9]|%lf", from, to, &price, bytes, &cost) != 5 &&
+         (sscanf(line, "region|%79[^|]|%79[^|]|%lf|%23[0-9]|%lf", from, to, &price, bytes, &cost) != 5 || !strcmp(bytes, "0"))))
+        return; /* a cloud has very many prices, so only those that were used are shown */
     if (!c->count++)
         printf("%-24s %-24s %12s %12s %16s\n", "FROM", "TO", "PRICE/GB", "TRAFFIC", "COST");
     printf("%-24s %-24s %12.10g %12s %12.6f %s\n", from, to, price, bytes_text(got, bytes), cost, c->currency);
@@ -554,7 +556,7 @@ static int egress_command(int argc, char **argv)
         if (c.count)
             printf("%-24s %-24s %12s %12s %12.6f %s\n", "Total", "", "", "", c.sum, c.currency);
         else
-            printf("This network has no egress costs. Set one with 'egress set', or in the topology file.\n");
+            printf("Nothing that has a price was sent yet. Set one with 'egress set', or in the topology file.\n");
         return 0;
     }
     if (argc == 5 && !strcmp(argv[0], "set"))
