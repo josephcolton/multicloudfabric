@@ -1,4 +1,5 @@
-# Two producers share one slow link, so that they get in each other's way.
+# A video of a steady speed and a TCP download share one slow link. The download
+# finds out by itself how much the video leaves.
 # Nothing is sent until it is started: in the window of a traffic host, or with
 #   mcfabric-cli traffic start cross-traffic
 [global]
@@ -32,12 +33,12 @@ video|Video
 -send|film|sink|udp|rate=5mbps|port=5001
 bulk|Bulk Data
 -iface|int1|address=10.0.1.21/24
--send|copy|sink|udp|rate=8mbps|port=6000|total=20mb
+-send|copy|sink|tcp|cc=cubic|port=6000
 -send|pings|r2|icmp|rate=100kbps|size=100
 sink|Consumer
 -iface|int1|address=10.0.2.20/24
 -listen|udp|5001
--listen|udp|6000
+-listen|tcp|6000
 
 [links]
 video.int1|s1.intX

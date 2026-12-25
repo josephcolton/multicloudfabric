@@ -420,6 +420,132 @@ def mtu():
     step("jumbo frames stayed whole inside the network, and the internet still worked")
 
 
+def ssh_to(host, command, **more):
+    port = cli("net", "ssh", NET, host).strip()
+    return subprocess.run(["ssh", "-p", port, "-i", str(HOME / "key"), "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                           "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=known",
+                           "ubuntu@127.0.0.1", command], cwd=HOME, capture_output=True, timeout=60, **more)
+
+
+def start_reachable(hosts):
+    """Makes and starts a VM with iperf3 at each host, and waits until SSH reaches them."""
+    key = HOME / "key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    for host in hosts:
+        make(f"vm-{host}", "")
+        (HOME / "vms" / f"vm-{host}" / "seed" / "user-data").write_text("#cloud-config\n" + json.dumps({
+            "ssh_authorized_keys": [Path(f"{key}.pub").read_text().strip()],
+            "packages": ["iperf3"], "package_update": True}), newline="\n")
+        cli("net", "attach", NET, host, f"vm-{host}")
+    cli("net", "start-vms", NET, "--headless")
+    deadline = time.monotonic() + 110
+    for host in hosts:
+        while subprocess.run([str(CLI), "--home", str(HOME), "net", "ssh", NET, host], capture_output=True).returncode or \
+                ssh_to(host, "cloud-init status --wait >/dev/null; which iperf3").returncode:
+            assert time.monotonic() < deadline, f"cannot reach {host} by SSH"
+            time.sleep(1)
+
+
+def stream(name):
+    """What the traffic host 'gen' has done: a dictionary of numbers."""
+    text = cli("traffic", "show", NET)
+    m = re.search(rf"gen {name} -> \S+ +(\S+) +sent .*? in (\S+) s \(\S+ Mbps\), arrived (\S+ .B), sent again (\d+) of (\d+)", text)
+    assert m, text
+    return {"state": m[1], "seconds": float(m[2]), "arrived": m[3], "again": int(m[4]), "sent": int(m[5]), "text": text}
+
+
+def tcp():
+    """Compares the TCP of traffic hosts with that of Linux, across a slow link."""
+    global NET
+    NET = "tcp"
+    file = HOME / "tcp.topology"
+    file.write_text("""[global]
+version=1
+[routers]
+r1|R1
+-iface|a|address=10.0.1.1/24|dhcp=server
+-iface|b|address=10.0.3.1/30
+-iface|w|nat
+r2|R2
+-iface|a|address=10.0.2.1/24|dhcp=server
+-iface|b|address=10.0.3.2/30
+[switches]
+s1|S1
+-iface|intX
+s2|S2
+-iface|intX
+[hosts]
+client|Client
+-iface|int1
+server|Server
+-iface|int1
+[traffic-hosts]
+gen|Generator
+-iface|int1|address=10.0.1.10/24
+sink|Sink
+-iface|int1|address=10.0.2.10/24
+-listen|tcp|5001|start=auto
+[links]
+r1.a|s1.intX
+client.int1|s1.intX
+gen.int1|s1.intX
+r2.a|s2.intX
+server.int1|s2.intX
+sink.int1|s2.intX
+r1.b|r2.b
+""")
+    cli("net", "start", str(file))
+    start_reachable(("client", "server"))
+    server = re.search(r"server.int1 .* (\S+)$", cli("net", "status", NET), re.M)[1]
+    step("both VMs reached by SSH")
+    cli("link", "set", NET, "r1.b", "bandwidth=20mbps", "delay=10ms", "loss=1%")
+
+    # Linux gets exactly what was sent, in spite of losses, and the end of it.
+    receiver = subprocess.Popen(["ssh", "-p", cli("net", "ssh", NET, "server").strip(), "-i", str(HOME / "key"), "-o", "BatchMode=yes",
+                                 "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=known", "ubuntu@127.0.0.1",
+                                 "timeout 50 python3 -c \"" + "import socket; s = socket.create_server(('', 5001)); c = s.accept()[0]; n = z = 0\n"
+                                 "while b := c.recv(65536): n += len(b); z += b.count(0)\nprint(n, z)\""], cwd=HOME, stdout=subprocess.PIPE)
+    time.sleep(2)
+    cli("traffic", "send", NET, "gen", "file", server, "tcp", "total=5mb", "start=auto")
+    out = receiver.communicate(timeout=55)[0].split()
+    assert out == [b"5000000", b"5000000"], out
+    s = stream("file")
+    assert s["state"] == "done" and s["again"] > 10, s["text"]
+    print(s["text"])
+    step("Linux received exactly what a traffic host sent, with losses on the way")
+
+    # And the other way: a sink takes all that Linux sends.
+    r = ssh_to("client", "python3 -c \"" + "import socket; c = socket.create_connection(('10.0.2.10', 5001)); c.sendall(bytes(5000000)); "
+               "c.shutdown(1); print(c.recv(9))\"")
+    assert r.stdout.strip() == b"b''", r
+    step("a traffic host took all that Linux sent, and both said goodbye")
+
+    # Alone, and then side by side, through a link with a queue of 100 ms.
+    cli("link", "set", NET, "r1.b", "reset", "bandwidth=20mbps", "delay=20ms")
+    ssh_to("server", "iperf3 -s -D")
+    for kind in ("reno", "cubic"):
+        def linux(seconds):
+            r = json.loads(ssh_to("client", f"iperf3 -c {server} -C {kind} -t {seconds} -O 3 -J").stdout)
+            return r["end"]["sum_received"]["bits_per_second"] / 1e6
+        def frames():
+            return int(cli("traffic", "show", NET).split("packets")[0].split()[-1])
+        alone = linux(8)
+        cli("traffic", "send", NET, "gen", kind, "sink", "tcp", f"cc={kind}", "start=auto")
+        time.sleep(3)
+        before = frames()
+        time.sleep(8)
+        ours = (frames() - before) * 1460 * 8 / 8e6
+        before, at = frames(), time.monotonic()
+        theirs = linux(25)
+        mine = (frames() - before) * 1460 * 8 / (time.monotonic() - at) / 1e6
+        window = cli("traffic", "window", NET, "gen", kind).splitlines()
+        cli("traffic", "stop", NET, "gen", kind)
+        print(f"         {kind}: Linux alone {alone:.2f} Mbps, traffic host alone {ours:.2f}; together {theirs:.2f} and {mine:.2f}")
+        assert window[0].startswith("seconds,window") and len(window) > 500
+        assert 18 < alone < 19.5 and 18 < ours < 19.8 and 0.3 < theirs / mine < 3, (alone, ours, theirs, mine)
+    step("alone and side by side, it is about as fast as the TCP of Linux")
+
+
 def experiment():
     global NET
     NET = "small-network"
@@ -440,11 +566,7 @@ def experiment():
     cli("net", "start-vms", NET, "--headless", says="web1 is already on")
     step("both VMs started")
 
-    def ssh(host, command, **more):
-        port = cli("net", "ssh", NET, host).strip()
-        return subprocess.run(["ssh", "-p", port, "-i", str(key), "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
-                               "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=known",
-                               "ubuntu@127.0.0.1", command], cwd=HOME, capture_output=True, timeout=60, **more)
+    ssh = ssh_to
 
     def frames():
         return sum(int(x.split()[3]) for x in cli("link", "show", NET).splitlines() if x.startswith("client.int1"))
@@ -497,26 +619,28 @@ def experiment():
     step("both VMs were shut down with one command")
 
 
-PARTS = {"routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment, "mtu": mtu}
+PARTS = {"tcp": tcp, "routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment, "mtu": mtu}
 if len(sys.argv) == 1:
     runs = [subprocess.Popen([sys.executable, __file__, part]) for part in ("routed", "own-dhcp")]
     runs[1].wait()  # makes room in memory for the next two
     runs += [subprocess.Popen([sys.executable, __file__, part]) for part in ("routers", "mtu")]
     runs[0].wait()
     runs.append(subprocess.Popen([sys.executable, __file__, "experiment"]))
+    runs[-1].wait()  # this one compares speeds, so it runs alone
+    runs.append(subprocess.Popen([sys.executable, __file__, "tcp"]))
     failed = [r.args[-1] for r in runs if r.wait() != 0]
     print("FAILED: " + ", ".join(failed) if failed else "PASSED")
     sys.exit(bool(failed))
 
 PART = sys.argv[1]
 HOME = BASE / "runs" / f"net-{PART}"
-VMS = ("ada", "web1", "bob", "dhcp-server", "dhcp-client", "walker", "sizer", "jumper")
+VMS = ("ada", "web1", "bob", "dhcp-server", "dhcp-client", "walker", "sizer", "jumper", "vm-client", "vm-server")
 
 
 def stop_all():
     for vm in VMS:
         subprocess.run([str(CLI), "--home", str(HOME), "vm", "stop", vm], capture_output=True)
-    for net in ("small-network", "own-dhcp", "routers", "mtu", "jumbo"):
+    for net in ("small-network", "own-dhcp", "routers", "mtu", "jumbo", "tcp"):
         subprocess.run([str(CLI), "--home", str(HOME), "net", "stop", net], capture_output=True)
 
 

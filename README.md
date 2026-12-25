@@ -108,11 +108,13 @@ mcfabric-cli net clear three-routers s1
 
 ## Make traffic
 
-A **traffic host** is an echo host that can also send bulk traffic, and count what arrives. Use it to load a link, to see how other traffic fares beside it, or to check the graphs and recordings. It needs no virtual machine. [cross-traffic.topology](docs/examples/cross-traffic.topology) has two that share a slow link.
+A **traffic host** is an echo host that can also send bulk traffic, and count what arrives. Use it to load a link, to see how other traffic fares beside it, or to check the graphs and recordings. It needs no virtual machine. In [cross-traffic.topology](docs/examples/cross-traffic.topology), a video of a steady speed and a TCP download share a slow link.
 
-1. In the editor, drag **Traffic Host** to the drawing. Under **Traffic**, press **Send** to add a stream: where it goes, UDP or ICMP, its speed, and its ports. A new traffic host already listens at port 5001. Press **Listen** for more ports.
+1. In the editor, drag **Traffic Host** to the drawing. Under **Traffic**, press **Send** to add a stream: where it goes, UDP, TCP or ICMP, its speed, and its ports. A new traffic host already listens at port 5001. Press **Listen** for more ports.
 2. Start the network. Nothing is sent yet.
 3. Click a traffic host. **Start** begins one stream, and **Start all** everything in the network. The table shows the speed, what arrives, the losses and the delay.
+
+TCP finds out by itself how fast it can send. A graph shows its congestion window while it does, and you can choose between **CUBIC**, **Reno** and **Tahoe**. To compare them, add a stream with each and choose one after the other in the table. See [how they differ](docs/topology_format.md#traffic-hosts).
 
 A stream can go to a virtual machine too, and a virtual machine can send to a traffic host. Streams can be added and changed while the network is on. Those changes last until it is turned off.
 
@@ -123,6 +125,7 @@ mcfabric-cli traffic start cross-traffic               # or only: traffic start 
 mcfabric-cli traffic show cross-traffic
 mcfabric-cli traffic send cross-traffic video film sink udp rate=20mbps    # change it, or add another
 mcfabric-cli traffic listen cross-traffic sink udp 7000
+mcfabric-cli traffic window cross-traffic bulk copy > window.csv           # its congestion window, for a spreadsheet
 mcfabric-cli traffic stop cross-traffic
 ```
 

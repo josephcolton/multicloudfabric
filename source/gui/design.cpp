@@ -493,7 +493,8 @@ int Design::add(mcf_device_type type, const QPoint &at)
             }
         }
     if (type == MCF_TRAFFIC) /* so that others can send to it at once */
-        d.listeners.append({"udp", QString::number(MCF_TRAFFIC_PORT)});
+        for (const char *kind : {"udp", "tcp"})
+            d.listeners.append({kind, QString::number(MCF_TRAFFIC_PORT)});
     if (type == MCF_HOST || isSimulated(type)) {
         Iface i;
         i.name = "int1";

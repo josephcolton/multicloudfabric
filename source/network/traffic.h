@@ -5,11 +5,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "network/tcp.h"
 #include "topology/topology.h"
 
 /*
  * The traffic that traffic hosts make and take. A stream sends packets at a steady
- * rate, and a listener counts what comes to a port. Nothing is sent or counted
+ * rate, or with TCP as fast as that finds out, and a listener counts what comes to a port. Nothing is sent or counted
  * until it is started. All sizes are of whole Ethernet frames, as on links, so that
  * a stream of 5 Mbps uses 5 Mbps of a link.
  */
@@ -33,6 +34,10 @@ typedef struct {
     uint64_t sent, sent_bytes, received, received_bytes, lost;
     uint64_t delay_us;   /* of all that arrived together: one way, or for ICMP there and back */
     int64_t elapsed_ms;  /* that it has been sending */
+    /* For TCP, 'lost' are those sent again, and what arrived was acknowledged. */
+    uint64_t timeouts;
+    mcf_tcp_moment tcp;
+    const char *phase;   /* such as "slow start", or "" */
 } mcf_flow_status;
 
 typedef struct {
@@ -50,18 +55,22 @@ void mcf_traffic_free(mcf_traffic *x);
  * device with the same name or port; if that is running, it goes on with the new settings. */
 const char *mcf_traffic_add_stream(mcf_traffic *x, const mcf_flow *s, int64_t now);
 const char *mcf_traffic_add_listener(mcf_traffic *x, const mcf_listener *l);
-/* For a listener, the name is like "udp/5001". Without a name, all of the device;
+/* For a listener, the name is like "udp/5001" or "tcp/5001". Without a name, all of the device;
  * and with a device of -1, all there are. */
 const char *mcf_traffic_switch(mcf_traffic *x, int device, const char *name, int on, int64_t now);
 const char *mcf_traffic_remove(mcf_traffic *x, int device, const char *name);
 
 /* These go through all of them: 'i' counts from 0 until they return 0. */
 int mcf_traffic_stream(const mcf_traffic *x, int i, int64_t now, mcf_flow_status *out);
+/* The moments of a TCP stream after 'since', as mcf_tcp_past, or -1 if there is no such stream. */
+int mcf_traffic_moments(mcf_traffic *x, int device, const char *name, int64_t since, mcf_tcp_moment *out, int most);
 int mcf_traffic_listener(const mcf_traffic *x, int i, mcf_listener_status *out);
 
 int64_t mcf_traffic_next(mcf_traffic *x); /* when something is to be sent, or INT64_MAX */
-/* Sends what is due first. 'real' is the time now, by which that may be late. */
-void mcf_traffic_run(mcf_traffic *x, int64_t real);
+/* The time that counts for what is due first, when it is 'real' now: when it was due, unless
+ * that is too long ago to make up for. */
+int64_t mcf_traffic_time(mcf_traffic *x, int64_t real);
+void mcf_traffic_run(mcf_traffic *x, int64_t at); /* sends what is due first, at that time */
 void mcf_traffic_tick(mcf_traffic *x, int64_t now); /* a few times a second */
 
 /* Packets to a traffic host. 'l4' is where the part after the IP header begins.

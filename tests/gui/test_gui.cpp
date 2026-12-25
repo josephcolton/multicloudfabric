@@ -1411,10 +1411,10 @@ private slots:
         QCOMPARE(d.find(a)->label, "Traffic Host 1");
         d.find(a)->flows = {d.flow({"one", "traffic2", "udp", "rate=2mbps"}), d.flow({"two", "host1.int1", "icmp"}), d.flow({"three", "192.168.0.77", "udp"})};
         QCOMPARE(check(d, t.data()), QString());
-        QVERIFY(t->stream_count == 3 && t->listener_count == 2);
+        QVERIFY(t->stream_count == 3 && t->listener_count == 4);
         d.find(b)->name = "sink";
         d.find(h)->name = "pc";
-        QVERIFY(d.text().contains("-send|one|sink|udp|rate=2mbps\n-send|two|pc.int1|icmp\n-send|three|192.168.0.77|udp\n-listen|udp|5001\n"));
+        QVERIFY(d.text().contains("-send|one|sink|udp|rate=2mbps\n-send|two|pc.int1|icmp\n-send|three|192.168.0.77|udp\n-listen|udp|5001\n-listen|tcp|5001\n"));
         QCOMPARE(check(d, t.data()), QString());
         QCOMPARE(Design::read(d.text(), *t).text(), d.text());
         d.remove(h);
@@ -1446,11 +1446,25 @@ private slots:
         });
         QTest::mouseClick(find<QPushButton>(e, "change-flow-stream1"), Qt::LeftButton);
         QTRY_COMPARE(find<QToolButton>(e, "flow-stream1")->text(), "ICMP to Traffic Host 2, 500 kbps, 12.5 MB in total");
+        form("flowForm", [this](QDialog &f) {
+            find<QComboBox>(f, "flowKind")->setCurrentIndex(2);
+            QVERIFY(find<QDoubleSpinBox>(f, "flowRate")->text() == "as fast as it can" && find<QSpinBox>(f, "flowPort")->isEnabled());
+            find<QComboBox>(f, "flowControl")->setCurrentIndex(1);
+            picture(f, "flow-tcp");
+        });
+        QTest::mouseClick(find<QPushButton>(e, "change-flow-stream1"), Qt::LeftButton);
+        QTRY_COMPARE(find<QToolButton>(e, "flow-stream1")->text(), "TCP Reno to Traffic Host 2, port 5001, as fast as it can, 12.5 MB in total");
+        form("listenerForm", [this](QDialog &f) {
+            find<QComboBox>(f, "flowKind")->setCurrentIndex(1);
+            find<QSpinBox>(f, "flowPort")->setValue(8080);
+        });
+        QTest::mouseClick(find<QPushButton>(e, "addListener"), Qt::LeftButton);
+        QTRY_VERIFY(e.findChild<QToolButton *>("listener-tcp-8080"));
         QTest::mouseClick(find<QPushButton>(e, "drop-flow-stream1"), Qt::LeftButton);
         QTRY_VERIFY(!e.findChild<QToolButton *>("flow-stream1"));
         e.hide();
 
-        /* A real network: 5 and 8 Mbps through a link of 10. */
+        /* A real network: 5 Mbps and a TCP stream through a link of 10. */
         QString said;
         MainWindow w(manager);
         w.show();
@@ -1490,8 +1504,19 @@ private slots:
         table->selectRow(1);
         QTest::mouseClick(find<QPushButton>(*dialog, "trafficRemove"), Qt::LeftButton);
         QTRY_COMPARE(table->rowCount(), 1);
+        /* TCP takes what is left, and its window is drawn. */
+        QVERIFY(!find<QWidget>(*dialog, "windowGraph")->isVisible());
+        dialog->choose("bulk");
+        QTRY_COMPARE(table->rowCount(), 2);
+        QCOMPARE(cell(0, 1), "TCP CUBIC to Consumer, port 6000, as fast as it can");
+        auto *graph = find<QWidget>(*dialog, "windowGraph");
+        QTRY_VERIFY(graph->isVisible() && graph->accessibleDescription().contains("copy: window: now"));
+        QTRY_VERIFY(find<QLabel>(*dialog, "trafficState")->text().contains("congestion avoidance") || find<QLabel>(*dialog, "trafficState")->text().contains("recovery"));
+        QTest::qWait(12000);
+        picture(*dialog, "device-tcp-window");
         dialog->choose("sink");
         QTRY_COMPARE(table->rowCount(), 2);
+        QVERIFY(!graph->isVisible());
         QTRY_VERIFY(cell(0, 1) == "Listens at UDP port 5001" && cell(0, 3).endsWith("Mbps"));
         picture(*dialog, "device-consumer");
         QTest::mouseClick(find<QPushButton>(*dialog, "trafficStop"), Qt::LeftButton);

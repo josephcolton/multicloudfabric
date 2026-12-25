@@ -10,10 +10,12 @@
 #include <QVBoxLayout>
 
 #include "gui/drawing.h"
+#include "gui/graph.h"
 #include "gui/link_graphs.h"
 #include "gui/traffic_forms.h"
 
 enum { SwitchColumn, WhatColumn, SendsColumn, ArrivesColumn, LostColumn, DelayColumn, TotalColumn, ColumnCount };
+enum { Shown = 60 /* seconds */ };
 
 TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
 {
@@ -26,11 +28,15 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     table->horizontalHeader()->setSectionResizeMode(WhatColumn, QHeaderView::Stretch);
     table->horizontalHeader()->setMinimumSectionSize(72);
-    table->horizontalHeaderItem(LostColumn)->setToolTip(tr("Since it was started"));
+    table->horizontalHeaderItem(LostColumn)->setToolTip(tr("Since it was started. For TCP, what was sent again."));
     table->horizontalHeaderItem(DelayColumn)->setToolTip(tr("One way, or for ICMP there and back"));
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setSelectionMode(QAbstractItemView::SingleSelection);
+    graph = new Graph(tr("Congestion window of TCP, in packets"), [](double v) { return QString::number(v, 'f', v > 0 && v < 10 ? 1 : 0); });
+    graph->setObjectName("windowGraph");
+    graph->setToolTip(tr("How many packets may be on the way at the same time. TCP raises this until packets are lost."));
+    graph->hide();
     state = new QLabel;
     state->setObjectName("trafficState");
     state->setWordWrap(true);
@@ -65,10 +71,14 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(table, 1);
+    layout->addWidget(graph, 2);
     layout->addWidget(state);
     layout->addLayout(row);
     layout->addWidget(note);
-    connect(table, &QTableWidget::itemSelectionChanged, this, &TrafficPanel::fill);
+    connect(table, &QTableWidget::itemSelectionChanged, this, [this] {
+        fill();
+        draw();
+    });
 }
 
 void TrafficPanel::display(const NetInfo &now, const QString &name)
@@ -82,6 +92,7 @@ void TrafficPanel::display(const NetInfo &now, const QString &name)
     net = now;
     device = name;
     fill();
+    draw();
 }
 
 int TrafficPanel::chosen() const
@@ -116,7 +127,7 @@ void TrafficPanel::take(const QStringList &lines, const QString &error)
         r.listens = f[0] == "listen";
         r.on = r.listens ? f[3] == "running" : f[5] == "running" || f[5] == "waiting";
         if (r.listens) {
-            r.words = QStringList{"udp", f[2].section('/', 1)};
+            r.words = f[2].split('/');
             if (!f[7].isEmpty())
                 r.words.append(f[7]);
             r.packets = f[4].toDouble();
@@ -133,6 +144,8 @@ void TrafficPanel::take(const QStringList &lines, const QString &error)
                 notes[r.name] = f[13];
             else if (f[5] == "done")
                 notes[r.name] = tr("done");
+            else if (f[5] == "running" && f.size() > 14) /* what TCP is doing */
+                notes[r.name] = f[14];
         }
         for (const Row &old : before) {
             if (old.name != r.name || old.listens != r.listens || seconds <= 0 || !r.on || r.sent < old.sent || r.arrived < old.arrived)
@@ -145,6 +158,58 @@ void TrafficPanel::take(const QStringList &lines, const QString &error)
         rows.append(r);
     }
     fill();
+    draw();
+    if (!graphed.isEmpty())
+        emit momentsWanted(graphed, latest);
+}
+
+QString TrafficPanel::shown() const
+{
+    const int row = chosen();
+    const auto tcp = [this](int i) { return !rows[i].listens && rows[i].words.value(2) == "tcp"; };
+    if (row >= 0 && tcp(row))
+        return rows[row].name;
+    for (int i = 0; i < rows.size(); i++)
+        if (tcp(i))
+            return rows[i].name;
+    return QString();
+}
+
+void TrafficPanel::takeMoments(const QString &name, const QStringList &lines)
+{
+    if (name != graphed)
+        return;
+    for (const QString &line : lines) {
+        const QStringList f = line.split('|');
+        if (f.size() != 5 || f[1].toLongLong() <= latest)
+            continue;
+        latest = f[1].toLongLong();
+        const double at = double(latest) / 1e6, limit = f[3].toDouble();
+        window.append({at, f[2].toDouble()});
+        threshold.append({at, limit < 0 ? qQNaN() : limit}); /* not known before the first loss */
+    }
+    while (!window.isEmpty() && window[0].x() < clock - Shown - 5) {
+        window.removeFirst();
+        threshold.removeFirst();
+    }
+    draw();
+}
+
+void TrafficPanel::draw()
+{
+    const QString now = shown();
+    if (now != graphed) {
+        graphed = now;
+        window.clear();
+        threshold.clear();
+        latest = 0;
+    }
+    graph->setVisible(!graphed.isEmpty());
+    if (graphed.isEmpty())
+        return;
+    const double end = window.isEmpty() ? clock : qMax(clock, window.last().x());
+    graph->display({{tr("%1: window").arg(graphed), window}, {tr("%1: slow start ends here").arg(graphed), threshold}}, end, Shown, 0,
+                   window.isEmpty() ? tr("Start a TCP stream to see its window here.") : QString());
 }
 
 void TrafficPanel::fill()
@@ -222,7 +287,7 @@ void TrafficPanel::change(bool old, bool listens)
     const QString here = device; /* the window may show another by the time that the form closes */
     if (listens ? !askListener(this, &words) : !askFlow(this, targets, taken, &words))
         return;
-    const QString name = listens ? "udp/" + words[1] : words[0];
+    const QString name = listens ? words[0] + "/" + words[1] : words[0];
     problem.clear();
     if (!was.isEmpty() && was != name)
         emit wanted("traffic|remove|" + here + "|" + was);

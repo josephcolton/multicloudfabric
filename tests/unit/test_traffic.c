@@ -240,13 +240,13 @@ static void test_inside(void)
 static void test_reading(void)
 {
     static const char *const wrong[][4] = {
-        {"a", "sink", "tcp", NULL}, {"a", "sink", "udp", "rate=5"}, {"a", "sink", "udp", "rate=20gbps"}, {"a", "sink", "udp", "size=63"},
+        {"a", "sink", "sctp", NULL}, {"a", "sink", "udp", "rate=5"}, {"a", "sink", "udp", "rate=20gbps"}, {"a", "sink", "udp", "size=63"},
         {"a", "sink", "udp", "port=0"}, {"a", "sink", "udp", "port=65536"}, {"a", "sink", "icmp", "port=5"}, {"a b", "sink", "udp", NULL},
-        {"a", "sink", "udp", "total=5"}, {"a", "sink", "udp", "loss=5%"}, {"a", "sink", NULL, NULL}};
+        {"a", "sink", "udp", "total=5"}, {"a", "sink", "udp", "loss=5%"}, {"a", "sink", "tcp", "cc=vegas"}, {"a", "sink", "udp", "cc=reno"}, {"a", "sink", NULL, NULL}};
     static const char *const files[][2] = {
         {"-send|x|nobody|udp", "there is no such device"}, {"-send|x|gen|udp", "the device itself"}, {"-send|x|s1|udp", "a switch has no address"},
         {"-send|x|sink|udp\n-send|x|sink|icmp", "already has a stream"}, {"-listen|udp|1\n-listen|udp|1", "already listens"},
-        {"-listen|tcp|1", "write a listener"}};
+        {"-listen|icmp|1", "write a listener"}};
     char text[256], name[4][24], all[2048];
     begin(network);
     for (size_t i = 0; i < sizeof wrong / sizeof *wrong; i++)
@@ -271,7 +271,126 @@ static void test_reading(void)
     for (char *w = strtok(text, " "); w; w = strtok(NULL, " "))
         field[n++] = w;
     CHECK(!mcf_flow_read(&again, field, n) && again.rate_bps == s.rate_bps && again.port == s.port && again.from_port == s.from_port &&
-          again.size == s.size && again.total == s.total && again.at_start && !again.icmp);
+          again.size == s.size && again.total == s.total && again.at_start && again.type == MCF_FLOW_UDP);
+}
+
+/* Two routers with a link between them that has these settings, and a TCP stream across it. */
+static void begin_tcp(const char *link, const char *settings)
+{
+    static char text[2048];
+    snprintf(text, sizeof text,
+             "[global]\nversion=1\n[routers]\nr1|R\n-iface|a|address=10.0.1.1/24\n-iface|b|address=10.0.3.1/30\n"
+             "r2|R\n-iface|a|address=10.0.2.1/24\n-iface|b|address=10.0.3.2/30\n"
+             "[traffic-hosts]\ngen|G\n-iface|int1|address=10.0.1.10/24\n-send|web|sink|tcp%s\n"
+             "sink|K\n-iface|int1|address=10.0.2.10/24\n-listen|tcp|5001\n"
+             "[links]\ngen.int1|r1.a\nr1.b|r2.b|%s\nr2.a|sink.int1\n", settings, link);
+    begin(text);
+}
+
+/* The rate at which data arrives in the next seconds, in Mbps, and the widest and narrowest window. */
+static double tcp_rate(int seconds, double *most, double *least)
+{
+    const uint64_t before = stream("web").received_bytes;
+    *most = 0, *least = 1e9;
+    for (int i = 0; i < seconds * 50; i++) {
+        wait_for(20);
+        const double window = stream("web").tcp.window;
+        *most = window > *most ? window : *most;
+        *least = window < *least ? window : *least;
+    }
+    return (double)(stream("web").received_bytes - before) * 8e-6 / seconds;
+}
+
+static void test_tcp(void)
+{
+    double most, least, rate;
+    /* 10 Mbps, 40 ms and a queue of 100 ms hold about 117 packets. After a loss, CUBIC
+     * goes to 70% of its window, Reno to half, and Tahoe to one packet. */
+    static const struct { const char *name; double from, to; } kinds[] = {{"|cc=cubic", 78, 86}, {"|cc=reno", 55, 62}, {"|cc=tahoe", 1, 1}};
+    for (int k = 0; k < 3; k++) {
+        begin_tcp("bandwidth=10mbps|delay=20ms", kinds[k].name);
+        CHECK(!turn(NULL, NULL, 1));
+        wait_for(5000);
+        rate = tcp_rate(30, &most, &least);
+        const mcf_flow_status s = stream("web");
+        CHECK(rate > (k == 2 ? 9.4 : 9.8) && rate < 10.1);
+        CHECK(most > 114 && most < 122 && least >= kinds[k].from && least <= kinds[k].to);
+        CHECK(s.known && !s.timeouts && s.lost < s.sent / 50 && s.tcp.rtt_ms > 40 && s.tcp.rtt_ms < 145 && s.phase[0]);
+        CHECK(listener(5001).set.tcp && listener(5001).packets >= s.received && listener(5001).from == 0x0A00010A);
+    }
+    /* Reno's rate at a random loss of 1% is known: MSS / RTT * sqrt(3 / 2 / loss) is 3.5 Mbps. */
+    begin_tcp("bandwidth=100mbps|delay=20ms|loss=1%", "|cc=reno");
+    CHECK(!turn(NULL, NULL, 1));
+    rate = tcp_rate(200, &most, &least);
+    CHECK(rate > 3.1 && rate < 4.0);
+    /* So many bytes of data, and no more, however bad the link is. */
+    for (int k = 0; k < 3; k++) {
+        char text[64];
+        snprintf(text, sizeof text, "%s|total=1mb", kinds[k].name);
+        begin_tcp("bandwidth=20mbps|delay=5ms|loss=10%|jitter=3ms", text);
+        CHECK(!turn(NULL, NULL, 1));
+        for (int i = 0; i < 300 && stream("web").state != MCF_STREAM_DONE; i++)
+            wait_for(1000);
+        const mcf_flow_status s = stream("web");
+        const uint64_t packets = (1000000 + 1459) / 1460;
+        CHECK(s.state == MCF_STREAM_DONE && s.received == packets && s.received_bytes == 1000000 + packets * 54 && s.lost > 0);
+        wait_for(20000);
+        CHECK(stream("web").sent == s.sent && mcf_fabric_next(f) > now); /* and then it is quiet */
+    }
+}
+
+static void test_tcp_trouble(void)
+{
+    double most, least;
+    /* Nobody listens: it says so, and tries again until somebody does. */
+    begin_tcp("bandwidth=10mbps|delay=5ms", "|rate=2mbps");
+    CHECK(!turn("gen", NULL, 1));
+    wait_for(1500);
+    CHECK(!stream("web").sent && stream("web").state == MCF_STREAM_WAITING && !strcmp(stream("web").note, "nothing listens at that port"));
+    CHECK(!turn("sink", NULL, 1));
+    wait_for(2500);
+    CHECK(near(tcp_rate(10, &most, &least), 2)); /* no more than was asked for */
+    CHECK(!stream("web").lost && !stream("web").note[0]);
+    /* A cut link: it goes on by itself afterwards. */
+    mcf_pipe *link = mcf_fabric_link(f, mcf_topology_find(t, "r1.b"));
+    link->down = 1;
+    wait_for(5000);
+    CHECK(stream("web").timeouts > 1 && stream("web").tcp.window == 1);
+    link->down = 0;
+    wait_for(12000);
+    CHECK(near(tcp_rate(5, &most, &least), 2));
+    /* The rate can change while it runs, and a smaller MTU is found out. */
+    const uint64_t sent = stream("web").sent;
+    CHECK(!set("web", "sink", "tcp", "rate=4mbps", NULL));
+    wait_for(1000);
+    CHECK(stream("web").sent > sent && near(tcp_rate(5, &most, &least), 4));
+    CHECK(mcf_settings_apply(&link->settings, "mtu=800"));
+    wait_for(3000);
+    const uint64_t bytes = stream("web").received_bytes, packets = stream("web").received;
+    CHECK(near(tcp_rate(5, &most, &least), 4));
+    CHECK(stream("web").received_bytes - bytes == (stream("web").received - packets) * 814);
+    /* The listener stops, and so the connection is refused; then both are off. */
+    CHECK(!turn("sink", NULL, 0));
+    wait_for(500);
+    CHECK(stream("web").state == MCF_STREAM_WAITING && !strcmp(stream("web").note, "nothing listens at that port"));
+    CHECK(!turn(NULL, NULL, 0));
+    wait_for(500);
+    CHECK(stream("web").state == MCF_STREAM_OFF && mcf_fabric_next(f) > now);
+}
+
+/* What happened to the window is remembered, for a graph. */
+static void test_moments(void)
+{
+    static mcf_tcp_moment past[MCF_TCP_MOMENTS];
+    begin_tcp("bandwidth=10mbps|delay=20ms", "|cc=reno");
+    CHECK(!turn(NULL, NULL, 1));
+    wait_for(20000);
+    const int n = mcf_traffic_moments(mcf_fabric_traffic(f, now), device("gen"), "web", now - 10000 * (int64_t)MS, past, MCF_TCP_MOMENTS);
+    CHECK(n > 300 && n < 500);
+    for (int i = 1; i < n; i++)
+        CHECK(past[i].time >= past[i - 1].time && past[i].window >= 1);
+    CHECK(mcf_traffic_moments(mcf_fabric_traffic(f, now), device("gen"), "web", now, past, MCF_TCP_MOMENTS) == 0);
+    CHECK(mcf_traffic_moments(mcf_fabric_traffic(f, now), device("gen"), "nothing", 0, past, MCF_TCP_MOMENTS) < 0);
 }
 
 /* A stream can begin together with the network. */
@@ -299,6 +418,9 @@ int main(void)
     test_inside();
     test_reading();
     test_auto();
+    test_tcp();
+    test_tcp_trouble();
+    test_moments();
     mcf_fabric_free(f);
     free(t);
     FINISH();

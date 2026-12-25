@@ -616,8 +616,8 @@ static void say_traffic(void)
     say(line);
     for (int i = 0; mcf_traffic_listener(traffic, i, &l); i++) {
         mcf_format_ip(ip, l.from);
-        snprintf(line, sizeof line, "listen|%s|udp/%u|%s|%" PRIu64 "|%" PRIu64 "|%s|%s\n", topology->devices[l.set.device].name,
-                 l.set.port, l.on ? "running" : "off", l.packets, l.bytes, l.from ? ip : "-", l.set.at_start ? "start=auto" : "");
+        snprintf(line, sizeof line, "listen|%s|%s/%u|%s|%" PRIu64 "|%" PRIu64 "|%s|%s\n", topology->devices[l.set.device].name,
+                 l.set.tcp ? "tcp" : "udp", l.set.port, l.on ? "running" : "off", l.packets, l.bytes, l.from ? ip : "-", l.set.at_start ? "start=auto" : "");
         say(line);
     }
     for (int i = 0; mcf_traffic_stream(traffic, i, now, &s); i++) {
@@ -628,6 +628,11 @@ static void say_traffic(void)
         snprintf(line, sizeof line, "send|%s|%s|%s|%s|%s|%" PRIu64 "|%" PRIu64 "|%s|%" PRId64 "|%s\n",
                  topology->devices[s.set.device].name, s.set.name, s.set.to, settings, states[s.state], s.sent, s.sent_bytes,
                  arrived, s.elapsed_ms, s.note);
+        if (s.set.type == MCF_FLOW_TCP) {
+            line[strlen(line) - 1] = '\0';
+            say(line);
+            snprintf(line, sizeof line, "|%s|%.2f|%.2f|%.3f|%" PRIu64 "\n", s.phase, s.tcp.window, s.tcp.threshold, s.tcp.rtt_ms, s.timeouts);
+        }
         say(line);
     }
 }
@@ -646,6 +651,23 @@ static const char *traffic_request(char **word, int count)
         return "there is no traffic host of that name";
     if (count <= 3 && (on || !strcmp(word[0], "stop")))
         return mcf_traffic_switch(traffic, device, count == 3 ? word[2] : NULL, on, mcf_clock_ns());
+    if (count == 4 && !strcmp(word[0], "window")) {
+        static mcf_tcp_moment past[MCF_TCP_MOMENTS];
+        char text[6000];
+        const int most = mcf_traffic_moments(traffic, device, word[2], strtoll(word[3], NULL, 10) * 1000, past, MCF_TCP_MOMENTS);
+        size_t n = 0;
+        if (most < 0)
+            return "there is no TCP stream of that name";
+        for (int i = 0; i < most; i++) {
+            n += (size_t)snprintf(text + n, sizeof text - n, "window|%" PRId64 "|%.2f|%.2f|%.3f\n", past[i].time / 1000,
+                                  past[i].window, past[i].threshold, past[i].rtt_ms);
+            if (n > sizeof text - 100 || i + 1 == most) {
+                say(text);
+                n = 0;
+            }
+        }
+        return NULL;
+    }
     if (count == 3 && !strcmp(word[0], "remove"))
         return mcf_traffic_remove(traffic, device, word[2]);
     if (count >= 3 && !strcmp(word[0], "listen")) {

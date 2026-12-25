@@ -116,6 +116,12 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
             readTable();
         });
     });
+    connect(trafficPage, &TrafficPanel::momentsWanted, this, [this](const QString &stream, qint64 since) {
+        ask(QString("traffic|window|%1|%2|%3").arg(name(), stream).arg(since), [this, stream](const QStringList &lines, const QString &error) {
+            if (error.isEmpty())
+                trafficPage->takeMoments(stream, lines);
+        });
+    });
     offNote = new QWidget;
     auto *off = new QHBoxLayout(offNote);
     off->setContentsMargins(0, 0, 0, 0);
@@ -143,7 +149,7 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     layout->addWidget(pages, 1);
     layout->addWidget(close);
     close->button(QDialogButtonBox::Close)->setAutoDefault(false);
-    resize(820, 540);
+    resize(820, 640);
 
     timer.setInterval(ReadMs);
     connect(&timer, &QTimer::timeout, this, &DeviceDialog::readTable);

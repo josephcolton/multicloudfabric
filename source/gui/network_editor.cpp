@@ -891,7 +891,7 @@ void NetworkEditor::trafficBoxes(const Design::Device &d, QVBoxLayout *layout)
             [=, this] { editFlow(device, i); }, [=, this] { change([=](Design &x) { x.find(device)->flows.removeAt(i); }); });
     }
     for (int i = 0; i < d.listeners.size(); i++)
-        box(listenerText(d.listeners[i]), "listener-" + d.listeners[i].value(1), QString(),
+        box(listenerText(d.listeners[i]), "listener-" + d.listeners[i].join('-'), QString(),
             [=, this] { editListener(device, i); }, [=, this] { change([=](Design &x) { x.find(device)->listeners.removeAt(i); }); });
     auto *row = new QHBoxLayout;
     row->addWidget(button(tr("Send..."), "addFlow", [=, this] { editFlow(device, -1); }));

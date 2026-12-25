@@ -9,6 +9,8 @@
 
 #include "common/sha256.h"
 
+const char *const mcf_flow_names[MCF_FLOW_TYPES] = {"udp", "icmp", "tcp"};
+const char *const mcf_tcp_names[MCF_TCP_KINDS] = {"cubic", "reno", "tahoe"};
 const char *const mcf_routing_names[MCF_ROUTINGS] = {"hops", "latency", "throughput"};
 
 enum { MAX_FIELDS = 16, MAX_DELAY_US = 60000000 };
@@ -738,9 +740,14 @@ const char *mcf_flow_read(mcf_flow *s, char **field, int count)
         return "the name of a stream can have up to 23 letters, digits, dots and hyphens";
     strcpy(s->name, field[0]);
     strcpy(s->to, field[1]);
-    s->icmp = !strcmp(field[2], "icmp");
-    if (!s->icmp && strcmp(field[2], "udp") != 0)
-        return "a stream is either 'udp' or 'icmp'";
+    int type = 0;
+    while (type < MCF_FLOW_TYPES && strcmp(field[2], mcf_flow_names[type]) != 0)
+        type++;
+    if (type == MCF_FLOW_TYPES)
+        return "a stream is 'udp', 'tcp' or 'icmp'";
+    s->type = (mcf_flow_type)type;
+    if (s->type == MCF_FLOW_TCP)
+        s->rate_bps = 0;
     for (int i = 3; i < count; i++) {
         const char *value = strchr(field[i], '=');
         const size_t n = value ? (size_t)(value++ - field[i]) : 0;
@@ -756,13 +763,20 @@ const char *mcf_flow_read(mcf_flow *s, char **field, int count)
             if (!isdigit((unsigned char)*value) || sscanf(value, "%5u%c", &s->size, &rest) != 1 || s->size < MCF_LOWEST_SIZE ||
                 s->size > MCF_HIGHEST_MTU)
                 return "the size of packets must be from 64 to 9000 bytes";
-        } else if (!s->icmp && ((n == 4 && !strncmp(field[i], "port", n)) || (n == 9 && !strncmp(field[i], "from-port", n)))) {
+        } else if (s->type == MCF_FLOW_TCP && n == 2 && !strncmp(field[i], "cc", n)) {
+            int k = 0;
+            while (k < MCF_TCP_KINDS && strcmp(value, mcf_tcp_names[k]) != 0)
+                k++;
+            if (k == MCF_TCP_KINDS)
+                return "write how TCP avoids congestion as cc=cubic, cc=reno or cc=tahoe";
+            s->tcp = (mcf_tcp_kind)k;
+        } else if (s->type != MCF_FLOW_ICMP && ((n == 4 && !strncmp(field[i], "port", n)) || (n == 9 && !strncmp(field[i], "from-port", n)))) {
             if (!read_port(value, n == 4 ? &s->port : &s->from_port))
                 return "a port must be from 1 to 65535";
         } else if (!strcmp(field[i], "start=auto")) {
             s->at_start = 1;
         } else {
-            return "a stream has only these settings: rate, total, size and start=auto, and with UDP port and from-port";
+            return "a stream has only these settings: rate, total, size and start=auto; with UDP and TCP port and from-port; and with TCP cc";
         }
     }
     return NULL;
@@ -770,11 +784,15 @@ const char *mcf_flow_read(mcf_flow *s, char **field, int count)
 
 void mcf_flow_format(char *out, size_t size, const mcf_flow *s)
 {
-    size_t n = (size_t)snprintf(out, size, "%s rate=%.10g%s", s->icmp ? "icmp" : "udp", (double)s->rate_bps / (s->rate_bps < 1000000 ? 1e3 : 1e6),
-                                s->rate_bps < 1000000 ? "kbps" : "mbps");
-    if (!s->icmp && n < size)
+    size_t n = (size_t)snprintf(out, size, "%s", mcf_flow_names[s->type]);
+    if (s->type == MCF_FLOW_TCP && n < size)
+        n += (size_t)snprintf(out + n, size - n, " cc=%s", mcf_tcp_names[s->tcp]);
+    if (s->rate_bps && n < size)
+        n += (size_t)snprintf(out + n, size - n, " rate=%.10g%s", (double)s->rate_bps / (s->rate_bps < 1000000 ? 1e3 : 1e6),
+                              s->rate_bps < 1000000 ? "kbps" : "mbps");
+    if (s->type != MCF_FLOW_ICMP && n < size)
         n += (size_t)snprintf(out + n, size - n, " port=%u", s->port);
-    if (!s->icmp && s->from_port && n < size)
+    if (s->type != MCF_FLOW_ICMP && s->from_port && n < size)
         n += (size_t)snprintf(out + n, size - n, " from-port=%u", s->from_port);
     if (s->size && n < size)
         n += (size_t)snprintf(out + n, size - n, " size=%u", s->size);
@@ -786,10 +804,11 @@ void mcf_flow_format(char *out, size_t size, const mcf_flow *s)
 
 const char *mcf_listener_read(mcf_listener *l, char **field, int count)
 {
-    if (count < 2 || count > 3 || strcmp(field[0], "udp") != 0 || (count == 3 && strcmp(field[2], "start=auto") != 0))
-        return "write a listener like -listen|udp|5001, with start=auto after it if it should start with the network";
+    if (count < 2 || count > 3 || (strcmp(field[0], "udp") != 0 && strcmp(field[0], "tcp") != 0) || (count == 3 && strcmp(field[2], "start=auto") != 0))
+        return "write a listener like -listen|tcp|5001 or -listen|udp|5001, with start=auto after it if it should start with the network";
     if (!read_port(field[1], &l->port))
         return "a port must be from 1 to 65535";
+    l->tcp = field[0][0] == 't';
     l->at_start = count == 3;
     return NULL;
 }
@@ -822,7 +841,7 @@ static int parse_listener(parser *p, int device, char **field, int count)
         return fail(p, "%s", wrong);
     l->device = device;
     for (int i = 0; i < t->listener_count; i++)
-        if (t->listeners[i].device == device && t->listeners[i].port == l->port)
+        if (t->listeners[i].device == device && t->listeners[i].port == l->port && t->listeners[i].tcp == l->tcp)
             return fail(p, "'%s' already listens at port %u", t->devices[device].name, l->port);
     t->listener_count++;
     return 1;
