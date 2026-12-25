@@ -80,6 +80,7 @@ if(MCF_GUI)
     source/gui/design.cpp
     source/gui/device_dialog.cpp
     source/gui/drawing.cpp
+    source/gui/graph.cpp
     source/gui/host_panel.cpp
     source/gui/link_dialog.cpp
     source/gui/link_form.cpp
@@ -91,6 +92,7 @@ if(MCF_GUI)
     source/gui/networks.cpp
     source/gui/new_network_dialog.cpp
     source/gui/new_vm_dialog.cpp
+    source/gui/stats_page.cpp
     source/gui/vm_chooser.cpp
     source/gui/vms.cpp)
   target_link_libraries(mcfabric-ui PUBLIC mcfabric Qt6::Widgets Qt6::Concurrent)
