@@ -2,6 +2,7 @@
 #include "gui/drawing.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include <QMap>
 #include <QPalette>
@@ -107,6 +108,20 @@ void Drawing::spread(QList<Line> &lines)
             done[same[n]] = true;
         }
     }
+}
+
+int Drawing::lineAt(const QList<Line> &lines, const QPointF &at)
+{
+    enum { Near = 7 };
+    for (int i = 0; i < lines.size(); i++) {
+        QPointF a = lines[i].from, way = lines[i].to - a, p = at - a;
+        double length = QPointF::dotProduct(way, way);
+        double along = length > 0 ? qBound(0.0, QPointF::dotProduct(p, way) / length, 1.0) : 0;
+        QPointF off = p - along * way;
+        if (std::hypot(off.x(), off.y()) <= Near)
+            return i;
+    }
+    return -1;
 }
 
 /* Puts what is below a device there, side by side, and the device above their

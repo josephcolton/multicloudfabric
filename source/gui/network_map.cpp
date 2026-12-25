@@ -87,7 +87,11 @@ void NetworkMap::explain(const QPoint &at, const QPoint &onScreen)
 {
     int d = deviceAt(at);
     if (d < 0) {
-        QToolTip::hideText();
+        if (linkAt(at) >= 0)
+            QToolTip::showText(onScreen, net.running ? tr("Click to change this link: delay, jitter, loss and bandwidth") :
+                               tr("The network is off. Press Edit to change this link."), this);
+        else
+            QToolTip::hideText();
         return;
     }
     mcf_device_type type = net.topology->devices[d].type;
@@ -100,7 +104,8 @@ void NetworkMap::explain(const QPoint &at, const QPoint &onScreen)
 
 void NetworkMap::mouseMoveEvent(QMouseEvent *event)
 {
-    setCursor(deviceAt(event->position().toPoint()) >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    const QPoint at = event->position().toPoint();
+    setCursor(deviceAt(at) >= 0 || (net.running && linkAt(at) >= 0) ? Qt::PointingHandCursor : Qt::ArrowCursor);
 }
 
 void NetworkMap::mouseReleaseEvent(QMouseEvent *event)
@@ -113,6 +118,8 @@ void NetworkMap::mouseReleaseEvent(QMouseEvent *event)
         explain(event->position().toPoint(), event->globalPosition().toPoint());
     else if (!name.isEmpty())
         emit deviceClicked(name);
+    else if (int link = linkAt(event->position().toPoint()); link >= 0)
+        emit linkClicked(ifaceName(*net.topology, net.topology->links[link].a));
 }
 
 void NetworkMap::mouseDoubleClickEvent(QMouseEvent *event)
@@ -126,6 +133,50 @@ void NetworkMap::mouseDoubleClickEvent(QMouseEvent *event)
 void NetworkMap::contextMenuEvent(QContextMenuEvent *event)
 {
     emit menuWanted(nameAt(event->pos()), event->globalPos());
+}
+
+QList<Drawing::Line> NetworkMap::lines() const
+{
+    const mcf_topology &t = *net.topology;
+    QList<Drawing::Line> all;
+    for (int i = 0; i < t.iface_count; i++)
+        if (t.ifaces[i].nat) {
+            Drawing::Line line;
+            line.from = cloud;
+            line.to = spots[t.ifaces[i].device];
+            line.on = net.running;
+            line.dashed = true;
+            all.append(line);
+        }
+    for (int i = 0; i < t.link_count; i++) {
+        Drawing::Line line;
+        QString addresses[2];
+        line.on = net.running;
+        line.dashed = true;
+        for (int k = 0; k < 2; k++) {
+            int iface = k ? t.links[i].b : t.links[i].a;
+            const mcf_iface &x = t.ifaces[iface];
+            (k ? line.to : line.from) = spots[x.device];
+            if (t.devices[x.device].type == MCF_HOST && !net.hosts.value(ifaceName(t, iface)).connected)
+                line.on = false;
+            if (mcf_is_router(&t, x.device))
+                addresses[k] = QString("%1/%2").arg(addressText(x.address)).arg(qPopulationCount(x.mask));
+        }
+        line.note = linkNote(addresses[0], addresses[1]);
+        all.append(line);
+    }
+    Drawing::spread(all);
+    return all;
+}
+
+int NetworkMap::linkAt(const QPoint &at) const
+{
+    if (spots.isEmpty() || deviceAt(at) >= 0)
+        return -1;
+    const mcf_topology &t = *net.topology;
+    const QList<Drawing::Line> all = lines();
+    int i = Drawing::lineAt(all, at - corner()) - int(all.size() - t.link_count);
+    return i >= 0 && isCable(t, i) ? i : -1;
 }
 
 void NetworkMap::paintEvent(QPaintEvent *)
@@ -167,34 +218,7 @@ void NetworkMap::paintEvent(QPaintEvent *)
         }
         d.boxes.append(box);
     }
-    for (int i = 0; i < t.iface_count; i++)
-        if (t.ifaces[i].nat) {
-            Drawing::Line line;
-            line.from = cloud;
-            line.to = spots[t.ifaces[i].device];
-            line.on = net.running;
-            line.dashed = true;
-            d.lines.append(line);
-        }
-    for (int i = 0; i < t.link_count; i++) {
-        Drawing::Line line;
-        QString addresses[2];
-        line.on = net.running;
-        line.dashed = true;
-        for (int k = 0; k < 2; k++) {
-            int iface = k ? t.links[i].b : t.links[i].a;
-            const mcf_iface &x = t.ifaces[iface];
-            (k ? line.to : line.from) = spots[x.device];
-            if (t.devices[x.device].type == MCF_HOST && !net.hosts.value(ifaceName(t, iface)).connected)
-                line.on = false;
-            if (mcf_is_router(&t, x.device))
-                addresses[k] = QString("%1/%2").arg(addressText(x.address)).arg(qPopulationCount(x.mask));
-        }
-        line.note = linkNote(addresses[0], addresses[1]);
-        d.lines.append(line);
-    }
-
-    Drawing::spread(d.lines);
+    d.lines = lines();
 
     QPainter p(this);
     p.translate(corner());

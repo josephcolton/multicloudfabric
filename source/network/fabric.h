@@ -31,6 +31,10 @@ typedef struct {
     int has_mac;
     uint8_t mac[6]; /* last seen from this host */
     uint32_t ip;    /* 0 if not seen yet */
+    /* The same, but only from ARP. A VM that passes on packets sends other
+     * machines' addresses too, but it uses ARP only for its own. */
+    uint32_t own_ip;
+    uint8_t own_mac[6];
     uint64_t frames_in, frames_out; /* from and to the host */
 } mcf_host_status;
 
@@ -86,6 +90,11 @@ int mcf_fabric_learned(const mcf_fabric *f, int device, mcf_learned out[MCF_MAX_
 void mcf_fabric_forget(mcf_fabric *f, int device);
 /* As mcf_routing_list. */
 int mcf_fabric_routes(const mcf_fabric *f, int device, mcf_route_entry *out);
+
+/* Finds a host's address, its network's mask, and an address there that nobody is
+ * known to use: *spare if that is still so. Returns 0 if there is none yet. */
+int mcf_fabric_neighborhood(const mcf_fabric *f, int iface, uint32_t *ip, uint32_t *mask,
+                            uint32_t *spare);
 
 /* Forgets what was learned about a host whose cable was pulled. */
 void mcf_fabric_unplugged(mcf_fabric *f, int iface);

@@ -61,6 +61,7 @@ NetworkPage::NetworkPage(QWidget *parent) : QWidget(parent)
     map = new NetworkMap;
     map->setObjectName("map");
     connect(map, &NetworkMap::deviceClicked, this, &NetworkPage::deviceClicked);
+    connect(map, &NetworkMap::linkClicked, this, &NetworkPage::linkClicked);
     connect(map, &NetworkMap::menuWanted, this, &NetworkPage::menuWanted);
     auto *scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
@@ -172,12 +173,12 @@ void NetworkPage::showSelected()
                     !net->answering ? tr("It does not answer. If this does not change, stop it and start it again.") :
                     net->topology && !net->topology->device_count ? tr("This network is empty. Press Edit to draw it.") :
                     net->topology && hostIfaces(*net->topology).isEmpty() ?
-                        (net->running ? tr("The network is on. Click a device on the map to ping from it, or see its tables.") :
+                        (net->running ? tr("The network is on. Click a device to ping from it or see its tables, or a link to change its delay.") :
                                         tr("The network is off. Double-click a device on the map, or press Test, to turn it on.")) :
                     at.isEmpty() ? tr("Click a host on the map to choose or create its virtual machine.") :
                     !net->running ? tr("Press Start to turn the network on.") :
-                    off ? tr("The network is on. Click a host on the map to start its virtual machine.") :
-                          tr("The network is on. Click a device on the map to ping from it, or see its tables."));
+                    off ? tr("The network is on. Press Start VMs, or click a host on the map to start only its virtual machine.") :
+                          tr("The network is on. Click a device to ping from it or see its tables, or a link to change its delay."));
     map->setNetwork(*net, at);
     table->setVisible(net->topology && !hostIfaces(*net->topology).isEmpty());
     if (net->topology)

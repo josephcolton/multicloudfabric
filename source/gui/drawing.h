@@ -34,6 +34,7 @@ struct Drawing {
     void paint(QPainter &p, const QPalette &colors) const;
     /* Moves links between the same two devices apart, so that each can be seen. */
     static void spread(QList<Line> &lines);
+    static int lineAt(const QList<Line> &lines, const QPointF &at); /* one close to this, or -1 */
     static QRectF boxAt(const QPointF &middle);
 };
 

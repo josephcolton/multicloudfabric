@@ -26,6 +26,7 @@
 #include <QtTest>
 
 #include "gui/device_dialog.h"
+#include "gui/link_dialog.h"
 #include "gui/main_window.h"
 #include "gui/network_editor.h"
 #include "gui/network_map.h"
@@ -1054,6 +1055,7 @@ private slots:
                     QTest::mouseClick(find<QPushButton>(*d, "create"), Qt::LeftButton);
             });
         };
+        QVERIFY(!find<QAction>(w, "startVms")->isEnabled()); /* there are none */
         fillForm("inhost", false);
         QTest::mouseClick(hostCreate, Qt::LeftButton);
         QTRY_COMPARE_WITH_TIMEOUT(netOf("inhost"), "three-routers/host1.int1", 10000);
@@ -1061,6 +1063,7 @@ private slots:
         QVERIFY(!hostCreate->isVisible() && hostSettings->isEnabled() && !find<QToolButton>(*tester, "host-shutdown")->isEnabled());
         QCOMPARE(hostVm->currentText(), "inhost");
         QCOMPARE(hostState->text(), "inhost: Off");
+        QVERIFY(find<QAction>(w, "startVms")->isEnabled());
         QVERIFY(find<QLabel>(*tester, "hostCable")->text().contains("Not connected"));
         QCOMPARE(find<QAction>(w, "stopNet")->isEnabled(), true); /* the network stayed on */
         picture(*tester, "host-off");
@@ -1078,8 +1081,9 @@ private slots:
         QTest::mouseClick(find<QPushButton>(*tester, "hostInstalled"), Qt::LeftButton);
         QTRY_VERIFY(!find<QPushButton>(*tester, "hostInstalled")->isVisible() && hostStart->isEnabled());
         if (qEnvironmentVariableIsSet("MCF_TEST_START")) { /* opens a window of QEMU, so only when asked */
-            QTest::mouseClick(hostStart, Qt::LeftButton);
+            find<QAction>(w, "startVms")->trigger();
             QTRY_COMPARE_WITH_TIMEOUT(hostState->text(), "inhost: Running", 20000);
+            QVERIFY(!find<QAction>(w, "startVms")->isEnabled());
             QVERIFY(!hostStart->isEnabled() && !hostSettings->isEnabled() && !hostVm->isEnabled());
             QTRY_VERIFY(find<QLabel>(*tester, "hostCable")->text().contains("Connected"));
             picture(*tester, "host-on");
@@ -1119,6 +1123,46 @@ private slots:
         }
         click("r1");
         QVERIFY(find<QToolButton>(*tester, "ping")->isVisible());
+        /* A link can be changed while the network is on: here, from Router 1 to its switch. */
+        const QPoint wire = (spot("r1") + spot("s1")) / 2;
+        QTest::mouseClick(map, Qt::LeftButton, {}, wire);
+        auto *linker = w.findChild<LinkDialog *>();
+        QVERIFY(linker && find<QComboBox>(*linker, "link")->currentText().contains("Router 1"));
+        QVERIFY(find<QComboBox>(*linker, "link")->currentText().contains("Switch 1"));
+        auto *delay = find<QDoubleSpinBox>(*linker, "delay"), *loss = find<QDoubleSpinBox>(*linker, "loss");
+        auto *use_ = find<QPushButton>(*linker, "apply"), *cable = find<QPushButton>(*linker, "cable");
+        auto now = [this] {
+            QStringList lines;
+            auto keepLines = [](void *all, char *line) { static_cast<QStringList *>(all)->append(line); };
+            mcf_lab_request(&manager, "three-routers", "links", keepLines, &lines);
+            return lines.filter("link|s1.").filter("|r1.").value(0).section('|', 3, 3);
+        };
+        QTRY_VERIFY(delay->isEnabled() && delay->value() == 0 && !use_->isEnabled());
+        QCOMPARE(now(), "no impairment");
+        delay->setValue(25);
+        find<QDoubleSpinBox>(*linker, "bandwidth")->setValue(10);
+        QTest::qWait(1500); /* what was typed stays until it is used */
+        QVERIFY(delay->value() == 25 && use_->isEnabled() && now() == "no impairment");
+        picture(*linker, "link");
+        QTest::mouseClick(use_, Qt::LeftButton);
+        QTRY_COMPARE(now(), "delay=25ms bandwidth=10mbps");
+        QTRY_VERIFY(delay->isEnabled() && !use_->isEnabled() && delay->value() == 25);
+        const auto noLine = [](void *, const char *) { return 1; };
+        QTRY_VERIFY(find<QLabel>(*linker, "linkCounts")->text().contains("delivered"));
+        QTest::mouseClick(cable, Qt::LeftButton);
+        QTRY_COMPARE(now(), "down");
+        QTRY_VERIFY(find<QLabel>(*linker, "linkState")->text().contains("unplugged") && !delay->isEnabled() && cable->isEnabled());
+        QVERIFY(!mcf_lab_test(&manager, "three-routers", "echo1", "10.0.1.1", 1, noLine, nullptr));
+        picture(*linker, "link-unplugged");
+        QTest::mouseClick(cable, Qt::LeftButton);
+        QTRY_COMPARE(now(), "delay=25ms bandwidth=10mbps");
+        QTRY_VERIFY(delay->isEnabled() && delay->value() == 25);
+        /* Changes made elsewhere, such as by a script, are shown too; and all can be undone. */
+        QVERIFY(mcf_lab_request(&manager, "three-routers", "link|r1.int1|loss=2%", nullptr, nullptr));
+        QTRY_COMPARE_WITH_TIMEOUT(loss->value(), 2.0, 5000);
+        QTest::mouseClick(find<QPushButton>(*linker, "reset"), Qt::LeftButton);
+        QTRY_COMPARE(now(), "no impairment");
+        QTRY_VERIFY(delay->isEnabled() && delay->value() == 0 && loss->value() == 0);
         /* The right button has a menu, also at a switch. */
         QMenu *menu = menuAt("echo2");
         QVERIFY(menu && menu->actions()[0]->text() == "Ping..." && menu->actions()[2]->text() == "Routing table...");
@@ -1136,6 +1180,11 @@ private slots:
         /* The window stays open, and says so. A host's virtual machine needs no network to be chosen. */
         auto *turnOn = find<QPushButton>(*tester, "turnOn");
         QTRY_VERIFY(turnOn->isVisible() && turnOn->isEnabled());
+        QVERIFY(!delay->isEnabled() && find<QLabel>(*linker, "linkState")->text().contains("off"));
+        linker->close();
+        QTRY_VERIFY(!w.findChild<LinkDialog *>());
+        QTest::mouseClick(map, Qt::LeftButton, {}, wire);
+        QVERIFY(!w.findChild<LinkDialog *>() && QToolTip::text().contains("Press Edit"));
         tester->close();
         QTRY_VERIFY(!w.findChild<DeviceDialog *>());
         click("host1");

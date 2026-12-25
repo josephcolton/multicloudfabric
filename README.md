@@ -37,7 +37,15 @@ The window of a host does all that the **Virtual machines** tab does: start, shu
 
 Every network you make or open stays on the **Networks** tab, also after closing MCFabric, so there is no need to open it again. **Open recent**, in the **File** menu, brings back one you used lately. The networks are kept in `%LOCALAPPDATA%\MCFabric\networks` on Windows and `~/.local/share/mcfabric/networks` on Linux, or in the folder chosen above. Topology files are first looked for and saved in `MCFabric` in your documents folder, and after that in the folder you used last.
 
-MCFabric keeps its own copy of a topology file. After changing the file in a text editor, stop the network and open the file again. Changing delay, loss and other link settings while the network runs still needs `mcfabric-cli`.
+MCFabric keeps its own copy of a topology file. After changing the file in a text editor, stop the network and open the file again. To try other link settings, no file is needed: see [Change links](#change-links-while-the-network-is-on).
+
+**Start VMs** turns on all virtual machines of the network that are off, at the same time. Starting the network does not start them.
+
+## Change links while the network is on
+
+Click a link on the map, set its delay, jitter, loss or bandwidth, and press **Use these settings**. The change works at once, and the virtual machines and their programs keep running. **Unplug the cable** cuts the link, and **Back to normal** returns to the settings that the network was saved with.
+
+The changes last until the network is turned off. Routers keep the routes that they chose when the network started. To repeat a test under many conditions, use a script: see [Run experiments](#run-experiments).
 
 ## Draw a network
 
@@ -142,7 +150,7 @@ Describe the network in a [topology file](docs/topology_format.md), such as [sma
 mcfabric-cli net check small-network.topology         # look for mistakes
 mcfabric-cli net start small-network.topology
 mcfabric-cli net attach small-network server server1  # the VM must be stopped
-mcfabric-cli vm start server1
+mcfabric-cli net start-vms small-network              # or one: vm start server1
 mcfabric-cli net status small-network                 # who is connected, and their addresses
 mcfabric-cli net stop small-network
 ```
@@ -155,7 +163,7 @@ The network runs in the background until you stop it. Stopping it is like unplug
 
 VMs can reach the internet through a router with a `nat` interface, but not this computer or the network it is on.
 
-Test it with `python tests/vm/test_net.py`, which needs the cloud image described below, about 5 GB of free memory and about 90 seconds.
+Test it with `python tests/vm/test_net.py`, which needs the cloud image described below, about 5 GB of free memory and about four minutes.
 
 ## Change links and emulate clouds
 
@@ -176,6 +184,22 @@ mcfabric-cli path set multi-cloud-relay aws.ap-south-2 gcp.me-central1 rtt=200ms
 ```
 
 Test it with `python tests/vm/test_clouds.py`, which takes about 90 seconds.
+
+## Run experiments
+
+A script on this computer can change the links, tell the VMs by SSH to run a test, and collect the results, while everything stays on. [link_sweep.py](docs/examples/link_sweep.py) does this with iperf3: it repeats a test under each condition in a list, and saves a table for a spreadsheet and the full output of every test. Its first lines explain how to prepare the VMs, and its settings can be changed for wrk, HammerDB or another program.
+
+```text
+mcfabric-cli net ssh small-network client             # prints a port, such as 2201
+ssh -p 2201 ubuntu@127.0.0.1
+mcfabric-cli net ssh small-network client off
+```
+
+- The VM needs an SSH server: `sudo apt install openssh-server`. Until it has an address, `net ssh` fails, so a script can simply try again.
+- SSH goes straight to the VM, not over the network's links. Their settings do not slow it down, it does not add to their traffic, and it works even when the VM's cable is unplugged.
+- To the VM, it seems to come from a free address on its own network, the highest that MCFabric does not know to be in use. If you give a VM a fixed address, avoid the highest ones.
+- Only programs on this computer can use the port. It closes when the network stops.
+- `link set small-network client reset delay=50ms` first returns to the topology file's settings, so that conditions do not add up.
 
 ## Test a single cable
 

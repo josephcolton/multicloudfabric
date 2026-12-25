@@ -1,0 +1,212 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "gui/link_dialog.h"
+
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QFutureWatcher>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QVBoxLayout>
+#include <QtConcurrent>
+
+#include "gui/link_form.h"
+
+enum { ReadMs = 1000, PictureSize = 40 };
+
+static void keepLine(void *context, char *line)
+{
+    static_cast<QStringList *>(context)->append(QString::fromUtf8(line));
+}
+
+LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *parent)
+    : QDialog(parent), manager(m), net(now), topology(now.topology)
+{
+    setWindowTitle(tr("Link settings: %1").arg(net.id));
+    auto *picture = new QLabel;
+    picture->setPixmap(QIcon(":/icons/link.png").pixmap(PictureSize, PictureSize));
+    link = new QComboBox;
+    link->setObjectName("link");
+    link->setAccessibleName(tr("Link"));
+    QFont big = link->font();
+    big.setPointSizeF(big.pointSizeF() * 1.2);
+    link->setFont(big);
+    const mcf_topology &t = *topology;
+    for (int i = 0; i < t.link_count; i++) {
+        const mcf_device *ends[2] = {&t.devices[t.ifaces[t.links[i].a].device], &t.devices[t.ifaces[t.links[i].b].device]};
+        if (!isCable(t, i))
+            continue;
+        QString text = tr("%1 to %2").arg(QString::fromUtf8(ends[0]->label[0] ? ends[0]->label : ends[0]->name),
+                                         QString::fromUtf8(ends[1]->label[0] ? ends[1]->label : ends[1]->name));
+        if (link->findText(text) >= 0) /* a second link between the same two */
+            text += QString(" (%1)").arg(ifaceName(t, t.links[i].a));
+        link->addItem(text, ifaceName(t, t.links[i].a));
+    }
+    form = new LinkForm;
+    apply = new QPushButton(tr("&Use these settings"));
+    apply->setObjectName("apply");
+    apply->setDefault(true);
+    reset = new QPushButton(tr("&Back to normal"));
+    reset->setObjectName("reset");
+    reset->setToolTip(tr("Use the settings that the network was saved with"));
+    cable = new QPushButton;
+    cable->setObjectName("cable");
+    for (QPushButton *b : {reset, cable})
+        b->setAutoDefault(false);
+    state = new QLabel;
+    state->setObjectName("linkState");
+    state->setWordWrap(true);
+    counts = new QLabel;
+    counts->setObjectName("linkCounts");
+    counts->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    auto *note = new QLabel(tr("Changes work at once, and last until the network is turned off. To keep them, turn it off "
+                               "and use Edit. Routers do not look for other routes after a change."));
+    note->setWordWrap(true);
+
+    auto *head = new QHBoxLayout;
+    head->addWidget(picture);
+    head->addWidget(link, 1);
+    auto *row = new QHBoxLayout;
+    row->addWidget(apply);
+    row->addWidget(reset);
+    row->addWidget(cable);
+    row->addStretch();
+    auto *close = new QDialogButtonBox(QDialogButtonBox::Close);
+    close->button(QDialogButtonBox::Close)->setAutoDefault(false);
+    connect(close, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    auto *layout = new QVBoxLayout(this);
+    layout->setSpacing(10);
+    layout->addLayout(head);
+    layout->addWidget(form);
+    layout->addLayout(row);
+    layout->addWidget(state);
+    layout->addWidget(counts);
+    layout->addStretch();
+    layout->addWidget(note);
+    layout->addWidget(close);
+    resize(480, 430);
+
+    connect(form, &LinkForm::changed, this, [this] {
+        edited = true;
+        showState();
+    });
+    connect(apply, &QPushButton::clicked, this, [this] { change(form->settings()); });
+    connect(reset, &QPushButton::clicked, this, [this] { change({"reset"}); });
+    connect(cable, &QPushButton::clicked, this, [this] { change({down ? "up" : "down"}); });
+    auto start = [this] {
+        asked++;
+        reading = filled = edited = working = false;
+        counts->clear();
+        showState();
+        read();
+    };
+    connect(link, &QComboBox::currentIndexChanged, this, start);
+    connect(&timer, &QTimer::timeout, this, &LinkDialog::read);
+    timer.start(ReadMs);
+    start();
+}
+
+void LinkDialog::choose(const QString &iface)
+{
+    int i = mcf_topology_find(topology.data(), iface.toUtf8().constData());
+    if (i >= 0 && topology->ifaces[i].link >= 0)
+        link->setCurrentIndex(link->findData(ifaceName(*topology, topology->links[topology->ifaces[i].link].a)));
+}
+
+bool LinkDialog::display(const NetInfo &now)
+{
+    if (now.topology != topology)
+        return false;
+    if (net.running && !now.running) /* it forgets the changes */
+        filled = edited = false;
+    net = now;
+    showState();
+    return true;
+}
+
+void LinkDialog::ask(const QString &request, const std::function<void(const QStringList &)> &done)
+{
+    struct Answer {
+        QStringList lines;
+        QString error;
+    };
+    auto *watcher = new QFutureWatcher<Answer>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, done, id = asked] {
+        watcher->deleteLater();
+        if (id != asked)
+            return;
+        const Answer a = watcher->result();
+        reading = false;
+        if (a.error.isEmpty()) {
+            done(a.lines);
+        } else {
+            working = false;
+            showState();
+            if (net.running)
+                state->setText(a.error);
+        }
+    });
+    watcher->setFuture(QtConcurrent::run([m = manager, id = net.id, request]() mutable {
+        Answer a;
+        if (!mcf_lab_request(&m, id.toUtf8().constData(), request.toUtf8().constData(), keepLine, &a.lines))
+            a.error = QString::fromUtf8(m.message);
+        return a;
+    }));
+}
+
+/* Reads what the link does now. What the user is typing is left alone. */
+void LinkDialog::read()
+{
+    if (reading || working || !net.running || !isVisible())
+        return;
+    reading = true;
+    ask("links", [this](const QStringList &lines) {
+        const QString here = link->currentData().toString();
+        QStringList text;
+        for (const QString &line : lines) {
+            const QStringList f = line.split('|');
+            if (f.size() != 7 || f[0] != "link" || (f[1] != here && f[2] != here))
+                continue;
+            text.append(tr("%1 to %2: %3 delivered, %4 lost, %5 dropped").arg(f[1], f[2], f[4], f[5], f[6]));
+            if (f[1] != here)
+                continue;
+            down = f[3] == "down";
+            if (!down && !edited) {
+                mcf_link_settings s{};
+                for (const QString &word : f[3].split(' '))
+                    mcf_settings_apply(&s, word.toUtf8().constData()); /* "no impairment" is no setting */
+                form->display(s);
+            }
+            filled = true;
+        }
+        counts->setText(tr("Frames since the network was turned on:") + "\n" + text.join('\n'));
+        showState();
+    });
+}
+
+void LinkDialog::change(const QStringList &words)
+{
+    asked++; /* what is being read now is already old */
+    working = true;
+    showState();
+    ask("link|" + link->currentData().toString() + "|" + words.join('|'), [this](const QStringList &) {
+        working = false;
+        edited = false;
+        read();
+    });
+}
+
+void LinkDialog::showState()
+{
+    const bool can = net.running && filled && !working;
+    form->setEnabled(can && !down); /* its settings are not known while it is unplugged */
+    apply->setEnabled(can && !down && edited);
+    reset->setEnabled(can);
+    cable->setEnabled(can);
+    cable->setText(down ? tr("&Plug the cable in") : tr("Un&plug the cable"));
+    state->setText(!net.running ? tr("The network is off. Turn it on to try other settings.") :
+                   working ? tr("Changing...") : !filled ? tr("Reading...") :
+                   down ? tr("<b>The cable is unplugged.</b> Nothing passes.") :
+                   edited ? tr("<b>Press \"Use these settings\"</b> to change the link.") :
+                            tr("The link works like this now."));
+}

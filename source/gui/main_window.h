@@ -23,6 +23,7 @@ class QTabWidget;
 class QToolBar;
 class Design;
 class DeviceDialog;
+class LinkDialog;
 enum class Tool;
 class NetworkPage;
 
@@ -64,7 +65,9 @@ private:
     QString stateText(const VmInfo &vm) const;
 
     void newVm(const QString &place = QString()); /* and which host it is for */
-    void startVm(QString name);
+    void startVm(const QString &name) { startVms({name}); }
+    void startVms(const QStringList &names); /* all at the same time */
+    QStringList offIn(const NetInfo &net) const; /* its VMs that can be started */
     void shutDown(QString name);
     void askAgain();
     void powerOff(QString name);
@@ -89,6 +92,7 @@ private:
     QString saveDesign(const QString &id, const Design &design, const Design &before);
     /* Opens the window of a device, and turns the network on first if it is off. */
     void testNetwork(const QString &device = QString(), std::optional<Tool> tool = std::nullopt);
+    void changeLink(const QString &iface);
     void showMapMenu(const QString &device, const QPoint &at);
     void plugIn(QString network, QString iface, QString vm);
     QString placeText(const mcf_vm &vm) const;
@@ -111,6 +115,7 @@ private:
     int changes = 0; /* counts every start and end of an entry in busy */
 
     QPointer<DeviceDialog> tester; /* stays open beside this window */
+    QPointer<LinkDialog> linker; /* the same */
     QTabWidget *tabs;
     NetworkPage *networkPage;
     QToolBar *bar;
@@ -122,5 +127,5 @@ private:
     QAction *newAction, *startAction, *shutDownAction, *powerOffAction, *settingsAction,
             *ejectAction, *imageAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction, *testNetAction,
             *editNetAction, *copyNetAction,
-            *startNetAction, *stopNetAction, *deleteNetAction;
+            *startNetAction, *startVmsAction, *stopNetAction, *deleteNetAction;
 };

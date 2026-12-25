@@ -42,6 +42,12 @@ static const char usage[] =
     "  net delete NETWORK [--yes]  forget a stopped network; the file is kept\n"
     "  net attach NETWORK HOST VM  plug a stopped VM in at one of the hosts\n"
     "  net detach VM               unplug it, and give it internet access directly\n"
+    "  net start-vms NETWORK [--headless]\n"
+    "                              start every VM of a network that is off\n"
+    "  net ssh NETWORK HOST [PORT|off]\n"
+    "                              let this computer reach a host's VM by SSH, and print the\n"
+    "                              port: ssh -p PORT USER@127.0.0.1. It does not use the\n"
+    "                              network's links, so their settings do not slow it down\n"
     "  net ping NETWORK FROM TARGET\n"
     "                              ping an address or device from an echo host or router\n"
     "  net trace NETWORK FROM TARGET\n"
@@ -355,6 +361,8 @@ static void print_host(void *context, char *line)
         printf("%-22s %-22s %-16s %-10s %s\n", field[1], field[2], vm, field[3], field[4]);
     } else if (n == 4 && !strcmp(field[0], "echo")) {
         printf("%-22s %-22s %-16s %-10s %s\n", field[1], field[2], "(echo host)", "connected", field[3]);
+    } else if (n == 3 && !strcmp(field[0], "ssh")) {
+        printf("%-22s SSH from this computer: 127.0.0.1 port %s\n", "", field[2]);
     }
 }
 
@@ -381,6 +389,13 @@ static void print_link(void *context, char *line)
         return;
     snprintf(ends, sizeof ends, "%s -> %s", field[1], field[2]);
     printf("%-42s %10s %8s %8s  %s\n", ends, field[4], field[5], field[6], field[3]);
+}
+
+static void print_port(void *context, char *line)
+{
+    (void)context;
+    if (!strncmp(line, "ssh|", 4))
+        puts(line + 4); /* alone, so that a script can use it */
 }
 
 static void print_captured(void *context, char *line)
@@ -533,6 +548,35 @@ static int start_network(const char *file)
     return finish(ok, "The network '%s' is running.\n", id);
 }
 
+typedef struct { const char *network; int headless, found, failed; } vm_visit;
+
+static void start_in_network(const char *name, void *context)
+{
+    vm_visit *v = context;
+    mcf_vm vm;
+    size_t n = strlen(v->network);
+    if (!mcf_vm_load(&manager, name, &vm) || strncmp(vm.net, v->network, n) != 0 || vm.net[n] != '/')
+        return;
+    v->found++;
+    if (mcf_vm_get_state(&manager, name) == MCF_VM_STOPPED)
+        v->failed += start(name, v->headless);
+    else
+        printf("%s is already on.\n", name);
+}
+
+static int start_vms(const char *network, int headless)
+{
+    vm_visit v = {network, headless, 0, 0};
+    char path[MCF_PATH];
+    if (!mcf_path(path, "%s/networks/%s/active.topology", manager.home, network) || !mcf_exists(path))
+        return finish(mcf_vm_fail(&manager, "there is no network '%s'", network), "", "");
+    if (mcf_path(path, "%s/vms", manager.home))
+        mcf_list_dir(path, start_in_network, &v);
+    if (!v.found)
+        return finish(mcf_vm_fail(&manager, "the network '%s' has no virtual machines", network), "", "");
+    return v.failed != 0;
+}
+
 static int net_command(int argc, char **argv)
 {
     char path[MCF_PATH];
@@ -564,6 +608,10 @@ static int net_command(int argc, char **argv)
                       "", "");
     if (argc == 3 && (!strcmp(argv[0], "routes") || !strcmp(argv[0], "arp") || !strcmp(argv[0], "macs")))
         return finish(request(argv[1], argv[0], argv + 2, 1, argv[0][0] == 'r' ? print_route : print_learned), "", "");
+    if ((argc == 2 || (argc == 3 && !strcmp(argv[2], "--headless"))) && !strcmp(argv[0], "start-vms"))
+        return start_vms(argv[1], argc == 3);
+    if ((argc == 3 || argc == 4) && !strcmp(argv[0], "ssh"))
+        return finish(request(argv[1], "ssh", argv + 2, argc - 2, print_port), "", "");
     if (argc == 3 && !strcmp(argv[0], "clear"))
         return finish(request(argv[1], "forget", argv + 2, 1, NULL), "Cleared the table of %s.\n", argv[2]);
     if (argc == 4 && !strcmp(argv[0], "attach"))
