@@ -60,14 +60,14 @@ To remove a link, right-click it, or click it and press **Delete**. The panel on
 
 Devices get addresses as they are linked. Changing a router's address moves everything on that network along. **Undo** takes back any change.
 
-**Save** changes the network in MCFabric, but not the topology file it was opened from. To share a network or hand it in, use **Network > Save a copy**. Comments in a topology file are not kept once the network has been edited. Networks with cloud backbones cannot be drawn.
+**Save** changes the network in MCFabric, but not the topology file it was opened from. To share a network or hand it in, use **File > Export topology**. To delete a network, right-click it in the list and choose **Delete**. It must be off. Comments in a topology file are not kept once the network has been edited. Networks with cloud backbones cannot be drawn.
 
 ## Test a network without virtual machines
 
 An **echo host** is a simulated machine that answers ping and traceroute. [three-routers.topology](docs/examples/three-routers.topology) has three routers, each linked to the other two, with a switch and an echo host on each. The installer puts it in the `MCFabric` folder in your documents.
 
-1. Open it on the **Networks** tab and press **Test**, which also starts the network if it is off.
-2. Click a device on the map to open its window. While the network is off, double-click it to turn the network on first. The right mouse button shows the same choices in a menu.
+1. Open it on the **Networks** tab and press **Start**.
+2. Click a device on the map to open its window. While the network is off, double-click a device to turn the network on first. The right mouse button shows the same choices in a menu.
 3. Choose what to do with the icons at the top:
 
 | Icon | On | Shows |

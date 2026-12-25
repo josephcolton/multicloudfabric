@@ -788,8 +788,16 @@ private slots:
         find<QAction>(w, "editNet")->trigger();
         QCOMPARE(netOf("web1"), "nat");
         QTRY_VERIFY(hosts->rowCount() == 1 && find<QAction>(w, "deleteNet")->isEnabled());
+        /* The right mouse button on the list has a menu, with which it can be deleted. */
+        emit list->customContextMenuRequested(list->visualItemRect(list->item(0)).center());
+        auto *listMenu = find<QMenu>(w, "mapMenu");
+        QVERIFY(listMenu->isVisible() && listMenu->actions().contains(find<QAction>(w, "exportNet")));
+        picture(*listMenu, "network-menu");
         answer(QMessageBox::Yes, &said);
+        QVERIFY(listMenu->actions().contains(find<QAction>(w, "deleteNet")));
+        listMenu->close();
         find<QAction>(w, "deleteNet")->trigger();
+        QVERIFY(said.contains("cannot be undone"));
         QTRY_COMPARE_WITH_TIMEOUT(list->count(), 0, 5000);
 
         /* A mistake in the file is explained, with its line. */
@@ -870,6 +878,7 @@ private slots:
         QVERIFY(mcf_lab_running(&manager, "small-network"));
         QCOMPARE(hosts->item(0, 2)->text(), "Not connected");
         QVERIFY(!find<QAction>(w, "deleteNet")->isEnabled() && !find<QAction>(w, "startNet")->isEnabled());
+        QVERIFY(find<QAction>(w, "deleteNet")->toolTip().contains("Stop"));
         picture(w, "network");
         answer(QMessageBox::Ok, &said); /* it cannot be replaced while it is on */
         w.openNetwork(EXAMPLES "/small-network.topology");
@@ -918,7 +927,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(list->count(), 3, 10000);
         QTRY_VERIFY(list->currentRow() == 2 && find<QAction>(w, "startNet")->isEnabled());
         QVERIFY(!hosts->isVisible());
-        QVERIFY(find<QLabel>(w, "networkAdvice")->text().contains("Test"));
+        QVERIFY(find<QLabel>(w, "networkAdvice")->text().contains("Press Start"));
         /* The editor saves, starts the network and opens the test window. */
         bool tested = false, done = false;
         edit([&](NetworkEditor &e) {
