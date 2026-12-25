@@ -45,6 +45,7 @@ static const char usage[] =
     "  net detach VM               unplug it, and give it internet access directly\n"
     "  net start-vms NETWORK [--headless]\n"
     "                              start every VM of a network that is off\n"
+    "  net shutdown-vms NETWORK    shut down every VM of a network, and wait for them\n"
     "  net ssh NETWORK HOST [PORT|off]\n"
     "                              let this computer reach a host's VM by SSH, and print the\n"
     "                              port: ssh -p PORT USER@127.0.0.1. It does not use the\n"
@@ -554,7 +555,7 @@ static int start_network(const char *file)
     return finish(ok, "The network '%s' is running.\n", id);
 }
 
-typedef struct { const char *network; int headless, found, failed; } vm_visit;
+typedef struct { const char *network; int headless, wait, found, failed; } vm_visit;
 
 static void start_in_network(const char *name, void *context)
 {
@@ -570,16 +571,38 @@ static void start_in_network(const char *name, void *context)
         printf("%s is already on.\n", name);
 }
 
-static int start_vms(const char *network, int headless)
+/* The first visit asks them all, and the second waits for each. */
+static void shut_down_in_network(const char *name, void *context)
 {
-    vm_visit v = {network, headless, 0, 0};
+    vm_visit *v = context;
+    mcf_vm vm;
+    size_t n = strlen(v->network);
+    if (!mcf_vm_load(&manager, name, &vm) || strncmp(vm.net, v->network, n) != 0 || vm.net[n] != '/')
+        return;
+    v->found++;
+    if (mcf_vm_get_state(&manager, name) == MCF_VM_STOPPED)
+        return;
+    if (!v->wait) {
+        printf("Shutting down %s...\n", name);
+        fflush(stdout);
+    }
+    if (!mcf_vm_shutdown(&manager, name, v->wait ? 200 : 0) && v->wait && mcf_vm_get_state(&manager, name) != MCF_VM_STOPPED)
+        v->failed += finish(0, "", "");
+}
+
+static int visit_vms(vm_visit v, int shut_down)
+{
     char path[MCF_PATH];
-    if (!mcf_path(path, "%s/networks/%s/active.topology", manager.home, network) || !mcf_exists(path))
-        return finish(mcf_vm_fail(&manager, "there is no network '%s'", network), "", "");
+    if (!mcf_path(path, "%s/networks/%s/active.topology", manager.home, v.network) || !mcf_exists(path))
+        return finish(mcf_vm_fail(&manager, "there is no network '%s'", v.network), "", "");
     if (mcf_path(path, "%s/vms", manager.home))
-        mcf_list_dir(path, start_in_network, &v);
+        mcf_list_dir(path, shut_down ? shut_down_in_network : start_in_network, &v);
     if (!v.found)
-        return finish(mcf_vm_fail(&manager, "the network '%s' has no virtual machines", network), "", "");
+        return finish(mcf_vm_fail(&manager, "the network '%s' has no virtual machines", v.network), "", "");
+    if (shut_down && !v.wait) {
+        v.wait = 1;
+        return visit_vms(v, 1);
+    }
     return v.failed != 0;
 }
 
@@ -621,7 +644,9 @@ static int net_command(int argc, char **argv)
     if (argc == 3 && (!strcmp(argv[0], "routes") || !strcmp(argv[0], "arp") || !strcmp(argv[0], "macs")))
         return finish(request(argv[1], argv[0], argv + 2, 1, argv[0][0] == 'r' ? print_route : print_learned), "", "");
     if ((argc == 2 || (argc == 3 && !strcmp(argv[2], "--headless"))) && !strcmp(argv[0], "start-vms"))
-        return start_vms(argv[1], argc == 3);
+        return visit_vms((vm_visit){.network = argv[1], .headless = argc == 3}, 0);
+    if (argc == 2 && !strcmp(argv[0], "shutdown-vms"))
+        return visit_vms((vm_visit){.network = argv[1]}, 1);
     if ((argc == 3 || argc == 4) && !strcmp(argv[0], "ssh"))
         return finish(request(argv[1], "ssh", argv + 2, argc - 2, print_port), "", "");
     if (argc == 3 && !strcmp(argv[0], "clear"))

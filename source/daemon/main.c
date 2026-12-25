@@ -52,7 +52,12 @@ static int64_t visitor_since;
 static int probing; /* how long the visitor waits for the answer to a probe, in ms */
 static volatile sig_atomic_t stopping;
 
-typedef struct { FILE *file; int iface; uint64_t frames; } capture;
+typedef struct {
+    FILE *file;
+    int iface;
+    uint64_t frames, bytes, most; /* it ends by itself at 'most' bytes, unless that is 0 */
+    char path[1024];
+} capture;
 static capture captures[MAX_CAPTURES];
 
 static void on_signal(int number) { (void)number; stopping = 1; }
@@ -248,6 +253,9 @@ static void on_frame(void *context, int iface, const uint8_t *frame, size_t leng
             write_words(captures[i].file, header, 4);
             fwrite(frame, 1, length, captures[i].file);
             captures[i].frames++;
+            captures[i].bytes += sizeof header + length;
+            if (captures[i].most && captures[i].bytes >= captures[i].most)
+                end_capture(&captures[i]);
         }
 }
 
@@ -259,7 +267,7 @@ static void flush_captures(void)
             end_capture(&captures[i]);
 }
 
-static const char *start_capture(int iface, const char *path)
+static const char *start_capture(int iface, const char *path, uint64_t most)
 {
     /* The classic pcap format, with nanoseconds: magic, version, two unused
      * fields, longest frame, and Ethernet. */
@@ -277,7 +285,8 @@ static const char *start_capture(int iface, const char *path)
     if (!file)
         return "the capture file cannot be created; it must not exist yet";
     write_words(file, start, 6);
-    *free_slot = (capture){file, iface, 0};
+    *free_slot = (capture){.file = file, .iface = iface, .most = most};
+    snprintf(free_slot->path, sizeof free_slot->path, "%s", path);
     mcf_fabric_capture(fabric, iface, 1);
     fflush(file);
     return NULL;
@@ -495,8 +504,9 @@ static void say_pipe(const char *kind, const char *from, const char *to, const m
 {
     char line[512], settings[128];
     mcf_settings_format(settings, sizeof settings, &p->settings);
-    snprintf(line, sizeof line, "%s|%s|%s|%s|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "\n", kind, from, to,
-             p->down ? "down" : settings, p->passed, p->lost, p->dropped);
+    snprintf(line, sizeof line, "%s|%s|%s|%s|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "\n",
+             kind, from, to, p->down ? "down" : settings, p->passed, p->lost, p->dropped, p->bytes, p->delayed_us,
+             p->settings.bandwidth_bps);
     say(line);
 }
 
@@ -512,7 +522,9 @@ static int is_region(int iface)
 
 static void say_links(void)
 {
-    char end[2][MCF_DEVICE_NAME + MCF_IFACE_NAME + 1];
+    char end[2][MCF_DEVICE_NAME + MCF_IFACE_NAME + 1], clock[40];
+    snprintf(clock, sizeof clock, "clock|%" PRId64 "\n", mcf_clock_ns() / 1000); /* to work out rates */
+    say(clock);
     for (int i = 0; i < topology->link_count; i++) {
         int side[2] = {topology->links[i].a, topology->links[i].b};
         if (is_region(side[0]))
@@ -528,6 +540,14 @@ static void say_links(void)
         for (int b = 0; is_region(a) && b < topology->iface_count; b++)
             if (a != b && topology->ifaces[a].device == topology->ifaces[b].device)
                 say_pipe("path", region_of(a), region_of(b), mcf_fabric_path(fabric, a, b));
+    for (int i = 0; i < MAX_CAPTURES; i++)
+        if (captures[i].file) {
+            const mcf_iface *x = &topology->ifaces[captures[i].iface];
+            char line[1200];
+            snprintf(line, sizeof line, "capture|%s.%s|%" PRIu64 "|%s\n", topology->devices[x->device].name, x->name,
+                     captures[i].frames, captures[i].path);
+            say(line);
+        }
 }
 
 /* Applies changes to both directions, or to neither if one is not valid. */
@@ -641,8 +661,8 @@ static const char *obey(char **word, int count)
         int i = mcf_topology_find(topology, word[1]);
         if (i < 0 || topology->ifaces[i].link < 0)
             return "there is no link at that interface";
-        if (count == 3)
-            return start_capture(i, word[2]);
+        if (count >= 3)
+            return start_capture(i, word[2], count > 3 ? strtoull(word[3], NULL, 10) : 0);
         for (int k = 0; k < MAX_CAPTURES; k++)
             if (captures[k].file && captures[k].iface == i) {
                 char line[64];

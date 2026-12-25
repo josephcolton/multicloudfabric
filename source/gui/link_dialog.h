@@ -26,8 +26,12 @@ public:
     QString networkId() const { return net.id; }
     /* Brings it up to date. Returns false if it cannot be, because the network has changed. */
     bool display(const NetInfo &net);
+    ~LinkDialog() override; /* ends its recordings */
 
 private:
+    void record(); /* starts or ends one */
+    void openRecording();
+    QString recordedEnd() const; /* the end of the link where frames are recorded */
     void ask(const QString &request, const std::function<void(const QStringList &)> &done);
     void read();
     void change(const QStringList &words);
@@ -39,8 +43,11 @@ private:
     QSharedPointer<const mcf_topology> topology;
     QComboBox *link; /* the name of one end as data */
     LinkForm *form;
-    QLabel *state, *counts, *busy;
-    QPushButton *apply, *reset, *cable;
+    QLabel *state, *counts, *busy, *recorded;
+    QPushButton *apply, *reset, *cable, *recorder, *opener;
+    QMap<QString, QString> files; /* the last recording of each interface */
+    QMap<QString, quint64> recording; /* those that go on now, and their frames */
+    QStringList mine; /* those that this window started */
     QTimer timer;
     QMap<QString, QElapsedTimer> missing; /* since each host's VM last missed frames */
     int asked = 0; /* counts what was chosen or changed, to ignore answers that come too late */

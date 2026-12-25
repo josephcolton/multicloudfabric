@@ -1109,6 +1109,7 @@ private slots:
             });
         };
         QVERIFY(!find<QAction>(w, "startVms")->isEnabled()); /* there are none */
+        QVERIFY(!find<QAction>(w, "shutDownVms")->isEnabled());
         fillForm("inhost", false);
         QTest::mouseClick(hostCreate, Qt::LeftButton);
         QTRY_COMPARE_WITH_TIMEOUT(netOf("inhost"), "three-routers/host1.int1", 10000);
@@ -1137,9 +1138,15 @@ private slots:
             find<QAction>(w, "startVms")->trigger();
             QTRY_COMPARE_WITH_TIMEOUT(hostState->text(), "inhost: Running", 20000);
             QVERIFY(!find<QAction>(w, "startVms")->isEnabled());
+            QTRY_VERIFY(find<QAction>(w, "shutDownVms")->isEnabled());
+            answer(QMessageBox::Yes, &said);
+            find<QAction>(w, "shutDownVms")->trigger();
+            QVERIFY(said.contains("Shut down inhost?"));
+            QTRY_VERIFY(hostState->text().contains("hutting down"));
             QVERIFY(!hostStart->isEnabled() && !hostSettings->isEnabled() && !hostVm->isEnabled());
             QTRY_VERIFY(find<QLabel>(*tester, "hostCable")->text().contains("Connected"));
             picture(*tester, "host-on");
+            QTRY_VERIFY(find<QToolButton>(*tester, "host-poweroff")->isEnabled());
             answer(QMessageBox::Yes, &said);
             QTest::mouseClick(find<QToolButton>(*tester, "host-poweroff"), Qt::LeftButton);
             QTRY_VERIFY_WITH_TIMEOUT(hostStart->isEnabled(), 20000);
@@ -1218,6 +1225,26 @@ private slots:
         QTest::mouseClick(find<QPushButton>(*linker, "reset"), Qt::LeftButton);
         QTRY_COMPARE(now(), "no impairment");
         QTRY_VERIFY(delay->isEnabled() && delay->value() == 0 && loss->value() == 0);
+        /* Its traffic can be recorded, for Wireshark. */
+        auto *record = find<QPushButton>(*linker, "record");
+        QVERIFY(record->isEnabled() && !find<QPushButton>(*linker, "openRecording")->isEnabled());
+        const QDir tapes(home.filePath("tapes")); /* not in the real documents */
+        QSettings().setValue("recordingFolder", tapes.path());
+        QTest::mouseClick(record, Qt::LeftButton);
+        QTRY_VERIFY(find<QLabel>(*linker, "recorded")->text().contains("Recording: 0 frames"));
+        QVERIFY(mcf_lab_test(&manager, "three-routers", "echo1", "10.0.1.1", MCF_PING, 0, noLine, nullptr));
+        QTRY_VERIFY(!find<QLabel>(*linker, "recorded")->text().contains(": 0 frames"));
+        picture(*linker, "link-recording");
+        QTest::mouseClick(record, Qt::LeftButton);
+        QTRY_VERIFY(find<QLabel>(*linker, "recorded")->text().startsWith("Saved in") && record->isEnabled());
+        const QStringList tape = tapes.entryList({"three-routers s1.*.pcap", "three-routers r1.*.pcap"});
+        QVERIFY(tape.size() == 1 && QFileInfo(tapes.filePath(tape[0])).size() > 24 + 8 * (16 + 42));
+        QVERIFY(find<QPushButton>(*linker, "openRecording")->isEnabled());
+        /* Closing the window ends a recording. One that is full ends by itself. */
+        QVERIFY(mcf_lab_request(&manager, "three-routers", ("capture|r2.int1|" + home.filePath("full.pcap") + "|300").toUtf8().constData(), nullptr, nullptr));
+        QVERIFY(mcf_lab_test(&manager, "three-routers", "echo2", "10.0.2.1", MCF_PING, 0, noLine, nullptr));
+        QVERIFY(QFileInfo(home.filePath("full.pcap")).size() < 500);
+        QVERIFY(!mcf_lab_request(&manager, "three-routers", "capture|r2.int1", nullptr, nullptr));
         /* A host that asks its router a lot and never takes the answers is too busy. */
         linker->choose("host1.int1");
         QVERIFY(find<QComboBox>(*linker, "link")->currentText().contains("Host 1"));

@@ -472,6 +472,9 @@ def experiment():
         except OSError:
             pass
     step("SSH worked while the cable was cut, stayed off the link, and was turned off again")
+    cli("net", "shutdown-vms", NET, says="Shutting down web1")
+    assert all("off" in x or "stopped" in x for x in cli("vm", "list").splitlines() if x.startswith(("ada", "web1"))), cli("vm", "list")
+    step("both VMs were shut down with one command")
 
 
 PARTS = {"routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment, "mtu": mtu}

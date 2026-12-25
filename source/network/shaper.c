@@ -56,6 +56,7 @@ int mcf_shaper_push(mcf_shaper *s, mcf_pipe *p, int target, const uint8_t *frame
     }
     if (!set->impaired && !p->frames) {
         p->passed++;
+        p->bytes += length;
         return 1;
     }
     int64_t sent = now;
@@ -98,6 +99,7 @@ int mcf_shaper_push(mcf_shaper *s, mcf_pipe *p, int target, const uint8_t *frame
     p->in_flight += length;
     p->frames++;
     f->due = due;
+    f->since = now;
     f->order = s->order++;
     f->pipe = p;
     f->target = target;
@@ -130,6 +132,8 @@ mcf_shaped_frame *mcf_shaper_pop(mcf_shaper *s, int64_t now)
         f->pipe->frames--;
         if (!f->pipe->down) {
             f->pipe->passed++;
+            f->pipe->bytes += f->length;
+            f->pipe->delayed_us += (uint64_t)((f->due - f->since) / 1000);
             return f;
         }
         f->pipe->dropped++; /* the link was cut while the frame was on its way */

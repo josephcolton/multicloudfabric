@@ -67,7 +67,8 @@ private:
     void newVm(const QString &place = QString()); /* and which host it is for */
     void startVm(const QString &name) { startVms({name}); }
     void startVms(const QStringList &names); /* all at the same time */
-    QStringList offIn(const NetInfo &net) const; /* its VMs that can be started */
+    QStringList vmsFor(const NetInfo &net, VmAction action) const; /* its VMs that this can be done with */
+    void shutDownAll();
     void shutDown(QString name);
     void askAgain();
     void powerOff(QString name);
@@ -127,5 +128,5 @@ private:
     QAction *newAction, *startAction, *shutDownAction, *powerOffAction, *settingsAction,
             *ejectAction, *imageAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction,
             *editNetAction, *exportNetAction,
-            *startNetAction, *startVmsAction, *stopNetAction, *deleteNetAction;
+            *startNetAction, *startVmsAction, *shutDownVmsAction, *stopNetAction, *deleteNetAction;
 };

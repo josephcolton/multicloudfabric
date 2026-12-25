@@ -260,8 +260,10 @@ void MainWindow::makeActions()
     });
     startVmsAction = add(tr("Start &VMs"), "startVms", tr("Turn on all virtual machines of this network that are off"), [this] {
         if (const NetInfo *net = networkPage->selected())
-            startVms(offIn(*net));
+            startVms(vmsFor(*net, VmAction::Start));
     });
+    shutDownVmsAction = add(tr("Shut &down VMs"), "shutDownVms", tr("Ask all virtual machines of this network to shut down normally"),
+                            [this] { shutDownAll(); });
     stopNetAction = add(tr("S&top"), "stopNet", tr("Turn the network off; its virtual machines keep running"),
                         [this] { stopNetwork(); });
     editNetAction = add(tr("&Edit..."), "editNet", tr("Change the network by drawing it"),
@@ -297,7 +299,7 @@ void MainWindow::makeActions()
     network->addActions({newNetAction, openAction});
     network->addMenu(recentMenu);
     network->addSeparator();
-    network->addActions({startNetAction, startVmsAction, stopNetAction});
+    network->addActions({startNetAction, startVmsAction, shutDownVmsAction, stopNetAction});
     network->addSeparator();
     network->addActions({editNetAction, deleteNetAction});
     auto *help = menuBar()->addMenu(tr("&Help"));
@@ -323,7 +325,7 @@ void MainWindow::fillToolbar()
     }
     bar->addSeparator();
     bar->addActions(vmPage ? QList<QAction *>{startAction, shutDownAction, powerOffAction}
-                           : QList<QAction *>{startNetAction, startVmsAction, stopNetAction});
+                           : QList<QAction *>{startNetAction, startVmsAction, shutDownVmsAction, stopNetAction});
     bar->addSeparator();
     bar->addActions(vmPage ? QList<QAction *>{settingsAction, deleteAction} : QList<QAction *>{editNetAction, deleteNetAction});
     updateActions();
@@ -495,7 +497,8 @@ void MainWindow::updateActions()
     const NetInfo *net = networkPage->selected();
     bool netIdle = net && tabs->currentIndex() == 1 && !busy.contains(networkKey(net->id));
     startNetAction->setEnabled(netIdle && !net->running && net->topology);
-    startVmsAction->setEnabled(netIdle && !offIn(*net).isEmpty());
+    startVmsAction->setEnabled(netIdle && !vmsFor(*net, VmAction::Start).isEmpty());
+    shutDownVmsAction->setEnabled(netIdle && !vmsFor(*net, VmAction::ShutDown).isEmpty());
     stopNetAction->setEnabled(netIdle && net->running);
     editNetAction->setEnabled(netIdle && net->topology && Design::canRead(*net->topology));
     exportNetAction->setEnabled(netIdle && net->topology && !net->topology->metrics_count);
@@ -700,14 +703,28 @@ void MainWindow::startVms(const QStringList &names)
     }
 }
 
-QStringList MainWindow::offIn(const NetInfo &net) const
+QStringList MainWindow::vmsFor(const NetInfo &net, VmAction action) const
 {
     QStringList names;
     for (const VmInfo &vm : vms)
         if (vm.error.isEmpty() && QString::fromUtf8(vm.settings.net).startsWith(net.id + "/") &&
-            vmAllows(vm, busy.contains(vm.name), VmAction::Start))
+            vmAllows(vm, busy.contains(vm.name), action))
             names.append(vm.name);
     return names;
+}
+
+void MainWindow::shutDownAll()
+{
+    const NetInfo *net = networkPage->selected();
+    if (!net)
+        return;
+    const QStringList names = vmsFor(*net, VmAction::ShutDown);
+    if (names.isEmpty() || QMessageBox::question(this, tr("Shut down all?"),
+            tr("Shut down %1?\n\nSave your work in them first. The network stays on.").arg(names.join(", ")),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes) != QMessageBox::Yes)
+        return;
+    for (const QString &name : names)
+        doVm(VmAction::ShutDown, name);
 }
 
 void MainWindow::doVm(VmAction action, const QString &name)
@@ -1154,7 +1171,7 @@ void MainWindow::showMapMenu(const QString &device, const QPoint &at)
             }
         menu->addSeparator();
     }
-    menu->addActions({startNetAction, startVmsAction, stopNetAction, editNetAction});
+    menu->addActions({startNetAction, startVmsAction, shutDownVmsAction, stopNetAction, editNetAction});
     if (device.isEmpty()) /* beside a device, "Delete" would seem to mean the device */
         menu->addActions({exportNetAction, deleteNetAction});
     menu->popup(at);
