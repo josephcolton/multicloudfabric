@@ -252,7 +252,7 @@ def main():
     print(costs)
     # To another cloud, the price is that to the internet. Relays pay for what they send on.
     for a, b, price in ((AWS, GCP, "0.1093"), (GCP, AWS, "0.11"), (AZURE, GCP, "0.099")):
-        if not re.search(rf"{a} +{b} +{price} +\S+ MB +\d+\.\d+ USD", costs):
+        if not re.search(rf"{a} +{b} +{price} +\S+ [kM]B +\d+\.\d+ USD", costs):
             problems.append(f"the price from {a} to {b} is not {price}")
     record("longest", "stop")
     # Only the pings before the download did not queue: the shortest ones.
