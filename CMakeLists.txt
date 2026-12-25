@@ -15,6 +15,7 @@ add_library(mcfabric STATIC
   source/common/sha256.c
   source/topology/topology.c
   source/network/dhcp.c
+  source/network/egress.c
   source/network/fabric.c
   source/network/routing.c
   source/network/shaper.c
@@ -83,6 +84,8 @@ if(MCF_GUI)
     source/gui/design.cpp
     source/gui/device_dialog.cpp
     source/gui/drawing.cpp
+    source/gui/egress_live.cpp
+    source/gui/egress_panel.cpp
     source/gui/graph.cpp
     source/gui/host_panel.cpp
     source/gui/link_dialog.cpp
@@ -123,7 +126,7 @@ if(MCF_GUI)
   add_dependencies(test-gui mcfabric-gui mcfabricd) # both programs copy the same libraries
   # Two halves that can run at the same time. Both need the VM that newVmForm makes.
   add_test(NAME gui_network COMMAND test-gui - newVmForm network)
-  add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library traffic rememberPage)
+  add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library traffic egress rememberPage)
   set_tests_properties(gui_network gui_forms PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
   foreach(program mcfabric-gui test-gui)
     target_link_libraries(${program} PRIVATE mcfabric-ui)
@@ -157,7 +160,7 @@ add_executable(test-frame-stream tests/unit/test_frame_stream.c)
 target_link_libraries(test-frame-stream PRIVATE mcfabric)
 add_test(NAME frame_stream COMMAND test-frame-stream)
 
-foreach(name topology fabric traffic)
+foreach(name topology fabric traffic egress)
   add_executable(test-${name} tests/unit/test_${name}.c)
   target_link_libraries(test-${name} PRIVATE mcfabric)
   add_test(NAME ${name} COMMAND test-${name} ${CMAKE_SOURCE_DIR}/docs/examples)

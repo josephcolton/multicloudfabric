@@ -72,6 +72,13 @@ static const char usage[] =
     "  path set NETWORK REGION REGION CHANGE...\n"
     "                              the same between two regions of a backbone\n";
 static const char more_usage[] = /* a compiler need not take longer strings */
+    "  egress show NETWORK         show what the traffic that left cost so far\n"
+    "  egress set NETWORK INTERFACE TO PRICE\n"
+    "                              set the price for each GB that leaves at an interface, such\n"
+    "                              as client.int1, for TO: a device, address or subnet, or\n"
+    "                              'default' for all that no other price is for\n"
+    "  egress remove NETWORK INTERFACE TO\n"
+    "  egress clear NETWORK        count from 0 again\n"
     "  traffic show NETWORK        show what test hosts send and count\n"
     "  traffic send NETWORK HOST NAME TO udp|tcp|icmp [SETTING...]\n"
     "                              add or change a stream of packets from a test host to\n"
@@ -515,6 +522,43 @@ static void print_window(void *context, char *line)
     printf(",%.3f\n", rtt);
 }
 
+typedef struct { char currency[8]; double sum; int count; } cost_table;
+
+static void print_egress(void *context, char *line)
+{
+    cost_table *c = context;
+    char from[80], to[80], got[24], bytes[24];
+    double price, cost;
+    if (sscanf(line, "currency|%7s", c->currency) == 1 ||
+        sscanf(line, "egress|%79[^|]|%79[^|]|%lf|%23[0-9]|%lf", from, to, &price, bytes, &cost) != 5)
+        return;
+    if (!c->count++)
+        printf("%-24s %-24s %12s %12s %16s\n", "FROM", "TO", "PRICE/GB", "TRAFFIC", "COST");
+    printf("%-24s %-24s %12.10g %12s %12.6f %s\n", from, to, price, bytes_text(got, bytes), cost, c->currency);
+    c->sum += cost;
+}
+
+static int egress_command(int argc, char **argv)
+{
+    cost_table c = {"", 0, 0};
+    if (argc == 2 && !strcmp(argv[0], "show")) {
+        if (!mcf_lab_request(&manager, argv[1], "egress", print_egress, &c))
+            return finish(0, "", "");
+        if (c.count)
+            printf("%-24s %-24s %12s %12s %12.6f %s\n", "Total", "", "", "", c.sum, c.currency);
+        else
+            printf("This network has no egress costs. Set one with 'egress set', or in the topology file.\n");
+        return 0;
+    }
+    if (argc == 5 && !strcmp(argv[0], "set"))
+        return finish(request(argv[1], "egress|set", argv + 2, 3, NULL), "", "");
+    if (argc == 4 && !strcmp(argv[0], "remove"))
+        return finish(request(argv[1], "egress|remove", argv + 2, 2, NULL), "", "");
+    if (argc == 2 && !strcmp(argv[0], "clear"))
+        return finish(request(argv[1], "egress|clear", NULL, 0, NULL), "", "");
+    return usage_error("unknown or incomplete 'egress' command: ", argc ? argv[0] : "");
+}
+
 static int traffic_command(int argc, char **argv)
 {
     static const struct { const char *name; int least, most; } kinds[] = {
@@ -789,6 +833,8 @@ int main(int argc, char **argv)
         result = link_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "path"))
         result = path_command(argc - first - 1, argv + first + 1);
+    else if (!strcmp(argv[first], "egress"))
+        result = egress_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "traffic"))
         result = traffic_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "capture"))

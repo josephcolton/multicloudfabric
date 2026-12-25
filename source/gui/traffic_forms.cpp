@@ -16,7 +16,26 @@
 #include <QVarLengthArray>
 #include <QVBoxLayout>
 
+#include "gui/drawing.h"
 #include "gui/link_graphs.h"
+#include "gui/networks.h"
+
+QList<FlowTarget> flowTargets(const mcf_topology &t, int device)
+{
+    QList<FlowTarget> targets;
+    for (mcf_device_type type : {MCF_TEST, MCF_HOST, MCF_ROUTER})
+        for (int i = 0; i < t.iface_count; i++) {
+            const mcf_device &d = t.devices[t.ifaces[i].device];
+            const QString name = QString::fromUtf8(d.name);
+            if (d.type != type || t.ifaces[i].wildcard || t.ifaces[i].nat || t.ifaces[i].device == device)
+                continue;
+            if (type == MCF_HOST)
+                targets.append({hostTitle(t, i), mcf_topology_find(&t, d.name) == i ? name : ifaceName(t, i), deviceIcon(type)});
+            else if (targets.isEmpty() || targets.last().name != name)
+                targets.append({QString::fromUtf8(d.label), name, deviceIcon(type)});
+        }
+    return targets;
+}
 
 mcf_flow readFlow(const QStringList &words)
 {

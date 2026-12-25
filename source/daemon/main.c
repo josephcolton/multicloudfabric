@@ -484,14 +484,14 @@ static const char *say_routes(const char *name)
     return NULL;
 }
 
-/* Describes one direction of a link or path. */
-static void say_pipe(const char *kind, const char *from, const char *to, const mcf_pipe *p)
+/* Describes one direction of a link or path. 'cost' is that of its traffic, or -1. */
+static void say_pipe(const char *kind, const char *from, const char *to, const mcf_pipe *p, double cost)
 {
     char line[512], settings[128];
     mcf_settings_format(settings, sizeof settings, &p->settings);
-    snprintf(line, sizeof line, "%s|%s|%s|%s|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "\n",
+    snprintf(line, sizeof line, "%s|%s|%s|%s|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "|%.9f\n",
              kind, from, to, p->down ? "down" : settings, p->passed, p->lost, p->dropped, p->bytes, p->delayed_us,
-             p->settings.bandwidth_bps);
+             p->settings.bandwidth_bps, cost);
     say(line);
 }
 
@@ -519,12 +519,13 @@ static void say_links(void)
                      topology->devices[topology->ifaces[side[k]].device].name,
                      topology->ifaces[side[k]].name);
         for (int k = 0; k < 2; k++)
-            say_pipe("link", end[k], end[!k], mcf_fabric_link(fabric, side[k]));
+            say_pipe("link", end[k], end[!k], mcf_fabric_link(fabric, side[k]),
+                     mcf_book_cost(mcf_fabric_egress(fabric), side[k]));
     }
     for (int a = 0; a < topology->iface_count; a++)
         for (int b = 0; is_region(a) && b < topology->iface_count; b++)
             if (a != b && topology->ifaces[a].device == topology->ifaces[b].device)
-                say_pipe("path", region_of(a), region_of(b), mcf_fabric_path(fabric, a, b));
+                say_pipe("path", region_of(a), region_of(b), mcf_fabric_path(fabric, a, b), -1);
     for (int i = 0; i < MAX_CAPTURES; i++)
         if (captures[i].file) {
             const mcf_iface *x = &topology->ifaces[captures[i].iface];
@@ -684,6 +685,39 @@ static const char *traffic_request(char **word, int count)
     return "unknown request";
 }
 
+/* --- Egress costs ------------------------------------------------------------------ */
+
+/* egress, egress|set|client.int1|server|0.09, egress|remove|client.int1|server, or egress|clear. */
+static const char *egress_request(char **word, int count)
+{
+    mcf_book *book = mcf_fabric_egress(fabric);
+    if (count == 0) {
+        char line[256];
+        mcf_egress_status e;
+        snprintf(line, sizeof line, "currency|%s\n", topology->currency);
+        say(line);
+        for (int i = 0; mcf_book_rule(book, i, &e); i++) {
+            const mcf_iface *x = &topology->ifaces[e.set.iface];
+            snprintf(line, sizeof line, "egress|%s.%s|%s|%.10g|%" PRIu64 "|%.9f\n", topology->devices[x->device].name, x->name,
+                     e.set.to, e.set.price, e.bytes, e.cost);
+            say(line);
+        }
+        return NULL;
+    }
+    if (count == 1 && !strcmp(word[0], "clear")) {
+        mcf_book_clear(book);
+        return NULL;
+    }
+    if (count == 4 && !strcmp(word[0], "set")) {
+        mcf_egress e;
+        const char *wrong = mcf_egress_read(topology, &e, word + 1, 3);
+        return wrong ? wrong : mcf_book_set(book, &e);
+    }
+    if (count == 3 && !strcmp(word[0], "remove"))
+        return mcf_book_remove(book, mcf_topology_find(topology, word[1]), word[2]);
+    return "unknown request";
+}
+
 /* Carries out a request, returning what was wrong with it or NULL. */
 static const char *obey(char **word, int count)
 {
@@ -710,6 +744,8 @@ static const char *obey(char **word, int count)
         const mcf_link_settings *original[2] = {&topology->paths[x][y].settings,
                                                 &topology->paths[y][x].settings};
         return change(pipes, original, word + 3, count - 3);
+    } else if (!strcmp(word[0], "egress")) {
+        return egress_request(word + 1, count - 1);
     } else if (!strcmp(word[0], "traffic")) {
         return traffic_request(word + 1, count - 1);
     } else if (count == 4 && !strcmp(word[0], "probe")) {

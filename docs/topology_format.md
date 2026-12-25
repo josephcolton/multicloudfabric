@@ -122,7 +122,7 @@ Units for `delay` are `rtt-ms` or `oneway-ms`; units for `bandwidth` are `kbps`,
 - The metrics file is directional: `A|B` applies to traffic from A to B. With `rtt-ms`, each direction uses half of its own entry, so a ping measures the average of the two entries.
 - Every pair of listed regions needs an entry in both directions. A missing entry is an error unless a `-path` line sets both delay and bandwidth for that pair.
 - With no `-metrics` line, pairs without a `-path` line have no impairment.
-- `cost` is informational and does not affect forwarding.
+- `cost` is informational and does not affect forwarding. For costs, see [`[egress]`](#egress); backbones do not have them yet.
 - The file's `[metrics]` rules for combining paths, such as `ADD+1`, are not applied. The delay of a relay comes from the real relay VM.
 
 **Forwarding.**
@@ -179,6 +179,27 @@ The MTU is the size of the largest IP packet that fits through a link. On real e
 - **Jumbo frames** are larger than 1500 bytes. Set `mtu=9000` in `[global]` to use them in the whole network. A VM uses them only if every link of its own network allows them, including those of other hosts on the same switch. The internet takes packets of at most 1500 bytes, so routers split larger ones or tell their sender. Pings to the internet get no answer above about 1400 bytes, whatever the MTU.
 
 To see it work: `tracepath -n ADDRESS` finds the MTU of a path, and `ping -M do -s 1372 ADDRESS` sends 1400-byte packets that must not be split.
+
+### `[egress]`
+
+What traffic costs, as clouds charge for it. Each line is `interface|destination|price`, where the price is for each GB (10^9 bytes) that leaves at that interface:
+
+```text
+[egress]
+app.int1|near|0.01
+app.int1|10.0.2.0/24|0.02
+app.int1|default|0.09
+```
+
+- This works like the rules of a firewall: the first line that fits counts, so put special destinations first. `default` fits everything that is left, and must be the last line of its interface. What fits none is free.
+- A destination is a device, an interface such as `server.int1`, an address, or a subnet. The address of a virtual machine is found out while it runs. A device means all of its addresses.
+- Hosts, test hosts and routers can have costs. A switch has none: use the other end of the link. For traffic to the internet, use the router's `nat` interface.
+- Whole IP packets count, with their headers. A packet that is lost on the way was sent, so it costs too, but not one that the link itself had no room for.
+- Only the destination of the packet matters. For a relay that is the relay itself, which then pays for what it sends on.
+- `currency=USD` in `[global]` is only a name. Default: `USD`.
+- There are no steps for large amounts yet, such as a free first 100 GB.
+
+`mcfabric-cli egress show` prints the costs so far. The prices can be changed while the network runs, for what is sent from then on.
 
 ### `[layout]`
 

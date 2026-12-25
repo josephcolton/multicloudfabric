@@ -17,6 +17,9 @@ struct FlowTarget {
     QIcon icon;
 };
 
+/* All that packets of this device can go to. */
+QList<FlowTarget> flowTargets(const mcf_topology &t, int device);
+
 /* Asks for a stream of a test host. 'words' are its fields as in a topology file, such as
  * "web", "sink", "udp", "rate=5mbps"; or none for a new one. 'taken' are the names of others.
  * Returns false if it was cancelled. */

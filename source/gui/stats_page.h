@@ -23,6 +23,7 @@ public:
 signals:
     void networkChosen(const QString &id);
     void linkWanted(const QString &iface); /* to change it */
+    void costsWanted(); /* of the whole network */
 
 protected:
     void showEvent(QShowEvent *event) override;
@@ -37,7 +38,7 @@ private:
     QList<NetInfo> networks;
     QComboBox *network, *range;
     QLabel *state;
-    QPushButton *pause, *change;
+    QPushButton *pause, *change, *costs;
     QTableWidget *table;
     LinkGraphs *graphs;
 };

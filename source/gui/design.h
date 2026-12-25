@@ -51,11 +51,19 @@ public:
         QStringList settings; /* as in the file, such as "delay=5ms" */
     };
 
-    QString title;
+    /* What traffic that leaves an interface for a destination costs. */
+    struct Egress {
+        End from;
+        Flow to; /* only its second word counts */
+        QString price;
+    };
+
+    QString title, currency = "USD";
     mcf_routing_mode routing = MCF_BY_HOPS;
     unsigned mtu = MCF_MTU; /* of links that do not say */
     QList<Device> devices;
     QList<Link> links;
+    QList<Egress> egress; /* in the order of the file, because the first that fits counts */
 
     /* Can this topology be drawn? */
     static bool canRead(const mcf_topology &t);
@@ -74,6 +82,10 @@ public:
 
     Flow flow(const QStringList &words) const; /* finds where it goes */
     QStringList flowWords(const Flow &flow) const; /* with the present name of that */
+    QString egressTo(const Egress &e) const { return flowWords(e.to)[1]; }
+    /* Sets a price, and the destination too if it had another 'before'. */
+    void setEgress(const End &from, const QString &before, const QString &to, const QString &price);
+    void removeEgress(const End &from, const QString &to);
 
     int add(mcf_device_type type, const QPoint &at);
     void remove(int id); /* a device or a link */
@@ -96,6 +108,7 @@ private:
     void settle(const End &reference);
     void removeLink(const Link &link);
     void separate();
+    void tidyEgress();
 
     int next = 1; /* for ids, shared by devices and links */
 };

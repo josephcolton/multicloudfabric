@@ -26,6 +26,7 @@
 #include <QVBoxLayout>
 
 #include "gui/drawing.h"
+#include "gui/egress_panel.h"
 #include "gui/link_form.h"
 #include "gui/networks.h"
 #include "gui/traffic_forms.h"
@@ -489,10 +490,7 @@ void NetworkEditor::refresh()
     /* Later, because this may have been called by a field in the panel. */
     if (!panelWaiting) {
         panelWaiting = true;
-        QTimer::singleShot(0, this, [this] {
-            panelWaiting = false;
-            showPanel();
-        });
+        QTimer::singleShot(0, this, &NetworkEditor::showPanelSoon);
     }
 }
 
@@ -648,6 +646,17 @@ static QLabel *hint(const QString &text)
     return label;
 }
 
+/* Not while a form is open, which belongs to something in the panel. */
+void NetworkEditor::showPanelSoon()
+{
+    if (QWidget *form = QApplication::activeModalWidget(); form && form != this && form->parentWidget() == this) {
+        QTimer::singleShot(100, this, &NetworkEditor::showPanelSoon);
+        return;
+    }
+    panelWaiting = false;
+    showPanel();
+}
+
 void NetworkEditor::showPanel()
 {
     /* Made anew each time, keeping the focus where it was. */
@@ -712,6 +721,11 @@ QWidget *NetworkEditor::networkPanel()
                        "is called a jumbo frame."));
     connect(mtu, &QSpinBox::valueChanged, this, [this](int value) { change([value](Design &d) { d.mtu = unsigned(value); }); });
     form->addRow(tr("MTU:"), mtu);
+    auto *currency = textField(design.currency, "currency", "[A-Za-z]{0,7}", 7, [this](const QString &text) {
+        change([&](Design &d) { d.currency = text.isEmpty() ? QString("USD") : text; });
+    });
+    currency->setToolTip(tr("For egress costs, which can be set for each link"));
+    form->addRow(tr("Currency:"), currency);
     layout->addWidget(hint(tr("Choose a device or link in the drawing to see its settings.\n\nTo connect devices, press "
                               "Link and drag from one to another. They get addresses by themselves.\n\nTo remove a link, right-click it, or click it "
                               "and press Delete.")));
@@ -836,6 +850,12 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
     if (d.type == MCF_TEST)
         trafficBoxes(d, layout);
 
+    for (const Design::Iface &i : d.ifaces)
+        if (i.nat) {
+            layout->addWidget(heading(tr("Egress cost to the internet")));
+            layout->addWidget(egressPanel({{device, i.name}}));
+        }
+
     /* The same as the Link tool, for those who do not use a mouse. */
     auto *others = new QComboBox;
     others->setObjectName("linkTo");
@@ -898,6 +918,53 @@ void NetworkEditor::trafficBoxes(const Design::Device &d, QVBoxLayout *layout)
     layout->addLayout(row);
 }
 
+QList<FlowTarget> NetworkEditor::targets(int device) const
+{
+    QList<FlowTarget> found;
+    for (mcf_device_type type : {MCF_TEST, MCF_HOST, MCF_ROUTER})
+        for (const Design::Device &x : std::as_const(design.devices))
+            for (const Design::Iface &i : x.type == type && x.id != device ? x.ifaces : QList<Design::Iface>()) {
+                const bool several = type == MCF_HOST && x.ifaces.size() > 1; /* each has its own VM */
+                found.append({several ? QString("%1 (%2)").arg(x.label, i.name) : x.label, several ? x.name + "." + i.name : x.name, deviceIcon(type)});
+                if (!several)
+                    break;
+            }
+    return found;
+}
+
+EgressPanel *NetworkEditor::egressPanel(const QList<Design::End> &ends)
+{
+    auto *p = new EgressPanel(false);
+    QList<EgressSource> sources;
+    QList<EgressRule> rules;
+    QMap<QString, Design::End> byName;
+    for (const Design::End &end : ends) {
+        const Design::Device *d = design.find(end.device);
+        if (d->type == MCF_SWITCH)
+            continue;
+        const QString name = d->name + "." + end.iface;
+        QString other = tr("the internet");
+        for (const Design::Link &link : std::as_const(design.links))
+            for (int k = 0; k < 2; k++)
+                if (link.end[k] == end)
+                    other = design.find(link.end[!k].device)->label;
+        byName[name] = end;
+        sources.append({name, tr("%1 to %2").arg(d->label, other), targets(end.device)});
+        for (const Design::Egress &e : std::as_const(design.egress))
+            if (e.from == end)
+                rules.append({name, design.egressTo(e), e.price.toDouble()});
+    }
+    p->display(sources, rules, design.currency);
+    /* Later, because these replace the panel. */
+    connect(p, &EgressPanel::changed, this, [this, byName](const QString &from, const QString &before, const QString &to, const QString &price) {
+        change([&](Design &d) { d.setEgress(byName[from], before, to, price); });
+    }, Qt::QueuedConnection);
+    connect(p, &EgressPanel::removed, this, [this, byName](const QString &from, const QString &to) {
+        change([&](Design &d) { d.removeEgress(byName[from], to); });
+    }, Qt::QueuedConnection);
+    return p;
+}
+
 void NetworkEditor::editFlow(int device, int at)
 {
     const Design::Device *d = design.find(device);
@@ -905,16 +972,7 @@ void NetworkEditor::editFlow(int device, int at)
     for (int i = 0; i < d->flows.size(); i++)
         if (i != at)
             taken.append(d->flows[i].words.value(0));
-    QList<FlowTarget> targets;
-    for (mcf_device_type type : {MCF_TEST, MCF_HOST, MCF_ROUTER})
-        for (const Design::Device &x : std::as_const(design.devices))
-            for (const Design::Iface &i : x.type == type && x.id != device ? x.ifaces : QList<Design::Iface>()) {
-                const bool several = type == MCF_HOST && x.ifaces.size() > 1; /* each has its own VM */
-                targets.append({several ? QString("%1 (%2)").arg(x.label, i.name) : x.label, several ? x.name + "." + i.name : x.name, deviceIcon(type)});
-                if (!several)
-                    break;
-            }
-    if (!askFlow(this, targets, taken, &words))
+    if (!askFlow(this, targets(device), taken, &words))
         return;
     change([&](Design &x) {
         const Design::Flow flow = x.flow(words);
@@ -954,6 +1012,8 @@ QWidget *NetworkEditor::linkPanel(const Design::Link &link)
         change([&](Design &d) { d.setLink(id, name, value); });
     });
     layout->addWidget(form);
+    layout->addWidget(heading(tr("Egress cost")));
+    layout->addWidget(egressPanel({link.end[0], link.end[1]}));
     auto *unlink = new QPushButton(tr("Remove this link"));
     unlink->setObjectName("unlink");
     unlink->setAutoDefault(false);

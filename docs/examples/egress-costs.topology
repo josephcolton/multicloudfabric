@@ -1,0 +1,46 @@
+# What it costs to send data out of a cloud, with only one switch. The app sends
+# the same amount to three places, and pays another price for each.
+#   mcfabric-cli traffic start egress-costs
+#   mcfabric-cli egress show egress-costs
+[global]
+version=1
+name=Egress Costs
+currency=USD
+
+[switches]
+s1|Switch 1
+-iface|intX
+
+[test-hosts]
+app|App
+-iface|int1|address=10.0.0.10/24
+-send|copy|near|tcp|rate=20mbps|total=100mb
+-send|backup|far|tcp|rate=20mbps|total=100mb
+-send|download|user|tcp|rate=20mbps|total=100mb
+near|Same Region
+-iface|int1|address=10.0.0.11/24
+-listen|tcp|5001
+far|Other Region
+-iface|int1|address=10.0.0.12/24
+-listen|tcp|5001
+user|Customer
+-iface|int1|address=10.0.0.13/24
+-listen|tcp|5001
+
+[links]
+app.int1|s1.intX
+near.int1|s1.intX
+far.int1|s1.intX
+user.int1|s1.intX
+
+[egress]                   # The price of each GB that leaves there, by destination
+app.int1|near|0.01
+app.int1|far|0.02
+app.int1|default|0.09      # Everywhere else, so also the customer
+
+[layout]
+app|400|40
+s1|400|140
+near|190|240
+far|400|240
+user|610|240

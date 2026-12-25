@@ -11,6 +11,7 @@
 
 #include "gui/link_stats.h"
 
+class EgressLive;
 class LinkForm;
 class LinkGraphs;
 class QComboBox;
@@ -40,6 +41,7 @@ private:
     void showState();
     void showBusy();
     void showGraphs();
+    void showEgress();
 
     mcf_vm_manager manager;
     NetInfo net;
@@ -49,6 +51,7 @@ private:
     QComboBox *range;
     QTabWidget *tabs;
     LinkGraphs *graphs;
+    EgressLive *egress;
     QPushButton *pause;
     LinkForm *form;
     QLabel *state, *counts, *busy, *recorded;

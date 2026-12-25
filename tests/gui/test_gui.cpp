@@ -1541,6 +1541,128 @@ private slots:
         QTRY_VERIFY(!w.findChild<NetworkPage *>()->selected());
     }
 
+    /* What traffic costs: in the editor, and while it grows. */
+    void egress()
+    {
+        auto form = [this](const QString &to, double price, bool shot) {
+            auto *timer = new QTimer(qApp);
+            connect(timer, &QTimer::timeout, this, [=] {
+                auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!d || d->objectName() != "egressForm")
+                    return;
+                timer->stop();
+                timer->deleteLater();
+                auto *box = find<QComboBox>(*d, "egressTo");
+                const int i = box->findText(to);
+                box->setCurrentIndex(i);
+                if (i < 0) {
+                    box->setEditText("nonsense");
+                    QTest::mouseClick(find<QPushButton>(*d, "egressOk"), Qt::LeftButton);
+                    QVERIFY(find<QLabel>(*d, "egressWrong")->isVisible());
+                    box->setEditText(to);
+                }
+                find<QDoubleSpinBox>(*d, "egressPrice")->setValue(price);
+                if (shot)
+                    picture(*d, "egress-form");
+                QTest::mouseClick(find<QPushButton>(*d, "egressOk"), Qt::LeftButton);
+            });
+            timer->start(50);
+        };
+        /* Costs follow the devices that they name. */
+        auto t = QSharedPointer<mcf_topology>::create();
+        Design d;
+        const int s1 = d.add(MCF_SWITCH, {100, 100}), a = d.add(MCF_TEST, {100, 200}), b = d.add(MCF_TEST, {300, 200}), r = d.add(MCF_ROUTER, {500, 200});
+        for (int x : {a, b, r})
+            QCOMPARE(d.connect(s1, x), QString());
+        const Design::End from{a, "int1"};
+        d.setEgress(from, "", "default", "0.09");
+        d.setEgress(from, "", "test2", "0.01"); /* before the default */
+        d.setEgress(from, "", "10.0.0.0/8", "0.02");
+        d.setInternet(r, true);
+        d.setEgress({r, "int2"}, "", "default", "0.08");
+        d.currency = "EUR";
+        d.find(b)->name = "sink";
+        QVERIFY(d.text().contains("test1.int1|sink|0.01\ntest1.int1|10.0.0.0/8|0.02\ntest1.int1|default|0.09\nr1.int2|default|0.08\n"));
+        QCOMPARE(check(d, t.data()), QString());
+        QVERIFY(t->egress_count == 4 && Design::read(d.text(), *t).text() == d.text());
+        d.setEgress(from, "10.0.0.0/8", "10.1.0.0/16", "0.03");
+        QVERIFY(d.text().contains("|10.1.0.0/16|0.03\n") && !d.text().contains("10.0.0.0/8"));
+        d.setEgress(from, "10.1.0.0/16", "sink2", "1");
+        d.removeEgress(from, "sink2");
+        d.setInternet(r, false);
+        d.remove(b);
+        QVERIFY(d.egress.size() == 1 && d.egressTo(d.egress[0]) == "default");
+        QCOMPARE(check(d, t.data()), QString());
+
+        /* The editor, at a link. */
+        NetworkEditor e("my-net", d, {}, [](const Design &, const Design &) { return QString(); });
+        e.show();
+        int link = 0;
+        for (const Design::Link &l : std::as_const(d.links))
+            if (l.end[0].device == a || l.end[1].device == a)
+                link = l.id;
+        find<NetworkCanvas>(e, "canvas")->select(link);
+        QTRY_VERIFY(e.findChild<QTableWidget *>("egressTable"));
+        QCOMPARE(find<QTableWidget>(e, "egressTable")->item(0, 1)->text(), "Everywhere else");
+        form("Router 1", 0.5, true);
+        QTest::mouseClick(find<QPushButton>(e, "egressAdd"), Qt::LeftButton);
+        QTRY_VERIFY(e.findChild<QTableWidget *>("egressTable") && find<QTableWidget>(e, "egressTable")->rowCount() == 2);
+        QCOMPARE(find<QTableWidget>(e, "egressTable")->item(0, 1)->text() + find<QTableWidget>(e, "egressTable")->item(0, 2)->text(), "Router 10.5 EUR");
+        picture(e, "editor-egress");
+        e.hide();
+
+        /* A real network: the same amount to three places. */
+        QString said;
+        MainWindow w(manager);
+        w.show();
+        w.openNetwork(EXAMPLES "/egress-costs.topology");
+        QTRY_VERIFY(w.findChild<NetworkPage *>()->selected() && find<QAction>(w, "startNet")->isEnabled());
+        find<QAction>(w, "startNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "stopNet")->isEnabled(), 15000);
+        QTRY_VERIFY(w.findChild<NetworkPage *>()->selected()->running);
+        emit w.findChild<NetworkPage *>()->linkClicked("app.int1");
+        auto *linker = w.findChild<LinkDialog *>();
+        QVERIFY(linker);
+        find<QTabWidget>(*linker, "linkTabs")->setCurrentIndex(2);
+        auto *table = find<QTableWidget>(*linker, "egressTable");
+        QTRY_COMPARE(table->rowCount(), 3);
+        auto cell = [table](int row, int column) { return table->item(row, column)->text(); };
+        QCOMPARE(cell(0, 0) + cell(0, 1) + cell(0, 2) + cell(0, 4), "App to Switch 1" "Same Region" "0.01 USD" "0.0000 USD");
+        QVERIFY(mcf_lab_request(&manager, "egress-costs", "traffic|start", nullptr, nullptr));
+        QTest::qWait(4000);
+        QTRY_VERIFY(cell(0, 3).endsWith("MB") && cell(2, 4) != "0.0000 USD");
+        picture(*linker, "link-egress");
+        /* A price for the customer alone, from now on. */
+        form("Customer", 0.5, false);
+        QTest::mouseClick(find<QPushButton>(*linker, "egressAdd"), Qt::LeftButton);
+        QTRY_COMPARE(table->rowCount(), 4);
+        QCOMPARE(cell(2, 1) + cell(3, 1), "CustomerEverywhere else");
+        QTRY_VERIFY(cell(2, 3).endsWith("MB"));
+        form("10.0.0.12", 0.25, false);
+        table->selectRow(1);
+        QTest::mouseClick(find<QPushButton>(*linker, "egressEdit"), Qt::LeftButton);
+        QTRY_COMPARE(cell(2, 1), "10.0.0.12");
+        table->selectRow(2);
+        QTest::mouseClick(find<QPushButton>(*linker, "egressRemove"), Qt::LeftButton);
+        QTRY_COMPARE(table->rowCount(), 3);
+        /* The whole network, from the statistics. */
+        find<QTabWidget>(w, "tabs")->setCurrentIndex(2);
+        auto *stats = find<QTableWidget>(w, "statsLinks");
+        QTRY_VERIFY(stats->rowCount() == 4 && stats->item(0, 5)->text().endsWith("USD") && stats->item(1, 5)->text() == "-");
+        find<QPushButton>(w, "statsCosts")->click();
+        auto *costs = find<QDialog>(w, "costs");
+        QTRY_VERIFY(find<QLabel>(*costs, "egressTotal")->text().contains("USD"));
+        QTRY_COMPARE(find<QTableWidget>(*costs, "egressTable")->rowCount(), 3);
+        QVERIFY(mcf_lab_request(&manager, "egress-costs", "traffic|stop", nullptr, nullptr));
+        QTest::mouseClick(find<QPushButton>(*costs, "egressClear"), Qt::LeftButton);
+        QTRY_VERIFY(find<QLabel>(*costs, "egressTotal")->text().contains("0.0000 USD"));
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "deleteNet")->isEnabled(), 15000);
+        answer(QMessageBox::Yes, &said);
+        find<QAction>(w, "deleteNet")->trigger();
+        QTRY_VERIFY(!w.findChild<QDialog *>("costs") && !w.findChild<LinkDialog *>());
+    }
+
     /* The program opens on the page where it was closed. */
     void rememberPage()
     {
