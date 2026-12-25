@@ -1027,8 +1027,8 @@ private slots:
         tcpTo->setCurrentIndex(tcpTo->findText("Echo Host 2", Qt::MatchStartsWith));
         QTest::mouseClick(tcpGo, Qt::LeftButton);
         QTRY_VERIFY_WITH_TIMEOUT(tcpGo->isEnabled(), 15000);
-        QCOMPARE(tcpResult->toPlainText().count("10.0.2.10 says: nothing listens there"), 4);
-        QVERIFY(tcpResult->toPlainText().contains("port 443 of 10.0.2.10 cannot be reached"));
+        QCOMPARE(tcpResult->toPlainText().count(QRegularExpression("Reply from 10\\.0\\.2\\.10:443 in [0-9.]+ ms: closed")), 4);
+        QVERIFY(!tcpResult->toPlainText().contains("did not answer")); /* a closed port is an answer */
         /* Its routing table: three networks of its own, and three behind the others. */
         use("routes");
         QTRY_COMPARE(table->rowCount(), 6);

@@ -36,7 +36,8 @@ int mcf_lab_request(mcf_vm_manager *m, const char *id, const char *request, mcf_
 /* Pings from an echo host or router in a running network, finds the way like
  * traceroute, or times how long a TCP port takes to answer.
  * 'to' is an address or a device. Passes on each line of the result,
- * until 'line' returns 0. Returns 1 if the target answered. */
+ * until 'line' returns 0. Returns 1 if the target answered, also if only to say
+ * that its port is closed. */
 typedef int (*mcf_lab_result)(void *context, const char *line);
 typedef enum { MCF_PING, MCF_TRACE, MCF_TCP_PING } mcf_lab_tool;
 enum { MCF_USUAL_PORT = 22 }; /* the VMs of a lab often have SSH */

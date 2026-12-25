@@ -559,7 +559,10 @@ static void test_tcp_probe(void)
                   mcf_get16(syn + 34) == from);
     }
     probe_port = 22;
-    CHECK(probe("e1", 0x0A000201, 64, &r) >= 0 && r.state == MCF_PROBE_UNREACHABLE && r.code == 3 && r.from == 0x0A000201);
+    CHECK(probe("e1", 0x0A000201, 64, &r) >= 0 && r.state == MCF_PROBE_REFUSED && r.from == 0x0A000201);
+    /* the far side of that router, and an echo host */
+    CHECK(probe("e1", 0x0A001701, 64, &r) >= 0 && r.state == MCF_PROBE_REFUSED && r.from == 0x0A001701);
+    CHECK(probe("r2", 0x0A00010A, 64, &r) >= 0 && r.state == MCF_PROBE_REFUSED && r.from == 0x0A00010A);
     CHECK(probe("e1", 0x0A000201, 1, &r) >= 0 && r.state == MCF_PROBE_EXPIRED && r.from == 0x0A000101);
     probe("r1", 0x0A000163, 64, &r);
     CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 1); /* nobody has that address */
