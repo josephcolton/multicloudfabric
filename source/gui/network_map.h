@@ -18,6 +18,7 @@ public:
 signals:
     /* A device to open: pressed once, or twice while the network is off, unless it is a host. */
     void deviceClicked(const QString &name);
+    void linkClicked(const QString &iface); /* one end of a link, while the network is on */
     /* The right button, at a device, or else with an empty name. */
     void menuWanted(const QString &name, const QPoint &at);
 
@@ -33,6 +34,9 @@ private:
     void arrange();
     QPoint corner() const; /* where the drawing starts */
     int deviceAt(const QPoint &at) const; /* or -1 */
+    /* The internet's, and then those of the topology's links. */
+    QList<Drawing::Line> lines() const;
+    int linkAt(const QPoint &at) const; /* one that can be changed, or -1 */
     QString nameAt(const QPoint &at) const; /* the same, or empty */
     void explain(const QPoint &at, const QPoint &onScreen); /* what a click does */
 

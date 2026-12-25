@@ -27,7 +27,6 @@ typedef ssize_t sent_size;
 struct mcf_nat {
     Slirp *slirp;
     int device;
-    uint32_t network;
     mcf_nat_deliver deliver;
     void *context;
     uint8_t slirp_mac[6];
@@ -85,7 +84,9 @@ static void timer_mod(void *timer, int64_t when, void *o) { (void)timer; (void)w
 static void note_socket(slirp_os_socket s, void *o) { (void)s; (void)o; }
 static void notify(void *o) { (void)o; }
 
-mcf_nat *mcf_nat_new(uint32_t network, int device, mcf_nat_deliver deliver, void *context)
+/* 'self' is libslirp's own address, and 'guest' is any other. */
+static mcf_nat *start(uint32_t network, uint32_t mask, uint32_t self, uint32_t dns, uint32_t guest,
+                      int device, mcf_nat_deliver deliver, void *context)
 {
     static const SlirpCb callbacks = {
         .send_packet = from_slirp, .guest_error = guest_error, .clock_get_ns = clock_ns,
@@ -107,14 +108,13 @@ mcf_nat *mcf_nat_new(uint32_t network, int device, mcf_nat_deliver deliver, void
     config.version = SLIRP_CONFIG_VERSION_MAX >= 6 ? 6 : 4;
     config.in_enabled = true;
     config.vnetwork.s_addr = htonl(network);
-    config.vnetmask.s_addr = htonl(0xFFFFFF00u);
-    config.vhost.s_addr = htonl(network + 2);
-    config.vdhcp_start.s_addr = htonl(network + 15);
-    config.vnameserver.s_addr = htonl(mcf_nat_dns(network));
+    config.vnetmask.s_addr = htonl(mask);
+    config.vhost.s_addr = htonl(self);
+    config.vdhcp_start.s_addr = htonl(guest);
+    config.vnameserver.s_addr = htonl(dns);
     config.disable_host_loopback = true;
     config.disable_dhcp = true;
     n->device = device;
-    n->network = network;
     n->deliver = deliver;
     n->context = context;
     n->slirp = slirp_new(&config, &callbacks, n);
@@ -122,9 +122,27 @@ mcf_nat *mcf_nat_new(uint32_t network, int device, mcf_nat_deliver deliver, void
         free(n);
         return NULL;
     }
-    put_arp(arp, everyone, 1, network + 15, zero, network + 2);
+    put_arp(arp, everyone, 1, guest, zero, self);
     slirp_input(n->slirp, arp, sizeof arp); /* learn libslirp's MAC address */
     return n;
+}
+
+mcf_nat *mcf_nat_new(uint32_t network, int device, mcf_nat_deliver deliver, void *context)
+{
+    return start(network, 0xFFFFFF00u, network + 2, mcf_nat_dns(network), network + 15, device,
+                 deliver, context);
+}
+
+mcf_nat *mcf_nat_door(uint32_t guest, uint32_t self, uint32_t mask, mcf_nat_deliver deliver,
+                      void *context)
+{
+    return start(self & mask, mask, self, self, guest, 0, deliver, context);
+}
+
+int mcf_nat_open_port(mcf_nat *n, int port, uint32_t guest)
+{
+    struct in_addr here = {.s_addr = htonl(0x7F000001)}, there = {.s_addr = htonl(guest)};
+    return slirp_add_hostfwd(n->slirp, 0, here, port, there, 22) == 0;
 }
 
 void mcf_nat_free(mcf_nat *n)

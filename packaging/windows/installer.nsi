@@ -127,6 +127,7 @@ Section
   File "${SOURCE}\docs\examples\small-lan.topology"
   File "${SOURCE}\docs\examples\small-network.topology"
   File "${SOURCE}\docs\examples\three-routers.topology"
+  File "${SOURCE}\docs\examples\link_sweep.py"
   SetOverwrite on
 
   SetOutPath "$INSTDIR" ; the shortcut starts the program in this folder

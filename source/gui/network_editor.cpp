@@ -1,13 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "gui/network_editor.h"
 
-#include <cmath>
-
 #include <QApplication>
 #include <QCheckBox>
 #include <QContextMenuEvent>
 #include <QComboBox>
-#include <QDoubleSpinBox>
 #include <QDrag>
 #include <QFormLayout>
 #include <QKeyEvent>
@@ -28,9 +25,10 @@
 #include <QVBoxLayout>
 
 #include "gui/drawing.h"
+#include "gui/link_form.h"
 #include "gui/networks.h"
 
-enum { GRID = 10, NEAR_LINK = 7, UNDO_STEPS = 200, IconSize = 28 };
+enum { GRID = 10, UNDO_STEPS = 200, IconSize = 28 };
 
 const char *const NetworkCanvas::mime = "application/x-mcfabric-device";
 
@@ -121,16 +119,8 @@ int NetworkCanvas::deviceAt(const QPoint &at) const
 
 int NetworkCanvas::linkAt(const QPoint &at) const
 {
-    const QList<Drawing::Line> all = lines();
-    for (int i = 0; i < all.size(); i++) {
-        QPointF a = all[i].from, way = all[i].to - a, p = at - a;
-        double length = QPointF::dotProduct(way, way);
-        double along = length > 0 ? qBound(0.0, QPointF::dotProduct(p, way) / length, 1.0) : 0;
-        QPointF off = p - along * way;
-        if (std::hypot(off.x(), off.y()) <= NEAR_LINK)
-            return design.links[i].id;
-    }
-    return 0;
+    int i = Drawing::lineAt(lines(), at);
+    return i < 0 ? 0 : design.links[i].id;
 }
 
 QList<Drawing::Line> NetworkCanvas::lines() const
@@ -852,15 +842,6 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
     return w;
 }
 
-/* Shows 50 rather than 50.000. */
-class NumberField : public QDoubleSpinBox {
-public:
-    QString textFromValue(double value) const override
-    {
-        return locale().toString(value, 'f', QLocale::FloatingPointShortest);
-    }
-};
-
 QWidget *NetworkEditor::linkPanel(const Design::Link &link)
 {
     mcf_link_settings now{};
@@ -868,35 +849,15 @@ QWidget *NetworkEditor::linkPanel(const Design::Link &link)
         mcf_settings_apply(&now, setting.toUtf8().constData());
     auto *w = new QWidget;
     auto *layout = new QVBoxLayout(w);
-    auto *form = new QFormLayout;
     layout->addWidget(heading(tr("Link")));
     layout->addWidget(hint(tr("%1 to %2").arg(design.find(link.end[0].device)->label, design.find(link.end[1].device)->label)));
-    layout->addLayout(form);
-    struct Setting { const char *name; QString title, unit, suffix, none; double value, most; int decimals; };
-    const Setting settings[] = {
-        {"delay", tr("Delay:"), "ms", tr(" ms"), tr("none"), double(now.delay_us) / 1000, 60000, 3},
-        {"jitter", tr("Jitter:"), "ms", tr(" ms"), tr("none"), double(now.jitter_us) / 1000, 60000, 3},
-        {"loss", tr("Loss:"), "%", tr(" %"), tr("none"), now.loss * 100, 100, 3},
-        {"bandwidth", tr("Bandwidth:"), "mbps", tr(" Mbps"), tr("unlimited"), double(now.bandwidth_bps) / 1e6, 100000, 3}};
     const int id = link.id;
-    for (const Setting &s : settings) {
-        auto *box = new NumberField;
-        box->setObjectName(s.name);
-        box->setRange(0, s.most);
-        box->setDecimals(s.decimals);
-        box->setStepType(QAbstractSpinBox::AdaptiveDecimalStepType);
-        box->setSpecialValueText(s.none);
-        box->setSuffix(s.suffix);
-        box->setKeyboardTracking(false);
-        box->setValue(s.value);
-        connect(box, &QDoubleSpinBox::valueChanged, this, [=, this, name = QString(s.name), unit = s.unit](double value) {
-            change([&](Design &d) {
-                d.setLink(id, name, value > 0 ? QString::number(value, 'f', QLocale::FloatingPointShortest) + unit : QString());
-            });
-        });
-        form->addRow(s.title, box);
-    }
-    layout->addWidget(hint(tr("These apply in each direction, so a ping takes twice the delay.")));
+    auto *form = new LinkForm;
+    form->display(now);
+    connect(form, &LinkForm::changed, this, [=, this](const QString &name, const QString &value) {
+        change([&](Design &d) { d.setLink(id, name, value); });
+    });
+    layout->addWidget(form);
     auto *unlink = new QPushButton(tr("Remove this link"));
     unlink->setObjectName("unlink");
     unlink->setAutoDefault(false);

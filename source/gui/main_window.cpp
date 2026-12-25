@@ -41,6 +41,7 @@
 #include "gui/device_dialog.h"
 #include "gui/drawing.h"
 #include "gui/network_editor.h"
+#include "gui/link_dialog.h"
 #include "gui/network_page.h"
 #include "gui/new_network_dialog.h"
 #include "gui/new_vm_dialog.h"
@@ -186,6 +187,7 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     networkPage = new NetworkPage;
     connect(networkPage, &NetworkPage::openWanted, openAction, &QAction::trigger);
     connect(networkPage, &NetworkPage::deviceClicked, this, [this](const QString &name) { testNetwork(name); });
+    connect(networkPage, &NetworkPage::linkClicked, this, &MainWindow::changeLink);
     connect(networkPage, &NetworkPage::menuWanted, this, &MainWindow::showMapMenu);
     connect(networkPage, &NetworkPage::newWanted, newNetAction, &QAction::trigger);
     connect(networkPage, &NetworkPage::selectionChanged, this, &MainWindow::updateActions);
@@ -256,6 +258,10 @@ void MainWindow::makeActions()
         if (const NetInfo *net = networkPage->selected())
             startNetwork(net->id);
     });
+    startVmsAction = add(tr("Start &VMs"), "startVms", tr("Turn on all virtual machines of this network that are off"), [this] {
+        if (const NetInfo *net = networkPage->selected())
+            startVms(offIn(*net));
+    });
     stopNetAction = add(tr("S&top"), "stopNet", tr("Turn the network off; its virtual machines keep running"),
                         [this] { stopNetwork(); });
     testNetAction = add(tr("T&est..."), "testNet", tr("Ping from a device, or see its tables; starts the network if it is off"),
@@ -291,7 +297,7 @@ void MainWindow::makeActions()
     network->addActions({newNetAction, openAction});
     network->addMenu(recentMenu);
     network->addSeparator();
-    network->addActions({startNetAction, stopNetAction, testNetAction});
+    network->addActions({startNetAction, startVmsAction, stopNetAction, testNetAction});
     network->addSeparator();
     network->addActions({editNetAction, copyNetAction, deleteNetAction});
     auto *help = menuBar()->addMenu(tr("&Help"));
@@ -317,7 +323,7 @@ void MainWindow::fillToolbar()
     }
     bar->addSeparator();
     bar->addActions(vmPage ? QList<QAction *>{startAction, shutDownAction, powerOffAction}
-                           : QList<QAction *>{startNetAction, stopNetAction, testNetAction});
+                           : QList<QAction *>{startNetAction, startVmsAction, stopNetAction, testNetAction});
     bar->addSeparator();
     bar->addActions(vmPage ? QList<QAction *>{settingsAction, deleteAction} : QList<QAction *>{editNetAction, deleteNetAction});
     updateActions();
@@ -425,9 +431,18 @@ void MainWindow::display(const QList<VmInfo> &now)
     updateActions();
 }
 
-/* Brings the window of a device up to date, or closes it if its network was changed or removed. */
+/* Brings the windows of a device and a link up to date, or closes them if their network was changed or removed. */
 void MainWindow::showInTester()
 {
+    if (linker) {
+        bool shown = false;
+        for (const NetInfo &net : std::as_const(networks))
+            shown = shown || (net.id == linker->networkId() && linker->display(net));
+        if (!shown) {
+            linker->close();
+            linker = nullptr;
+        }
+    }
     if (!tester)
         return;
     for (const NetInfo &net : std::as_const(networks))
@@ -480,6 +495,7 @@ void MainWindow::updateActions()
     const NetInfo *net = networkPage->selected();
     bool netIdle = net && tabs->currentIndex() == 1 && !busy.contains(networkKey(net->id));
     startNetAction->setEnabled(netIdle && !net->running && net->topology);
+    startVmsAction->setEnabled(netIdle && !offIn(*net).isEmpty());
     stopNetAction->setEnabled(netIdle && net->running);
     testNetAction->setEnabled(netIdle && net->topology && net->topology->device_count);
     editNetAction->setEnabled(netIdle && net->topology && Design::canRead(*net->topology));
@@ -640,40 +656,58 @@ void MainWindow::createVm(const mcf_vm &settings, unsigned diskGb, const QByteAr
     });
 }
 
-void MainWindow::startVm(QString name)
+void MainWindow::startVms(const QStringList &names)
 {
-    for (const VmInfo &vm : std::as_const(vms)) {
-        if (vm.name != name)
-            continue;
-        QString id = QString::fromUtf8(vm.settings.net).section('/', 0, 0);
-        for (const NetInfo &net : std::as_const(networks))
-            if (net.id == id && !net.running && net.topology && !busy.contains(networkKey(id))) {
-                auto answer = QMessageBox::question(this, tr("Start the network too?"),
-                    tr("%1 is connected to the network %2, which is off. Start the network too?\n\nWithout it, "
-                       "%1 has no network connection until you start it.").arg(name, id),
-                    QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, QMessageBox::Yes);
-                if (answer == QMessageBox::Cancel)
-                    return;
-                if (answer == QMessageBox::Yes)
-                    startNetwork(id);
-                break;
-            }
-        break;
-    }
-    const QList<VmInfo> now = vms; /* the list can be replaced while a question is open */
-    for (const VmInfo &vm : now) {
-        qint64 free = mcf_free_memory();
-        if (vm.name == name && free >= 0 && free < vm.settings.memory &&
-            QMessageBox::warning(this, tr("Not much memory left"),
-                tr("%1 uses %2 of memory, but this computer has only %3 free. Everything may become "
-                   "very slow.\n\nClose other programs first, or give it less memory in Settings.")
-                    .arg(name, gigabytes(vm.settings.memory), gigabytes(unsigned(free))),
-                QMessageBox::Ignore | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Ignore)
+    const QString who = names.size() == 1 ? names[0] : tr("These %1 virtual machines").arg(names.size());
+    QStringList off; /* networks */
+    unsigned memory = 0;
+    for (const QString &name : names)
+        if (const VmInfo *vm = findVm(name)) {
+            memory += vm->settings.memory;
+            QString id = QString::fromUtf8(vm->settings.net).section('/', 0, 0);
+            for (const NetInfo &net : std::as_const(networks))
+                if (net.id == id && !net.running && net.topology && !busy.contains(networkKey(id)) && !off.contains(id))
+                    off.append(id);
+        }
+    if (!off.isEmpty()) { /* only one, because the buttons are for one VM or one network */
+        auto answer = QMessageBox::question(this, tr("Start the network too?"),
+            names.size() == 1 ? tr("%1 is connected to the network %2, which is off. Start the network too?\n\nWithout it, "
+                                   "%1 has no network connection until you start it.").arg(who, off[0]) :
+                                tr("The network %1 is off. Start it too?\n\nWithout it, its virtual machines have no "
+                                   "network connection until you start it.").arg(off[0]),
+            QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, QMessageBox::Yes);
+        if (answer == QMessageBox::Cancel)
             return;
+        if (answer == QMessageBox::Yes)
+            startNetwork(off[0]);
     }
-    run(name, tr("Starting..."), [name](mcf_vm_manager &m) {
-        return mcf_vm_start(&m, name.toUtf8().constData(), 0) != 0;
-    });
+    qint64 free = mcf_free_memory();
+    if (free >= 0 && free < memory &&
+        QMessageBox::warning(this, tr("Not much memory left"),
+            (names.size() == 1 ? tr("%1 uses %2 of memory, but this computer has only %3 free. Everything may become "
+                                    "very slow.\n\nClose other programs first, or give it less memory in Settings.") :
+                                 tr("%1 use %2 of memory, but this computer has only %3 free. Everything may become "
+                                    "very slow.\n\nClose other programs first, or start only some of them."))
+                .arg(who, gigabytes(memory), gigabytes(unsigned(free))),
+            QMessageBox::Ignore | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Ignore)
+        return;
+    for (const QString &name : names) {
+        const VmInfo *vm = findVm(name); /* it may have changed while a question was open */
+        if (vm && vmAllows(*vm, busy.contains(name), VmAction::Start))
+            run(name, tr("Starting..."), [name](mcf_vm_manager &m) {
+                return mcf_vm_start(&m, name.toUtf8().constData(), 0) != 0;
+            });
+    }
+}
+
+QStringList MainWindow::offIn(const NetInfo &net) const
+{
+    QStringList names;
+    for (const VmInfo &vm : vms)
+        if (vm.error.isEmpty() && QString::fromUtf8(vm.settings.net).startsWith(net.id + "/") &&
+            vmAllows(vm, busy.contains(vm.name), VmAction::Start))
+            names.append(vm.name);
+    return names;
 }
 
 void MainWindow::doVm(VmAction action, const QString &name)
@@ -1066,6 +1100,23 @@ void MainWindow::testNetwork(const QString &device, std::optional<Tool> tool)
     }
 }
 
+void MainWindow::changeLink(const QString &iface)
+{
+    const NetInfo *net = networkPage->selected();
+    if (!net || !net->topology || !net->running)
+        return;
+    if (linker && linker->networkId() != net->id)
+        delete linker;
+    if (!linker) {
+        linker = new LinkDialog(manager, *net, this);
+        linker->setAttribute(Qt::WA_DeleteOnClose);
+    }
+    linker->choose(iface);
+    linker->show();
+    linker->raise();
+    linker->activateWindow();
+}
+
 void MainWindow::showMapMenu(const QString &device, const QPoint &at)
 {
     const NetInfo *net = networkPage->selected();
@@ -1103,7 +1154,7 @@ void MainWindow::showMapMenu(const QString &device, const QPoint &at)
             }
         menu->addSeparator();
     }
-    menu->addActions({startNetAction, stopNetAction, editNetAction});
+    menu->addActions({startNetAction, startVmsAction, stopNetAction, editNetAction});
     menu->popup(at);
 }
 

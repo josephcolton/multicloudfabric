@@ -28,6 +28,7 @@ signals:
     void openWanted();
     void newWanted();
     void deviceClicked(const QString &name); /* on the map of the chosen network, to test it */
+    void linkClicked(const QString &iface); /* the same for a link, named by one end */
     void menuWanted(const QString &name, const QPoint &at);
     /* The user chose a VM for a host interface, or none if 'vm' is empty. */
     void vmChosen(const QString &network, const QString &iface, const QString &vm);

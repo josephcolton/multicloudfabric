@@ -705,7 +705,11 @@ void mcf_fabric_from_host(mcf_fabric *f, int iface, const uint8_t *frame, size_t
     uint32_t ip = 0;
     if (mcf_get16(frame + 12) == MCF_TYPE_ARP && n >= 42)
         ip = mcf_get32(frame + 28);
-    else if (mcf_get16(frame + 12) == MCF_TYPE_IP && n >= MCF_ETH + MCF_IP_HEADER)
+    if (ip) {
+        h->own_ip = ip;
+        memcpy(h->own_mac, frame + 22, 6);
+    }
+    if (mcf_get16(frame + 12) == MCF_TYPE_IP && n >= MCF_ETH + MCF_IP_HEADER)
         ip = mcf_get32(frame + 26);
     if (ip)
         h->ip = ip;
@@ -835,7 +839,61 @@ mcf_probe mcf_fabric_probe_result(const mcf_fabric *f) { return f->probe; }
 void mcf_fabric_unplugged(mcf_fabric *f, int iface)
 {
     f->hosts[iface].has_mac = 0;
-    f->hosts[iface].ip = 0;
+    f->hosts[iface].ip = f->hosts[iface].own_ip = 0;
+}
+
+/* The interface of a router, echo host or region whose network has this address,
+ * among those connected to 'iface', or -1. */
+static int around(const mcf_fabric *f, int iface, uint32_t ip)
+{
+    for (int i = 0; ip && i < f->t->iface_count; i++) {
+        const mcf_iface *x = &f->t->ifaces[i];
+        if (x->address && x->lan == f->t->ifaces[iface].lan && !((x->address ^ ip) & x->mask))
+            return i;
+    }
+    return -1;
+}
+
+static int is_spare(const mcf_fabric *f, int iface, uint32_t ip, int leased_too)
+{
+    const mcf_topology *t = f->t;
+    for (int i = 0; i < t->iface_count; i++) {
+        const mcf_iface *x = &t->ifaces[i];
+        if (x->lan != t->ifaces[iface].lan)
+            continue;
+        if (x->address == ip || x->gateway == ip || f->hosts[i].ip == ip || f->hosts[i].own_ip == ip ||
+            (x->dhcp && !leased_too && ip >= x->first && ip <= x->last))
+            return 0;
+    }
+    for (int i = 0; i < t->reservation_count; i++)
+        if (t->reservations[i].address == ip)
+            return 0;
+    return 1;
+}
+
+int mcf_fabric_neighborhood(const mcf_fabric *f, int iface, uint32_t *ip, uint32_t *mask,
+                            uint32_t *spare)
+{
+    const mcf_host_status *h = &f->hosts[iface];
+    int i = around(f, iface, h->own_ip);
+    *ip = i >= 0 || !h->ip ? h->own_ip : h->ip;
+    if (i < 0)
+        i = around(f, iface, *ip);
+    if (i < 0 && h->own_ip)
+        *ip = h->own_ip;
+    if (!*ip)
+        return 0;
+    *mask = i >= 0 ? f->t->ifaces[i].mask : 0xFFFFFF00u; /* the usual size */
+    if (*spare && !((*spare ^ *ip) & *mask) && is_spare(f, iface, *spare, 1))
+        return 1;
+    /* From the top, where people seldom put anything but a router. */
+    for (int leased_too = 0; leased_too < 2; leased_too++)
+        for (uint32_t a = (*ip | ~*mask) - 1; a > (*ip & *mask); a--)
+            if (is_spare(f, iface, a, leased_too)) {
+                *spare = a;
+                return 1;
+            }
+    return 0;
 }
 
 mcf_host_status mcf_fabric_host_status(const mcf_fabric *f, int iface) { return f->hosts[iface]; }

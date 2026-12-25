@@ -5,7 +5,8 @@
  * It works in the network's own folder, where it reads active.topology and
  * creates a socket file for each host interface, which QEMU connects to, and
  * control.sock, which mcfabric-cli uses. Only programs that can open files in
- * that folder can reach it; it has no network ports.
+ * that folder can reach it. It has no network ports, except those that were asked
+ * for to reach VMs by SSH, which only programs on this computer can use.
  */
 #include <inttypes.h>
 #include <signal.h>
@@ -23,7 +24,7 @@
 #include "topology/topology.h"
 
 enum { MAX_FDS = 4096, MAX_CAPTURES = 16, MAX_WORDS = 12, TICK_MS = 200, CONTROL_MS = 2000,
-       PROBE_MS = 2000 };
+       PROBE_MS = 2000, FIRST_DOOR = 2201, DOOR_TRIES = 200 };
 
 typedef struct {
     int iface;
@@ -31,6 +32,11 @@ typedef struct {
     mcf_stream *in, *out; /* only while connected */
     uint64_t dropped;
     char path[80];
+    /* For SSH from this computer. It goes straight to the VM, not over the
+     * lab's links, so that slow or cut links do not get in its way. */
+    int door_port;          /* 0 if nobody asked for it */
+    mcf_nat *door;          /* only while the VM's address is known */
+    uint32_t guest, self;   /* that address, and the one it seems to come from */
 } host_port;
 
 static mcf_topology *topology;
@@ -73,6 +79,78 @@ static void from_internet(void *context, int device, const uint8_t *frame, size_
     mcf_fabric_from_internet(fabric, device, frame, length, mcf_clock_ns());
 }
 
+/* --- Doors: SSH from this computer to a VM ----------------------------------- */
+
+static const uint8_t door_mac[6] = {0x02, 0x4D, 0x44, 0, 0, 1};
+
+static void through_door(void *context, int device, const uint8_t *frame, size_t length)
+{
+    host_port *p = context;
+    uint8_t f[MCF_ETH_MAX];
+    mcf_host_status s = mcf_fabric_host_status(fabric, p->iface);
+    (void)device;
+    if (length > sizeof f || p->peer == MCF_NO_SOCKET)
+        return;
+    memcpy(f, frame, length);
+    memcpy(f, s.own_ip == p->guest ? s.own_mac : s.mac, 6);
+    memcpy(f + 6, door_mac, 6);
+    mcf_stream_put_frame(p->out, f, length);
+}
+
+/* Takes a frame that is for the door, so that the lab never sees it. */
+static int door_takes(host_port *p, const uint8_t *f, size_t n)
+{
+    if (!p->door || n < 42)
+        return 0;
+    if (mcf_get16(f + 12) == MCF_TYPE_ARP) {
+        uint8_t reply[60] = {0};
+        if (mcf_get16(f + 20) != 1 || mcf_get32(f + 38) != p->self || mcf_get32(f + 28) != p->guest)
+            return 0;
+        memcpy(reply, f + 6, 6);
+        memcpy(reply + 6, door_mac, 6);
+        memcpy(reply + 12, f + 12, 8); /* the kinds of address */
+        mcf_put16(reply + 20, 2);
+        memcpy(reply + 22, door_mac, 6);
+        mcf_put32(reply + 28, p->self);
+        memcpy(reply + 32, f + 22, 10); /* who asked */
+        mcf_stream_put_frame(p->out, reply, sizeof reply);
+        return 1;
+    }
+    if (mcf_get16(f + 12) != MCF_TYPE_IP || mcf_get32(f + 30) != p->self)
+        return 0;
+    size_t l4 = MCF_ETH + (size_t)(f[14] & 15) * 4;
+    /* Only answers from SSH: the VM cannot start a connection this way. */
+    if (f[23] == MCF_TCP && !(mcf_get16(f + 20) & 0x3FFF) && n >= l4 + 20 && mcf_get16(f + l4) == 22 &&
+        (f[l4 + 13] & 0x12) != 0x02)
+        mcf_nat_send(p->door, f, n);
+    return 1;
+}
+
+static void close_door(host_port *p)
+{
+    mcf_nat_free(p->door);
+    p->door = NULL;
+}
+
+/* Opens the door, or moves it if the VM's address changed. It is closed while
+ * the VM is away, so that connections are refused at once. */
+static void update_door(host_port *p)
+{
+    uint32_t guest, mask, self = p->self;
+    if (!mcf_fabric_neighborhood(fabric, p->iface, &guest, &mask, &self)) {
+        close_door(p);
+        return;
+    }
+    if (p->door && guest == p->guest && self == p->self)
+        return;
+    close_door(p);
+    p->guest = guest;
+    p->self = self;
+    p->door = mcf_nat_door(guest, self, mask, through_door, p);
+    if (p->door && !mcf_nat_open_port(p->door, p->door_port, guest))
+        close_door(p);
+}
+
 static void unplug(host_port *p)
 {
     mcf_net_close(p->peer);
@@ -112,7 +190,8 @@ static void receive(host_port *p)
     int64_t now = mcf_clock_ns();
     mcf_frame_result r;
     while ((r = mcf_stream_peek_frame(p->in, &frame, &length)) == MCF_FRAME_READY) {
-        mcf_fabric_from_host(fabric, p->iface, frame, length, now);
+        if (!door_takes(p, frame, length))
+            mcf_fabric_from_host(fabric, p->iface, frame, length, now);
         mcf_stream_consume(p->in, MCF_FRAME_HEADER + length);
     }
     if (r == MCF_FRAME_INVALID)
@@ -242,6 +321,11 @@ static void say_status(void)
                  p->peer != MCF_NO_SOCKET ? "connected" : "empty", s.ip ? ip : "-",
                  s.has_mac ? mac : "-", s.frames_in, s.frames_out, p->dropped);
         say(line);
+        if (p->door) {
+            snprintf(line, sizeof line, "ssh|%s.%s|%d\n", topology->devices[x->device].name, x->name,
+                     p->door_port);
+            say(line);
+        }
     }
     for (int i = 0; i < topology->iface_count; i++) {
         const mcf_iface *x = &topology->ifaces[i];
@@ -474,6 +558,42 @@ static const char *change(mcf_pipe *pipes[2], const mcf_link_settings *original[
     return NULL;
 }
 
+/* Lets programs on this computer reach a VM by SSH, and says at which port. */
+static const char *open_door(const char *host, const char *wanted)
+{
+    int i = mcf_topology_find(topology, host), port = wanted ? atoi(wanted) : 0;
+    uint32_t guest, mask, self = 0;
+    if (i < 0 || topology->devices[topology->ifaces[i].device].type != MCF_HOST)
+        return "there is no host of that name; if it has several interfaces, name one, such as client.int1";
+    host_port *p = &ports[port_of[i]];
+    if (wanted && !strcmp(wanted, "off")) {
+        close_door(p);
+        p->door_port = 0;
+        return NULL;
+    }
+    if (wanted && (port < 1024 || port > 65535))
+        return "the port must be from 1024 to 65535, or 'off'";
+    if (!mcf_fabric_neighborhood(fabric, i, &guest, &mask, &self))
+        return p->peer == MCF_NO_SOCKET ? "no virtual machine is running there" :
+               "its virtual machine has no address yet; try again when it has started";
+    if (port && port != p->door_port)
+        close_door(p);
+    if (p->door_port && !port)
+        port = p->door_port;
+    for (int k = 0; k < (port ? 1 : DOOR_TRIES); k++) {
+        p->door_port = port ? port : FIRST_DOOR + port_of[i] + k;
+        update_door(p);
+        if (p->door) {
+            char line[32];
+            snprintf(line, sizeof line, "ssh|%d\n", p->door_port);
+            say(line);
+            return NULL;
+        }
+    }
+    p->door_port = 0;
+    return "that port of this computer is in use";
+}
+
 /* Carries out a request, returning what was wrong with it or NULL. */
 static const char *obey(char **word, int count)
 {
@@ -506,6 +626,8 @@ static const char *obey(char **word, int count)
         return say_learned(word[1], word[0][0] == 'a');
     } else if (count == 2 && !strcmp(word[0], "routes")) {
         return say_routes(word[1]);
+    } else if ((count == 2 || count == 3) && !strcmp(word[0], "ssh")) {
+        return open_door(word[1], count == 3 ? word[2] : NULL);
     } else if (count == 2 && !strcmp(word[0], "forget")) {
         int device = find_device(word[1]);
         if (device < 0 || topology->devices[device].type == MCF_HOST)
@@ -646,11 +768,17 @@ static void run(void)
         for (int d = 0; d < topology->device_count; d++)
             if (nats[d])
                 mcf_nat_before_poll(nats[d], fds, &count, MAX_FDS, &timeout);
+        for (int i = 0; i < port_count; i++)
+            if (ports[i].door)
+                mcf_nat_before_poll(ports[i].door, fds, &count, MAX_FDS, &timeout);
 
         int n = mcf_net_poll(fds, (unsigned)count, wait_ms(timeout));
         for (int d = 0; d < topology->device_count; d++)
             if (nats[d])
                 mcf_nat_after_poll(nats[d], fds, n < 0);
+        for (int i = 0; i < port_count; i++)
+            if (ports[i].door)
+                mcf_nat_after_poll(ports[i].door, fds, n < 0);
         for (int i = 0; n > 0 && i < port_count; i++) {
             if (!fds[i].revents)
                 continue;
@@ -662,6 +790,9 @@ static void run(void)
         int64_t now = mcf_clock_ms();
         if (now >= next_tick) {
             mcf_fabric_tick(fabric, now * 1000000);
+            for (int i = 0; i < port_count; i++)
+                if (ports[i].door_port)
+                    update_door(&ports[i]);
             flush_captures();
             next_tick = now + TICK_MS;
         }
@@ -725,6 +856,7 @@ int main(void)
     for (int i = 0; i < port_count; i++) {
         if (ports[i].peer != MCF_NO_SOCKET)
             unplug(&ports[i]);
+        close_door(&ports[i]);
         mcf_net_close(ports[i].listener);
         mcf_remove_file(ports[i].path);
     }

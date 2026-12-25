@@ -94,7 +94,7 @@ The longest round trip in the metrics file is 407 ms. One run of that delay at 5
 
 | Later | Why it can wait |
 |---|---|
-| Link settings and capture in the graphical interface | Students are not expected to set latency or bandwidth. Scripts can do both now. |
+| Capture in the graphical interface | Scripts can do it now. |
 | A signed installer | Windows warns about unsigned programs, and Smart App Control blocks them. Signing needs a certificate, or acceptance by a service for open source projects. |
 | Lab packaging, submission and automatic checks | Belongs with the classroom release. |
 | Drawing cloud backbones | The editor draws routers, switches, hosts and echo hosts. Backbones are for research, which uses topology files. |

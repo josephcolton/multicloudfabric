@@ -102,6 +102,12 @@ bool readAddress(const QString &text, quint32 *ip, int *prefix)
     return ok;
 }
 
+bool isCable(const mcf_topology &t, int link)
+{
+    return t.devices[t.ifaces[t.links[link].a].device].type != MCF_BACKBONE &&
+           t.devices[t.ifaces[t.links[link].b].device].type != MCF_BACKBONE;
+}
+
 bool hasEchoHosts(const mcf_topology &t)
 {
     return std::any_of(t.devices, t.devices + t.device_count,

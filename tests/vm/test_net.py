@@ -2,22 +2,26 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Connects real Ubuntu VMs to MCFabric networks and tests from inside them.
 
-    python tests/vm/test_net.py [routed | own-dhcp | routers]
+    python tests/vm/test_net.py [routed | own-dhcp | routers | experiment]
 
 routed    docs/examples/small-network.topology: a server and another machine in
           a DMZ, a client on its own LAN, and one router between them
 own-dhcp  a LAN whose DHCP server is one of the VMs, as a student would set up
 routers   docs/examples/three-routers.topology, with a VM at Router 1 and the
           internet at Router 3
+experiment  docs/examples/link_sweep.py: SSH from this computer to the VMs, and a
+          test repeated while the link between them changes
 
 With no name, all of them run, some together, which needs about 5 GB of free memory. The
 internet must be reachable.
 """
+import csv
 import hashlib
 import json
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -309,11 +313,87 @@ def routers():
     step("the VM, the routers and the echo hosts reached each other, and the internet")
 
 
-PARTS = {"routed": routed, "own-dhcp": own_dhcp, "routers": routers}
+def experiment():
+    global NET
+    NET = "small-network"
+    file = ROOT / "docs" / "examples" / "small-network.topology"
+    cli("net", "start", str(file))
+    key = HOME / "key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    cli("net", "start-vms", NET, ok=False, says="has no virtual machines")
+    cli("net", "ssh", NET, "client", ok=False, says="no virtual machine is running")
+    cli("net", "ssh", NET, "s1", ok=False, says="no host of that name")
+    for vm, host in (("ada", "client"), ("web1", "server")):
+        make(vm, "")
+        (HOME / "vms" / vm / "seed" / "user-data").write_text("#cloud-config\n" + json.dumps({
+            "ssh_authorized_keys": [Path(f"{key}.pub").read_text().strip()],
+            "packages": ["iperf3"], "package_update": True}), newline="\n")
+        cli("net", "attach", NET, host, vm)
+    cli("net", "start-vms", NET, "--headless", says="Started web1")
+    cli("net", "start-vms", NET, "--headless", says="web1 is already on")
+    step("both VMs started")
+
+    def ssh(host, command, **more):
+        port = cli("net", "ssh", NET, host).strip()
+        return subprocess.run(["ssh", "-p", port, "-i", str(key), "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                               "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=known",
+                               "ubuntu@127.0.0.1", command], cwd=HOME, capture_output=True, timeout=60, **more)
+
+    def frames():
+        return sum(int(x.split()[3]) for x in cli("link", "show", NET).splitlines() if x.startswith("client.int1"))
+
+    deadline = time.monotonic() + 100
+    for host in ("client", "server"):
+        while (r := subprocess.run([str(CLI), "--home", str(HOME), "net", "ssh", NET, host], capture_output=True)).returncode or \
+                ssh(host, "cloud-init status --wait >/dev/null; which iperf3").returncode:
+            assert time.monotonic() < deadline, f"cannot reach {host} by SSH: {r}"
+            time.sleep(1)
+    step("this computer reached both by SSH")
+
+    sweep = subprocess.run([sys.executable, str(ROOT / "docs" / "examples" / "link_sweep.py"), "--cli", str(CLI),
+                            "--home", str(HOME), "--key", str(key), "--runs", "1", "--results", str(HOME / "results"),
+                            "--test", "iperf3 -c {server} -t 5 -J", "--condition", "",
+                            "--condition", "bandwidth=10mbps", "--condition", "bandwidth=40mbps delay=20ms",
+                            "--condition", "delay=30ms loss=3%"], capture_output=True, text=True, timeout=110)
+    print(sweep.stdout + sweep.stderr)
+    assert sweep.returncode == 0
+    with open(HOME / "results" / "summary.csv", newline="") as f:
+        plain, slow, far, lossy = [float(row["mbps"]) for row in csv.DictReader(f)]
+    assert plain > 100 and 8 < slow < 10 and 25 < far < 40 and lossy < plain / 5, (plain, slow, far, lossy)
+    assert "no impairment" in cli("link", "show", NET)
+    step("the same test gave a different result under each condition")
+
+    # With its cable cut, the VM can still be reached, and nothing of that is seen on the link.
+    cli("link", "set", NET, "client", "down")
+    before, data = frames(), os.urandom(20_000_000)
+    r = ssh("client", "sha256sum; ping -c1 -W1 192.168.0.10 >/dev/null || echo cut off", input=data)
+    assert r.stdout.decode().split("-\n") == [hashlib.sha256(data).hexdigest() + "  ", "cut off\n"], r
+    cli("link", "set", NET, "client", "up")
+    assert frames() == before
+    r = ssh("client", "timeout 3 bash -c 'echo > /dev/tcp/192.168.1.254/22' && echo open; echo $SSH_CLIENT")
+    assert r.stdout.decode().startswith("192.168.1.254 "), r  # it only works the other way
+    port = int(cli("net", "ssh", NET, "client"))
+    assert re.search(rf"127.0.0.1 port {port}\b", cli("net", "status", NET))
+    other = cli("net", "ssh", NET, "client", "45022").strip()
+    assert other == "45022" and ssh("client", "true").returncode == 0
+    cli("net", "ssh", NET, "server", "45022", ok=False, says="in use")
+    cli("net", "ssh", NET, "client", "off")
+    for closed in (port, 45022):
+        try:
+            socket.create_connection(("127.0.0.1", closed), 3).close()
+            raise SystemExit(f"port {closed} is still open")
+        except OSError:
+            pass
+    step("SSH worked while the cable was cut, stayed off the link, and was turned off again")
+
+
+PARTS = {"routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment}
 if len(sys.argv) == 1:
     runs = [subprocess.Popen([sys.executable, __file__, part]) for part in ("routed", "own-dhcp")]
     runs[1].wait()  # makes room in memory for the next one
     runs.append(subprocess.Popen([sys.executable, __file__, "routers"]))
+    runs[0].wait()
+    runs.append(subprocess.Popen([sys.executable, __file__, "experiment"]))
     failed = [r.args[-1] for r in runs if r.wait() != 0]
     print("FAILED: " + ", ".join(failed) if failed else "PASSED")
     sys.exit(bool(failed))

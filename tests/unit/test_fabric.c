@@ -748,6 +748,32 @@ static void test_random_routes(void)
 #undef RANDOM
 }
 
+/* An address on a host's network for this computer to use: the highest that nobody has. */
+static void test_neighborhood(void)
+{
+    uint8_t p[100];
+    uint32_t address, mask, spare = 0;
+    start();
+    CHECK(!mcf_fabric_neighborhood(f, ifaces[SERVER], &address, &mask, &spare));
+    send(SERVER, p, arp(p, SERVER, 1, 0xC0A8000A, 0xC0A80001));
+    CHECK(mcf_fabric_neighborhood(f, ifaces[SERVER], &address, &mask, &spare));
+    CHECK(address == 0xC0A8000A && mask == 0xFFFFFF00 && spare == 0xC0A800FE);
+    /* It stays the same until somebody else is seen there. */
+    send(OTHER, p, arp(p, OTHER, 1, 0xC0A800FE, 0xC0A80001));
+    CHECK(mcf_fabric_neighborhood(f, ifaces[SERVER], &address, &mask, &spare) && spare == 0xC0A800FD);
+    mcf_fabric_unplugged(f, ifaces[OTHER]);
+    CHECK(mcf_fabric_neighborhood(f, ifaces[SERVER], &address, &mask, &spare) && spare == 0xC0A800FD);
+    /* A packet that it passes on for another machine does not change its address. */
+    send(SERVER, p, ip(p, SERVER, gateway[0], MCF_UDP, 0x0A090909, 0xC0A80001, 9, 8));
+    CHECK(mcf_fabric_neighborhood(f, ifaces[SERVER], &address, &mask, &spare) && address == 0xC0A8000A);
+    /* An address from another network: its size is not known. */
+    send(SERVER, p, arp(p, SERVER, 1, 0x0A010105, 0x0A010101));
+    CHECK(mcf_fabric_neighborhood(f, ifaces[SERVER], &address, &mask, &spare));
+    CHECK(address == 0x0A010105 && mask == 0xFFFFFF00 && spare == 0x0A0101FE);
+    mcf_fabric_unplugged(f, ifaces[SERVER]);
+    CHECK(!mcf_fabric_neighborhood(f, ifaces[SERVER], &address, &mask, &spare));
+}
+
 int main(int argc, char **argv)
 {
     char path[1024];
@@ -765,6 +791,7 @@ int main(int argc, char **argv)
     ifaces[OTHER] = mcf_topology_find(t, "other");
     memcpy(gateway[0], t->ifaces[mcf_topology_find(t, "r1.int2")].mac, 6);
     memcpy(gateway[1], t->ifaces[mcf_topology_find(t, "r1.int3")].mac, 6);
+    test_neighborhood();
     start();
 
     /* DHCP: each LAN has its own range, and the reservation is honored. */
