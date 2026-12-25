@@ -12,13 +12,12 @@
 
 struct Kind { mcf_device_type type; const char *section, *name; };
 static const Kind kinds[] = {{MCF_ROUTER, "routers", "r"}, {MCF_SWITCH, "switches", "s"},
-                             {MCF_HOST, "hosts", "host"}, {MCF_ECHO, "echo-hosts", "echo"},
-                             {MCF_TRAFFIC, "traffic-hosts", "traffic"}};
+                             {MCF_HOST, "hosts", "host"}, {MCF_TEST, "test-hosts", "test"}};
 
 QString typeName(mcf_device_type type)
 {
     return type == MCF_ROUTER ? QObject::tr("Router") : type == MCF_SWITCH ? QObject::tr("Switch") :
-           type == MCF_ECHO ? QObject::tr("Echo Host") : type == MCF_TRAFFIC ? QObject::tr("Traffic Host") : QObject::tr("Host");
+           type == MCF_TEST ? QObject::tr("Test Host") : QObject::tr("Host");
 }
 
 /* --- Reading and writing ----------------------------------------------------- */
@@ -63,6 +62,8 @@ Design Design::read(const QString &text, const mcf_topology &t)
             for (const Kind &kind : kinds)
                 if (section == kind.section)
                     x.type = kind.type;
+            if (section == "echo-hosts" || section == "traffic-hosts") /* what they were called before */
+                x.type = MCF_TEST;
             x.name = field[0];
             x.label = field.value(1, field[0]);
             x.at = places[d.devices.size()].toPoint();
@@ -132,7 +133,7 @@ QByteArray Design::text() const
                 section += "-iface|" + i.name;
                 if (i.nat)
                     section += "|nat";
-                if (d.type == MCF_ROUTER || isSimulated(d.type))
+                if (d.type == MCF_ROUTER || d.type == MCF_TEST)
                     section += i.nat ? QString() : "|address=" + i.address;
                 if (i.dhcp)
                     section += "|dhcp=server";
@@ -197,7 +198,7 @@ QString Design::problem() const
             return QObject::tr("The name of %1 can only have letters, digits, dots, hyphens and underscores, and "
                                "must start with a letter or digit.").arg(title);
         for (const Iface &i : d.ifaces) {
-            if ((isSimulated(d.type) || (d.type == MCF_ROUTER && !i.nat)) && !readAddress(i.address, &ip, &prefix))
+            if ((d.type == MCF_TEST || (d.type == MCF_ROUTER && !i.nat)) && !readAddress(i.address, &ip, &prefix))
                 return QObject::tr("%1 needs an address like 192.168.0.1/24.").arg(title);
             if (!i.reserved.isEmpty() && !readAddress(i.reserved, &ip, nullptr))
                 return QObject::tr("Write the reserved address of %1 like 192.168.0.10, or leave it empty.").arg(title);
@@ -420,7 +421,7 @@ void Design::settle(const End &reference)
     }
     for (const End &end : all) {
         Iface *i = iface(end);
-        if (!isSimulated(find(end.device)->type))
+        if (find(end.device)->type != MCF_TEST)
             continue;
         if (!(end == reference))
             move(i, 10);
@@ -437,8 +438,8 @@ void Design::settle(const End &reference)
         settle(reference);
         return;
     }
-    /* An echo host that chose the subnet may be in the router's DHCP range. */
-    if (isSimulated(find(reference.device)->type))
+    /* A test host that chose the subnet may be in the router's DHCP range. */
+    if (find(reference.device)->type == MCF_TEST)
         for (const End &end : all)
             if (find(end.device)->type == MCF_ROUTER) {
                 settle(end);
@@ -492,13 +493,13 @@ int Design::add(mcf_device_type type, const QPoint &at)
                 d.label = QString("%1 %2").arg(typeName(type)).arg(n);
             }
         }
-    if (type == MCF_TRAFFIC) /* so that others can send to it at once */
+    if (type == MCF_TEST) /* so that others can send to it at once */
         for (const char *kind : {"udp", "tcp"})
             d.listeners.append({kind, QString::number(MCF_TRAFFIC_PORT)});
-    if (type == MCF_HOST || isSimulated(type)) {
+    if (type == MCF_HOST || type == MCF_TEST) {
         Iface i;
         i.name = "int1";
-        if (isSimulated(type))
+        if (type == MCF_TEST)
             i.address = "192.168.0.10/24"; /* until it is linked to a network */
         d.ifaces.append(i);
     }
@@ -572,7 +573,7 @@ QString Design::connect(int a, int b)
         for (const Iface &i : d->ifaces)
             if (end[k].iface.isEmpty() && !i.nat && !linked({d->id, i.name}))
                 end[k].iface = i.name;
-        if (end[k].iface.isEmpty() && (d->type == MCF_HOST || isSimulated(d->type)))
+        if (end[k].iface.isEmpty() && (d->type == MCF_HOST || d->type == MCF_TEST))
             return QObject::tr("%1 already has a link. Use a switch to connect several devices.").arg(d->label);
     }
     for (int k = 0; k < 2; k++) {
@@ -602,7 +603,7 @@ QString Design::connect(int a, int b)
     }
     links.append({next++, {end[0], end[1]}, {}});
 
-    /* Give it addresses: those of a router that was there before, or of an echo
+    /* Give it addresses: those of a router that was there before, or of a test
      * host if no other network uses its subnet, or new ones. */
     const QList<End> all = lan(end[0]);
     if (fresh[0] && fresh[1]) {
@@ -610,7 +611,7 @@ QString Design::connect(int a, int b)
         settle(end[0]);
         return QString();
     }
-    End reference, echo, router;
+    End reference, tester, router;
     for (const End &e : all) {
         bool isNew = (e == end[0] && fresh[0]) || (e == end[1] && fresh[1]);
         mcf_device_type type = find(e.device)->type;
@@ -618,22 +619,22 @@ QString Design::connect(int a, int b)
             router = e;
         else if (type == MCF_ROUTER && !reference.device)
             reference = e;
-        else if (isSimulated(type) && !echo.device)
-            echo = e;
+        else if (type == MCF_TEST && !tester.device)
+            tester = e;
     }
     bool direct = find(a)->type == MCF_ROUTER && find(b)->type == MCF_ROUTER;
     if (router.device && !dhcpFor(router))
         iface(router)->dhcp = !reference.device && !direct;
-    if (!reference.device && echo.device) {
+    if (!reference.device && tester.device) {
         quint32 ip, other;
         int prefix, otherPrefix;
-        bool used = !readAddress(iface(echo)->address, &ip, &prefix);
+        bool used = !readAddress(iface(tester)->address, &ip, &prefix);
         for (const Device &d : std::as_const(devices))
             for (const Iface &i : d.ifaces)
                 if (!used && d.type == MCF_ROUTER && readAddress(i.address, &other, &otherPrefix))
                     used = !((ip ^ other) & maskOf(qMin(prefix, otherPrefix)));
         if (!used || !router.device)
-            reference = echo;
+            reference = tester;
     }
     if (!reference.device && router.device) {
         iface(router)->address = freeSubnet(24);

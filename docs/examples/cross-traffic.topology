@@ -1,6 +1,6 @@
 # A video of a steady speed and a TCP download share one slow link. The download
 # finds out by itself how much the video leaves.
-# Nothing is sent until it is started: in the window of a traffic host, or with
+# Nothing is sent until it is started: in the window of a test host, or with
 #   mcfabric-cli traffic start cross-traffic
 [global]
 version=1
@@ -27,7 +27,7 @@ client|Client
 server|Server
 -iface|int1
 
-[traffic-hosts]
+[test-hosts]
 video|Video
 -iface|int1|address=10.0.1.20/24
 -send|film|sink|udp|rate=5mbps|port=5001

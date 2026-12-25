@@ -40,7 +40,7 @@ typedef struct {
 
 typedef struct { uint32_t ip; int port, iface; } dns_client;
 
-/* A ping to a router or echo host that arrives in pieces. */
+/* A ping to a router or test host that arrives in pieces. */
 typedef struct {
     int used, busy, device;
     uint32_t source, dest, id;
@@ -298,8 +298,7 @@ static int own_address(const mcf_fabric *f, int device, uint32_t ip)
     return 0;
 }
 
-/* An echo host, or a traffic host, which is one too. */
-static int is_echo(const mcf_fabric *f, int device) { return mcf_is_simulated(f->t, device); }
+static int is_test(const mcf_fabric *f, int device) { return f->t->devices[device].type == MCF_TEST; }
 
 /* The port that a TCP probe comes from. Each has its own. */
 static uint16_t probe_port(const mcf_fabric *f) { return (uint16_t)(PROBE_PORTS + f->probe_number % 16384); }
@@ -313,7 +312,7 @@ static void answer_probe(mcf_fabric *f, int device, mcf_probe_state state, int c
     int same = f->probe_port ? protocol == MCF_TCP && mcf_get16(sent) == probe_port(f) && mcf_get16(sent + 2) == f->probe_port &&
                                    mcf_get32(sent + 4) == probe_sequence(f)
                              : protocol == MCF_ICMP && mcf_get16(sent + 4) == PROBE_ID && mcf_get16(sent + 6) == f->probe_number;
-    /* Echo hosts and routers say that a port is closed with an ICMP message. */
+    /* Test hosts and routers say that a port is closed with an ICMP message. */
     if (f->probe_port && state == MCF_PROBE_UNREACHABLE && code == 3 && from == to)
         state = MCF_PROBE_REFUSED;
     if (f->probe.state == MCF_PROBE_WAITING && device == f->probe_device && to == f->probe_to && same)
@@ -556,7 +555,7 @@ static void rewrite_address(uint8_t *p, size_t n, size_t offset, uint32_t ip)
 static int find_exit(const mcf_fabric *f, int device, uint32_t source, mcf_route *way)
 {
     int i = mcf_routing_find(f->routing, device, source).iface;
-    if (i < 0 || is_echo(f, device))
+    if (i < 0 || is_test(f, device))
         return -1;
     if (is_backbone(f, device))
         return f->t->ifaces[i].nat ? device : -1;
@@ -766,7 +765,7 @@ static void router_frame(mcf_fabric *f, int iface, const uint8_t *frame, size_t 
         return;
     memcpy(p, frame, n);
     uint32_t source = mcf_get32(p + 26), dest = mcf_get32(p + 30);
-    if (is_echo(f, i->device)) {
+    if (is_test(f, i->device)) {
         if (for_me && dest == i->address && source && source >> 28 != 14)
             to_router(f, i->device, iface, p, n);
     } else if (dest == 0xFFFFFFFFu || dest == (i->address | ~i->mask))
@@ -796,8 +795,7 @@ static void arrive(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
         break;
     case MCF_ROUTER:
     case MCF_BACKBONE:
-    case MCF_ECHO:
-    case MCF_TRAFFIC:
+    case MCF_TEST:
         router_frame(f, iface, frame, n);
         break;
     case MCF_HOST:
@@ -871,7 +869,7 @@ mcf_fabric *mcf_fabric_new(const mcf_topology *t, const mcf_fabric_callbacks *ca
     for (int i = 0; i < t->device_count; i++) {
         if (mcf_is_switch(t, i) && !(f->switches[i] = calloc(1, sizeof(switch_state))))
             goto fail;
-        if ((mcf_is_router(t, i) || is_echo(f, i)) && !(f->routers[i] = calloc(1, sizeof(router_state))))
+        if ((mcf_is_router(t, i) || is_test(f, i)) && !(f->routers[i] = calloc(1, sizeof(router_state))))
             goto fail;
     }
     for (int i = 0; i < t->iface_count; i++) {
@@ -1045,7 +1043,7 @@ void mcf_fabric_tick(mcf_fabric *f, int64_t now_ns)
 static int source_iface(const mcf_fabric *f, int device, uint32_t dest)
 {
     mcf_route way = mcf_routing_find(f->routing, device, dest);
-    if (way.iface < 0 && !is_echo(f, device))
+    if (way.iface < 0 && !is_test(f, device))
         mcf_routing_exit(f->routing, device, &way);
     for (int i = 0; way.iface < 0 && i < f->t->iface_count; i++)
         if (f->t->ifaces[i].device == device && f->t->ifaces[i].address)
@@ -1094,7 +1092,7 @@ void mcf_fabric_unplugged(mcf_fabric *f, int iface)
     f->hosts[iface].ip = f->hosts[iface].own_ip = 0;
 }
 
-/* The interface of a router, echo host or region whose network has this address,
+/* The interface of a router, test host or region whose network has this address,
  * among those connected to 'iface', or -1. */
 static int around(const mcf_fabric *f, int iface, uint32_t ip)
 {

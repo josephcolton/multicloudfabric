@@ -39,7 +39,7 @@ typedef struct {
     uint64_t frames_in, frames_out; /* from and to the host */
 } mcf_host_status;
 
-/* The answer to one ping or TCP ping, sent by an echo host or router. */
+/* The answer to one ping or TCP ping, sent by a test host or router. */
 typedef enum { MCF_PROBE_NONE, MCF_PROBE_WAITING, MCF_PROBE_REPLY, MCF_PROBE_EXPIRED,
                MCF_PROBE_UNREACHABLE, MCF_PROBE_REFUSED /* only for TCP: that port is closed */ } mcf_probe_state;
 typedef struct {
@@ -71,20 +71,20 @@ mcf_pipe *mcf_fabric_link(mcf_fabric *f, int from_iface);
 mcf_pipe *mcf_fabric_path(mcf_fabric *f, int from_iface, int to_iface);
 void mcf_fabric_capture(mcf_fabric *f, int iface, int on);
 
-/* Pings an address from an echo host or router, with a time to live as used by
+/* Pings an address from a test host or router, with a time to live as used by
  * traceroute. With a port other than 0, it begins a TCP connection there instead,
  * and gives it up once that is answered. Replaces the probe before it. */
 void mcf_fabric_probe(mcf_fabric *f, int device, uint32_t dest, int ttl, int port, int64_t now);
 mcf_probe mcf_fabric_probe_result(const mcf_fabric *f);
 
-/* The traffic of its traffic hosts. */
+/* The traffic of its test hosts. */
 mcf_traffic *mcf_fabric_traffic(mcf_fabric *f, int64_t now);
 /* Finds the address of a device, interface or region, or reads one. Returns 0 if
  * there is none, or a VM's is not known. */
 uint32_t mcf_fabric_address(const mcf_fabric *f, const char *name);
 
 /* What a device learned from passing frames: which MAC address has an IP address
- * (the ARP table of a router or echo host), or is behind a port (a switch). */
+ * (the ARP table of a router or test host), or is behind a port (a switch). */
 typedef struct {
     int iface;
     uint32_t ip; /* 0 on a switch */

@@ -97,7 +97,7 @@ The longest round trip in the metrics file is 407 ms. One run of that delay at 5
 | Capture in the graphical interface | Scripts can do it now. |
 | A signed installer | Windows warns about unsigned programs, and Smart App Control blocks them. Signing needs a certificate, or acceptance by a service for open source projects. |
 | Lab packaging, submission and automatic checks | Belongs with the classroom release. |
-| Drawing cloud backbones | The editor draws routers, switches, hosts and echo hosts. Backbones are for research, which uses topology files. |
+| Drawing cloud backbones | The editor draws routers, switches, hosts and test hosts. Backbones are for research, which uses topology files. |
 | Python API and experiment runner | Scripts can call the command-line tool until then. |
 | Choosing which network adapter NAT uses | The computer's default connection is enough. |
 | Formal comparison with Linux Traffic Control | Needed before publishing results, not before using the tool. |

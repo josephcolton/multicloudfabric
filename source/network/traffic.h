@@ -9,7 +9,7 @@
 #include "topology/topology.h"
 
 /*
- * The traffic that traffic hosts make and take. A stream sends packets at a steady
+ * The traffic that test hosts make and take. A stream sends packets at a steady
  * rate, or with TCP as fast as that finds out, and a listener counts what comes to a port. Nothing is sent or counted
  * until it is started. All sizes are of whole Ethernet frames, as on links, so that
  * a stream of 5 Mbps uses 5 Mbps of a link.
@@ -30,7 +30,7 @@ typedef struct {
     mcf_flow set;
     mcf_flow_state state;
     const char *note; /* what is wrong, or "" */
-    int known;        /* whether what arrives can be counted, as at another traffic host */
+    int known;        /* whether what arrives can be counted, as at another test host */
     uint64_t sent, sent_bytes, received, received_bytes, lost;
     uint64_t delay_us;   /* of all that arrived together: one way, or for ICMP there and back */
     int64_t elapsed_ms;  /* that it has been sending */
@@ -73,7 +73,7 @@ int64_t mcf_traffic_time(mcf_traffic *x, int64_t real);
 void mcf_traffic_run(mcf_traffic *x, int64_t at); /* sends what is due first, at that time */
 void mcf_traffic_tick(mcf_traffic *x, int64_t now); /* a few times a second */
 
-/* Packets to a traffic host. 'l4' is where the part after the IP header begins.
+/* Packets to a test host. 'l4' is where the part after the IP header begins.
  * Returns 1 if it was for a listener or stream. */
 int mcf_traffic_hear(mcf_traffic *x, int device, const uint8_t *p, size_t n, size_t l4, int64_t now);
 /* An ICMP error about a packet it sent, of which 'quoted' has the IP header and 8 bytes more. */

@@ -27,21 +27,21 @@ s2|Switch 2
 s3|Switch 3
 -iface|intX
 
-[echo-hosts]               # These only answer ping and traceroute
-echo1|Echo Host 1
+[test-hosts]               # These answer ping and traceroute
+test1|Test Host 1
 -iface|int1|address=10.0.1.10/24
-echo2|Echo Host 2
+test2|Test Host 2
 -iface|int1|address=10.0.2.10/24
-echo3|Echo Host 3
+test3|Test Host 3
 -iface|int1|address=10.0.3.10/24
 
 [links]
 r1.int1|s1.intX
 r2.int1|s2.intX
 r3.int1|s3.intX
-echo1.int1|s1.intX
-echo2.int1|s2.intX
-echo3.int1|s3.intX
+test1.int1|s1.intX
+test2.int1|s2.intX
+test3.int1|s3.intX
 # With routing=latency, a delay such as |delay=50ms on the first of these sends
 # traffic between Router 1 and Router 2 through Router 3 instead.
 r1.int2|r2.int2

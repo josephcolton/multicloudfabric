@@ -17,7 +17,7 @@ struct FlowTarget {
     QIcon icon;
 };
 
-/* Asks for a stream of a traffic host. 'words' are its fields as in a topology file, such as
+/* Asks for a stream of a test host. 'words' are its fields as in a topology file, such as
  * "web", "sink", "udp", "rate=5mbps"; or none for a new one. 'taken' are the names of others.
  * Returns false if it was cancelled. */
 bool askFlow(QWidget *parent, const QList<FlowTarget> &targets, const QStringList &taken, QStringList *words);

@@ -273,7 +273,7 @@ void TrafficPanel::change(bool old, bool listens)
             taken.append(r.name);
     QList<FlowTarget> targets;
     const mcf_topology &t = *net.topology;
-    for (mcf_device_type type : {MCF_TRAFFIC, MCF_HOST, MCF_ECHO, MCF_ROUTER})
+    for (mcf_device_type type : {MCF_TEST, MCF_HOST, MCF_ROUTER})
         for (int i = 0; i < t.iface_count; i++) {
             const mcf_device &d = t.devices[t.ifaces[i].device];
             const QString name = QString::fromUtf8(d.name);

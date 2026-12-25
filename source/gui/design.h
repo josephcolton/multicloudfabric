@@ -25,7 +25,7 @@ public:
         QString reserved; /* of a host: the address that DHCP keeps for it */
         bool dhcp = false, nat = false;
     };
-    /* What a traffic host sends, with the words of a topology file. */
+    /* What a test host sends, with the words of a topology file. */
     struct Flow {
         int to = 0;     /* the device, whose name is used instead of the one in the words; or 0 */
         QString iface;  /* like ".int1", if it is needed */
@@ -37,7 +37,7 @@ public:
         QString name, label;
         QPoint at; /* its middle */
         QList<Iface> ifaces; /* a switch has none here, since its ports are made as needed */
-        QList<Flow> flows; /* these two are only for traffic hosts */
+        QList<Flow> flows; /* these two are only for test hosts */
         QList<QStringList> listeners; /* such as "udp", "5001" */
     };
     struct End {

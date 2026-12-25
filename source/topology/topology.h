@@ -16,7 +16,7 @@ enum {
 
 /* A backbone is a router with one interface per region. Each region is a switch
  * whose "gateway" port is linked to that interface. */
-typedef enum { MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_REGION, MCF_ECHO, MCF_TRAFFIC } mcf_device_type;
+typedef enum { MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_REGION, MCF_TEST } mcf_device_type;
 
 typedef struct {
     mcf_device_type type;
@@ -29,11 +29,11 @@ typedef struct {
     int lan;          /* the same for all interfaces that share a network */
     char name[MCF_IFACE_NAME];
     int wildcard;     /* intX itself, which is never connected */
-    /* The rest is for routers, backbones, and echo and traffic hosts. Addresses are in host byte order. */
+    /* The rest is for routers, backbones and test hosts. Addresses are in host byte order. */
     int nat, dhcp;
     uint32_t address, mask, first, last;
     uint8_t mac[6];
-    uint32_t gateway; /* of an echo or traffic host, or 0 */
+    uint32_t gateway; /* of a test host, or 0 */
     int region; /* on a backbone: which row and column of 'paths' it uses */
 } mcf_iface;
 
@@ -54,7 +54,7 @@ typedef enum { MCF_FLOW_UDP, MCF_FLOW_ICMP, MCF_FLOW_TCP, MCF_FLOW_TYPES } mcf_f
 typedef enum { MCF_CUBIC, MCF_RENO, MCF_TAHOE, MCF_TCP_KINDS } mcf_tcp_kind; /* how TCP avoids congestion */
 extern const char *const mcf_flow_names[MCF_FLOW_TYPES], *const mcf_tcp_names[MCF_TCP_KINDS]; /* as in files */
 
-/* Packets that a traffic host sends, and a port where it counts them. */
+/* Packets that a test host sends, and a port where it counts them. */
 typedef struct {
     int device;
     char name[24], to[MCF_DEVICE_NAME + MCF_IFACE_NAME]; /* a device, interface or address */
@@ -112,7 +112,6 @@ const char *mcf_flow_problem(const mcf_topology *t, const mcf_flow *s);
 void mcf_flow_format(char *out, size_t size, const mcf_flow *s);
 /* The same for fields such as "udp", "5001". */
 const char *mcf_listener_read(mcf_listener *l, char **field, int count);
-int mcf_is_simulated(const mcf_topology *t, int device); /* an echo host or traffic host */
 int mcf_is_router(const mcf_topology *t, int device); /* a router or backbone */
 int mcf_is_switch(const mcf_topology *t, int device); /* a switch or region */
 void mcf_format_ip(char out[16], uint32_t ip);

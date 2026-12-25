@@ -13,7 +13,7 @@ class QLabel;
 class QPushButton;
 class QTableWidget;
 
-/* What a traffic host sends and counts, and how fast, while the network is on. */
+/* What a test host sends and counts, and how fast, while the network is on. */
 class TrafficPanel : public QWidget {
     Q_OBJECT
 public:

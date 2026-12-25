@@ -33,8 +33,8 @@ QList<Tool> toolsOf(const mcf_device &d)
         return {Tool::Macs};
     if (d.type == MCF_BACKBONE)
         return {Tool::Routes, Tool::Arp};
-    if (d.type == MCF_TRAFFIC)
-        return {Tool::Traffic, Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Routes, Tool::Arp};
+    if (d.type == MCF_TEST)
+        return {Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Traffic, Tool::Routes, Tool::Arp};
     return {Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Routes, Tool::Arp};
 }
 
@@ -73,7 +73,7 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     QFont big = device->font();
     big.setPointSizeF(big.pointSizeF() * 1.3);
     device->setFont(big);
-    for (mcf_device_type type : {MCF_ECHO, MCF_TRAFFIC, MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_REGION})
+    for (mcf_device_type type : {MCF_TEST, MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_BACKBONE, MCF_REGION})
         for (int d = 0; d < topology->device_count; d++)
             if (const mcf_device &x = topology->devices[d]; x.type == type && type == MCF_HOST) {
                 for (int i : hostIfaces(*topology)) /* each has its own VM */
@@ -86,7 +86,7 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     auto *row = new QHBoxLayout(tools);
     row->setContentsMargins(0, 0, 0, 0);
     buttons = new QButtonGroup(this);
-    for (Tool t : {Tool::Traffic, Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Routes, Tool::Arp, Tool::Macs}) {
+    for (Tool t : {Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Traffic, Tool::Routes, Tool::Arp, Tool::Macs}) {
         auto *b = new QToolButton;
         b->setObjectName(toolName(t));
         b->setText(toolText(t));
@@ -248,6 +248,16 @@ QWidget *DeviceDialog::makeTable()
     return page;
 }
 
+/* Whether a test host sends something, or another one sends to it. */
+bool DeviceDialog::hasTraffic(const mcf_device *d) const
+{
+    const mcf_topology &t = *topology;
+    return std::any_of(t.streams, t.streams + t.stream_count, [&](const mcf_flow &flow) {
+        const int to = targetOwner(text(flow.to));
+        return &t.devices[flow.device] == d || (to >= 0 && &t.devices[t.ifaces[to].device] == d);
+    });
+}
+
 QString DeviceDialog::name() const { return device->currentData().toString(); }
 
 const mcf_device *DeviceDialog::current() const
@@ -320,11 +330,11 @@ void DeviceDialog::showDevice()
     for (QAbstractButton *b : buttons->buttons())
         b->setVisible(has.contains(Tool(buttons->id(b))));
     if (!has.isEmpty() && (!picked || !has.contains(tool)))
-        tool = has[0];
+        tool = has.contains(Tool::Traffic) && hasTraffic(d) ? Tool::Traffic : has[0];
     /* Results are from the device before, and it is of little use to ping itself. */
     for (const TestPage &p : {ping, tcp, trace}) {
         p.result->clear();
-        if (!isSimulated(d->type) && d->type != MCF_ROUTER)
+        if (d->type != MCF_TEST && d->type != MCF_ROUTER)
             continue;
         int chosen = p.to->findText(p.to->currentText());
         QString to = p.to->itemData(chosen).toString();
@@ -332,8 +342,8 @@ void DeviceDialog::showDevice()
         if (!itself && p.to->property("chosen").toBool())
             continue;
         p.to->setProperty("chosen", true);
-        /* Another echo host if there is one; or a virtual machine, as only those have open ports. */
-        const mcf_device_type best = p.port ? MCF_HOST : MCF_ECHO;
+        /* Another test host if there is one; or a virtual machine, as only those have open ports. */
+        const mcf_device_type best = p.port ? MCF_HOST : MCF_TEST;
         for (int pass = 0; pass < 2; pass++)
             for (int i = 0; i < p.to->count(); i++) {
                 int owner = targetOwner(p.to->itemData(i).toString());

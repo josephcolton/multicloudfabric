@@ -48,25 +48,14 @@ On a switch, `intX` means "as many ports as needed". Each use in `[links]` creat
 
 Hosts have no address settings, because addressing is configured inside the VM's operating system.
 
-### `[echo-hosts]`
+### `[test-hosts]`
 
-An echo host is a simulated machine for testing the network, which needs no virtual machine. It answers ping and traceroute, and can send them with `mcfabric-cli net ping`, `net tcpping` and `net trace`, or a click on the map in the graphical program. It does nothing else. Routers can send them in the same way.
+A test host is a simulated machine for testing the network, which needs no virtual machine. It answers ping and traceroute, and can send them with `mcfabric-cli net ping`, `net tcpping` and `net trace`, or a click on the map in the graphical program. Routers can send them in the same way. A test host can also send and count bulk traffic, to load a network, to see how other traffic fares beside it, or to test a firewall.
 
-An echo host is written like a host, with one interface that has its address: `-iface|int1|address=10.0.1.10/24`
-
-| Setting | Meaning |
-|---|---|
-| `address=10.0.1.10/24` | Its address. Required. It must be in the subnet of the router on its network, and outside any DHCP range. |
-| `gateway=10.0.1.1` | Where it sends packets for other networks. Default: the router on its network. |
-
-It answers traceroute in its ICMP, UDP and TCP modes. To UDP and TCP it answers "port unreachable", as a computer does when nothing is listening.
-
-### `[traffic-hosts]`
-
-A traffic host is an echo host that can also send and count bulk traffic, to load a network, to see how other traffic fares beside it, or to test a firewall. It is written like an echo host, followed by what it sends and where it listens:
+It is written like a host, with one interface that has its address, followed by what it sends and where it listens, if it does:
 
 ```text
-[traffic-hosts]
+[test-hosts]
 video|Video
 -iface|int1|address=10.0.1.20/24
 -send|film|sink|udp|rate=5mbps|port=5001
@@ -75,6 +64,15 @@ sink|Consumer
 -iface|int1|address=10.0.2.20/24
 -listen|udp|5001
 ```
+
+| Setting of `-iface` | Meaning |
+|---|---|
+| `address=10.0.1.10/24` | Its address. Required. It must be in the subnet of the router on its network, and outside any DHCP range. |
+| `gateway=10.0.1.1` | Where it sends packets for other networks. Default: the router on its network. |
+
+It answers traceroute in its ICMP, UDP and TCP modes. To UDP and TCP it answers "port unreachable" unless it listens at that port, as a computer does when nothing is listening.
+
+Before, there were echo hosts and traffic hosts. Files with `[echo-hosts]` and `[traffic-hosts]` can still be read, and mean the same.
 
 `-send|name|destination|type|settings...` describes a stream. The destination is a device, an interface such as `client.int1`, or an address in this network. Traffic is never sent to the internet. The type is `udp`; `tcp`; or `icmp`, which sends pings, so that the same amount comes back.
 
@@ -100,7 +98,7 @@ TCP begins with slow start: each packet that arrives lets it send two more, unti
 
 Reno and CUBIC use selective acknowledgments, as in Linux, and begin with a window of 10 packets. Tahoe has none and begins with one, as in 1988. If a retransmission is lost too and no later packet shows that, they wait for a timeout and begin anew with one packet. They are written for MCFabric and have been compared with those of Linux, but do not have all of its refinements, such as leaving slow start before the first loss. For measurements to publish, use virtual machines.
 
-A traffic host knows what arrives of a UDP stream only if that goes to another traffic host. Of a TCP stream, it knows this from the acknowledgments. A UDP or ICMP stream begins with one ping, so that the devices on the way know each other's MAC addresses; if nobody answers that, it begins after a second.
+A test host knows what arrives of a UDP stream only if that goes to another test host. Of a TCP stream, it knows this from the acknowledgments. A UDP or ICMP stream begins with one ping, so that the devices on the way know each other's MAC addresses; if nobody answers that, it begins after a second.
 
 ### `[backbones]`
 
@@ -212,7 +210,7 @@ MCFabric uses *locally administered* unicast addresses, which are set aside for 
 
 | Used by | Address | How it is chosen |
 |---|---|---|
-| Routers, echo hosts and region gateways | `02:4D:43:xx:xx:xx` | First three bytes of the SHA-256 hash of `device.interface`, e.g. `r1.int2`, or of the region name |
+| Routers, test hosts and region gateways | `02:4D:43:xx:xx:xx` | First three bytes of the SHA-256 hash of `device.interface`, e.g. `r1.int2`, or of the region name |
 | VMs | `52:54:00:xx:xx:xx` (QEMU's usual prefix) | Random when the VM is created, then saved with the VM |
 
 - A router keeps the same MAC address on every run, on every computer, unless it is renamed. This keeps captures comparable.
@@ -228,7 +226,7 @@ DHCP leases are tracked by MAC address, not by the client ID the guest sends. Cl
 ## Not in version 1
 
 - VLANs.
-- Vegas and BBR for the TCP streams of traffic hosts.
+- Vegas and BBR for the TCP streams of test hosts.
 
 ## Still to be designed
 

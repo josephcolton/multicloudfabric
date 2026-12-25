@@ -248,9 +248,9 @@ private slots:
         Design d;
         auto ip = [&](int device, int n = 0) { return d.find(device)->ifaces.value(n).address; };
         int r1 = d.add(MCF_ROUTER, {100, 100}), s1 = d.add(MCF_SWITCH, {100, 200});
-        int e1 = d.add(MCF_ECHO, {100, 300}), h1 = d.add(MCF_HOST, {300, 300}), r2 = d.add(MCF_ROUTER, {300, 100});
+        int e1 = d.add(MCF_TEST, {100, 300}), h1 = d.add(MCF_HOST, {300, 300}), r2 = d.add(MCF_ROUTER, {300, 100});
         QCOMPARE(d.find(r2)->name, "r2");
-        QCOMPARE(d.find(e1)->label, "Echo Host 1");
+        QCOMPARE(d.find(e1)->label, "Test Host 1");
         for (auto [a, b] : {std::pair(r1, s1), {s1, e1}, {h1, s1}, {r1, r2}})
             QCOMPARE(d.connect(a, b), QString());
         QCOMPARE(ip(r1), "192.168.0.1/24");
@@ -279,8 +279,8 @@ private slots:
         QVERIFY(d.connect(r1, s1).contains("loop"));
         QCOMPARE(d.text(), before);
 
-        /* An echo host linked before its router, whose subnet is already in use. */
-        int s2 = d.add(MCF_SWITCH, {300, 200}), e2 = d.add(MCF_ECHO, {500, 300});
+        /* A test host linked before its router, whose subnet is already in use. */
+        int s2 = d.add(MCF_SWITCH, {300, 200}), e2 = d.add(MCF_TEST, {500, 300});
         QCOMPARE(d.connect(s2, e2) + d.connect(s2, r2), QString());
         QCOMPARE(ip(r2, 1), "192.168.1.1/24");
         QCOMPARE(ip(e2), "192.168.1.10/24");
@@ -320,7 +320,7 @@ private slots:
         /* Splitting a network with two routers gives each part its own subnet. */
         Design split;
         int left = split.add(MCF_ROUTER, {}), joint = split.add(MCF_SWITCH, {}), right = split.add(MCF_ROUTER, {}),
-            second = split.add(MCF_SWITCH, {}), friendly = split.add(MCF_ECHO, {});
+            second = split.add(MCF_SWITCH, {}), friendly = split.add(MCF_TEST, {});
         for (auto [a, b] : {std::pair(left, joint), {joint, second}, {second, right}, {second, friendly}})
             QCOMPARE(split.connect(a, b), QString());
         QVERIFY(split.find(right)->ifaces[0].address == "192.168.0.2/24" && !split.find(right)->ifaces[0].dhcp);
@@ -355,7 +355,7 @@ private slots:
         }
         /* Settings that the editor does not show are kept. */
         QByteArray rare = "[global]\nversion=1\nname=X\n[routers]\nr1|R\n-iface|a|address=10.0.0.1/24|dhcp=server|"
-            "range=10.0.0.50-10.0.0.60|mac=02:00:00:00:00:07\n[echo-hosts]\ne|E\n-iface|x|address=10.0.0.9/24|"
+            "range=10.0.0.50-10.0.0.60|mac=02:00:00:00:00:07\n[test-hosts]\ne|E\n-iface|x|address=10.0.0.9/24|"
             "gateway=10.0.0.8\n[links]\nr1.a|e.x|rtt=10ms|queue=300ms|bandwidth=5mbps\n";
         QVERIFY(mcf_topology_parse(t.data(), rare.constData()));
         Design kept = Design::read(rare, *t);
@@ -374,7 +374,7 @@ private slots:
                 auto any = [&] { return x.devices[random.bounded(int(x.devices.size()))].id; };
                 int what = x.devices.size() < 3 ? 0 : random.bounded(20);
                 if (what < 5) {
-                    static const mcf_device_type types[] = {MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_ECHO};
+                    static const mcf_device_type types[] = {MCF_ROUTER, MCF_SWITCH, MCF_HOST, MCF_TEST};
                     x.add(types[random.bounded(4)], {int(random.bounded(900)), int(random.bounded(900))});
                 } else if (what < 15) {
                     x.connect(any(), any());
@@ -443,7 +443,7 @@ private slots:
         drop(MCF_ROUTER, router);
         drop(MCF_ROUTER, other);
         drop(MCF_SWITCH, sw);
-        drop(MCF_ECHO, echo);
+        drop(MCF_TEST, echo);
         press("addHost"); /* it finds its own place */
         QVERIFY(save->isEnabled() && canvas->selected());
         QCOMPARE(find<QLineEdit>(w, "name")->text(), "host1");
@@ -547,7 +547,7 @@ private slots:
         find<QSpinBox>(w, "networkMtu")->setValue(1450);
         QTRY_COMPARE(find<QSpinBox>(w, "networkMtu")->value(), 1450);
         picture(w, "editor-network");
-        for (const char *name : {"addRouter", "addSwitch", "addHost", "addEcho", "link"})
+        for (const char *name : {"addRouter", "addSwitch", "addHost", "addTest", "link"})
             QVERIFY(!find<QPushButton>(w, name)->icon().pixmap(28, 28).isNull());
 
         /* Dragging moves a device, as one step. */
@@ -591,7 +591,7 @@ private slots:
         QVERIFY(said.contains("Save the changes") && w.isVisible());
         answer(QMessageBox::Save, &said);
         press("close");
-        QVERIFY(!w.isVisible() && saves == 2 && !last.text().contains("echo1") && !w.startWanted());
+        QVERIFY(!w.isVisible() && saves == 2 && !last.text().contains("test1") && !w.startWanted());
     }
 
     void library()
@@ -922,7 +922,7 @@ private slots:
         QVERIFY(said.contains("no longer there"));
         QCOMPARE(recent().size(), 2);
 
-        /* A network of echo hosts needs no virtual machines, and can test itself. */
+        /* A network of test hosts needs no virtual machines, and can test itself. */
         w.openNetwork(EXAMPLES "/three-routers.topology");
         QTRY_COMPARE_WITH_TIMEOUT(list->count(), 3, 10000);
         QTRY_VERIFY(list->currentRow() == 2 && find<QAction>(w, "startNet")->isEnabled());
@@ -953,9 +953,9 @@ private slots:
             auto *ping = find<QPushButton>(*d, "pingGo");
             auto *to = find<QComboBox>(*d, "pingTo");
             QCOMPARE(find<QComboBox>(*d, "device")->count(), 10); /* every device */
-            QCOMPARE(find<QComboBox>(*d, "device")->currentText(), "Echo Host 1");
+            QCOMPARE(find<QComboBox>(*d, "device")->currentText(), "Test Host 1");
             QVERIFY(find<QToolButton>(*d, "ping")->isChecked() && !find<QToolButton>(*d, "mac")->isVisible());
-            QCOMPARE(to->currentText(), "Echo Host 2 (10.0.2.10)");
+            QCOMPARE(to->currentText(), "Test Host 2 (10.0.2.10)");
             QTest::mouseClick(ping, Qt::LeftButton);
             QTRY_VERIFY_WITH_TIMEOUT(ping->isEnabled(), 10000);
             QCOMPARE(result->toPlainText().count("Reply from 10.0.2.10"), 4);
@@ -964,7 +964,7 @@ private slots:
             QVERIFY(!ping->isVisible());
             result = find<QPlainTextEdit>(*d, "traceResult");
             to = find<QComboBox>(*d, "traceTo");
-            QCOMPARE(to->currentText(), "Echo Host 2 (10.0.2.10)");
+            QCOMPARE(to->currentText(), "Test Host 2 (10.0.2.10)");
             QTest::mouseClick(find<QPushButton>(*d, "traceGo"), Qt::LeftButton);
             QTRY_VERIFY_WITH_TIMEOUT(ping->isEnabled(), 10000);
             QVERIFY(result->toPlainText().contains(QRegularExpression("1  10.0.1.1 .*\n 2  10.0.12.2 .*\n 3  10.0.2.10 ")));
@@ -1001,9 +1001,9 @@ private slots:
             QApplication::sendEvent(map, &event);
             return qobject_cast<QMenu *>(QApplication::activePopupWidget());
         };
-        click("echo3");
+        click("test3");
         auto *tester = w.findChild<DeviceDialog *>();
-        QVERIFY(tester && find<QComboBox>(*tester, "device")->currentText() == "Echo Host 3");
+        QVERIFY(tester && find<QComboBox>(*tester, "device")->currentText() == "Test Host 3");
         auto *table = find<QTableWidget>(*tester, "table");
         auto *clear = find<QPushButton>(*tester, "clear");
         auto cell = [table](int row, int column) {
@@ -1015,7 +1015,7 @@ private slots:
         QCOMPARE(w.findChildren<DeviceDialog *>().size(), 1);
         QCOMPARE(find<QComboBox>(*tester, "device")->currentText(), "Router 1");
         QString target = find<QComboBox>(*tester, "pingTo")->currentText();
-        QVERIFY(target.startsWith("Echo Host "));
+        QVERIFY(target.startsWith("Test Host "));
         QTest::mouseClick(find<QPushButton>(*tester, "pingGo"), Qt::LeftButton);
         QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>(*tester, "pingGo")->isEnabled(), 10000);
         QCOMPARE(find<QPlainTextEdit>(*tester, "pingResult")->toPlainText().count("Reply from "), 4);
@@ -1033,7 +1033,7 @@ private slots:
             QVERIFY(tcpGo->isEnabled() && tcpResult->toPlainText().contains("from 1 to 65535"));
         }
         port->setEditText("443");
-        tcpTo->setCurrentIndex(tcpTo->findText("Echo Host 2", Qt::MatchStartsWith));
+        tcpTo->setCurrentIndex(tcpTo->findText("Test Host 2", Qt::MatchStartsWith));
         QTest::mouseClick(tcpGo, Qt::LeftButton);
         QTRY_VERIFY_WITH_TIMEOUT(tcpGo->isEnabled(), 15000);
         QCOMPARE(tcpResult->toPlainText().count(QRegularExpression("Reply from 10\\.0\\.2\\.10:443 in [0-9.]+ ms: closed")), 4);
@@ -1050,18 +1050,18 @@ private slots:
         use("arp");
         QTRY_VERIFY(table->columnCount() == 5 && table->rowCount() > 0);
         QVERIFY(clear->isVisible() && cell(0, 0).startsWith("10.0.1") && cell(0, 1).startsWith("02:4d:43:"));
-        QVERIFY(cell(0, 2).startsWith("Echo Host") || cell(0, 2).startsWith("Router"));
+        QVERIFY(cell(0, 2).startsWith("Test Host") || cell(0, 2).startsWith("Router"));
         picture(*tester, "device-arp");
         QTest::mouseClick(clear, Qt::LeftButton);
         QTRY_COMPARE(table->rowCount(), 0);
         QVERIFY(find<QLabel>(*tester, "state")->text().startsWith("Empty"));
         /* The same table of another device, which updates by itself. */
-        click("echo1");
+        click("test1");
         QVERIFY(find<QToolButton>(*tester, "arp")->isChecked());
         QTest::mouseClick(clear, Qt::LeftButton);
         QTRY_VERIFY(find<QLabel>(*tester, "state")->text().startsWith("Empty") && !table->rowCount());
         const auto keep = [](void *, const char *) { return 1; };
-        QVERIFY(mcf_lab_test(&manager, "three-routers", "echo1", "10.0.2.10", MCF_PING, 0, keep, nullptr));
+        QVERIFY(mcf_lab_test(&manager, "three-routers", "test1", "10.0.2.10", MCF_PING, 0, keep, nullptr));
         QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 1, 10000);
         QCOMPARE(cell(0, 0) + cell(0, 2), "10.0.1.1Router 1");
         /* A switch has one table, and a host none. */
@@ -1069,7 +1069,7 @@ private slots:
         QVERIFY(find<QToolButton>(*tester, "mac")->isChecked() && !find<QToolButton>(*tester, "ping")->isVisible());
         QTRY_VERIFY(table->columnCount() == 4 && table->rowCount() == 2);
         QStringList seen{cell(0, 2), cell(1, 2)};
-        QVERIFY(seen.contains("Router 1") && seen.contains("Echo Host 1") && cell(0, 0) != cell(1, 0));
+        QVERIFY(seen.contains("Router 1") && seen.contains("Test Host 1") && cell(0, 0) != cell(1, 0));
         picture(*tester, "device-mac");
         QTest::mouseClick(clear, Qt::LeftButton);
         QTRY_COMPARE(table->rowCount(), 0);
@@ -1214,7 +1214,7 @@ private slots:
         QTest::mouseClick(cable, Qt::LeftButton);
         QTRY_COMPARE(now(), "down");
         QTRY_VERIFY(find<QLabel>(*linker, "linkState")->text().contains("unplugged") && !delay->isEnabled() && cable->isEnabled());
-        QVERIFY(!mcf_lab_test(&manager, "three-routers", "echo1", "10.0.1.1", MCF_TRACE, 0, noLine, nullptr));
+        QVERIFY(!mcf_lab_test(&manager, "three-routers", "test1", "10.0.1.1", MCF_TRACE, 0, noLine, nullptr));
         picture(*linker, "link-unplugged");
         QTest::mouseClick(cable, Qt::LeftButton);
         QTRY_COMPARE(now(), "delay=25ms bandwidth=10mbps mtu=1300");
@@ -1232,7 +1232,7 @@ private slots:
         QSettings().setValue("recordingFolder", tapes.path());
         QTest::mouseClick(record, Qt::LeftButton);
         QTRY_VERIFY(find<QLabel>(*linker, "recorded")->text().contains("Recording: 0 frames"));
-        QVERIFY(mcf_lab_test(&manager, "three-routers", "echo1", "10.0.1.1", MCF_PING, 0, noLine, nullptr));
+        QVERIFY(mcf_lab_test(&manager, "three-routers", "test1", "10.0.1.1", MCF_PING, 0, noLine, nullptr));
         QTRY_VERIFY(!find<QLabel>(*linker, "recorded")->text().contains(": 0 frames"));
         picture(*linker, "link-recording");
         QTest::mouseClick(record, Qt::LeftButton);
@@ -1242,7 +1242,7 @@ private slots:
         QVERIFY(find<QPushButton>(*linker, "openRecording")->isEnabled());
         /* Closing the window ends a recording. One that is full ends by itself. */
         QVERIFY(mcf_lab_request(&manager, "three-routers", ("capture|r2.int1|" + home.filePath("full.pcap") + "|300").toUtf8().constData(), nullptr, nullptr));
-        QVERIFY(mcf_lab_test(&manager, "three-routers", "echo2", "10.0.2.1", MCF_PING, 0, noLine, nullptr));
+        QVERIFY(mcf_lab_test(&manager, "three-routers", "test2", "10.0.2.1", MCF_PING, 0, noLine, nullptr));
         QVERIFY(QFileInfo(home.filePath("full.pcap")).size() < 500);
         QVERIFY(!mcf_lab_request(&manager, "three-routers", "capture|r2.int1", nullptr, nullptr));
         /* The statistics begin when their page is opened, and see what a link does. */
@@ -1260,7 +1260,7 @@ private slots:
         stats->selectRow(limited);
         QTRY_COMPARE(stats->item(limited, 1)->text(), "0 bps");
         QCOMPARE(stats->item(limited, 3)->text(), "-"); /* no frames, no latency */
-        QVERIFY(mcf_lab_test(&manager, "three-routers", "echo1", "10.0.1.1", MCF_PING, 0, noLine, nullptr));
+        QVERIFY(mcf_lab_test(&manager, "three-routers", "test1", "10.0.1.1", MCF_PING, 0, noLine, nullptr));
         QTRY_VERIFY(stats->item(limited, 3)->text().startsWith("2") && stats->item(limited, 3)->text().endsWith(" ms"));
         QVERIFY(stats->item(limited, 1)->text() != "0 bps" && stats->item(limited, 2)->text().endsWith("%"));
         QTRY_VERIFY(find<QWidget>(*find<QWidget>(w, "statsGraphs"), "traffic")->accessibleDescription().contains("highest"));
@@ -1312,11 +1312,11 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!busy->isVisible(), 10000);
         QVERIFY(find<QLabel>(*linker, "linkCounts")->text().contains("too busy to take")); /* what happened stays */
         /* The right button has a menu, also at a switch. */
-        QMenu *menu = menuAt("echo2");
-        QVERIFY(menu && menu->actions()[0]->text() == "Ping..." && menu->actions()[1]->text() == "TCP ping..." && menu->actions()[3]->text() == "Routing table...");
-        menu->actions()[3]->trigger();
+        QMenu *menu = menuAt("test2");
+        QVERIFY(menu && menu->actions()[0]->text() == "Ping..." && menu->actions()[1]->text() == "TCP ping..." && menu->actions()[3]->text() == "Traffic..." && menu->actions()[4]->text() == "Routing table...");
+        menu->actions()[4]->trigger();
         menu->close();
-        QCOMPARE(find<QComboBox>(*tester, "device")->currentText(), "Echo Host 2");
+        QCOMPARE(find<QComboBox>(*tester, "device")->currentText(), "Test Host 2");
         QTRY_COMPARE(table->rowCount(), 2);
         QCOMPARE(cell(1, 0) + cell(1, 1) + cell(1, 3), "0.0.0.0/0 (everything else)10.0.2.1 (Router 2)-");
         menu = menuAt("s1");
@@ -1346,14 +1346,14 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "startNet")->isEnabled(), 15000);
         tester->close();
         QTRY_VERIFY(!w.findChild<DeviceDialog *>());
-        click("echo3");
+        click("test3");
         QVERIFY(QToolTip::text().contains("Double-click") && find<QAction>(w, "startNet")->isEnabled());
-        menu = menuAt("echo3");
-        QVERIFY(menu && menu->actions()[0]->text() == "Turn on and open Echo Host 3...");
+        menu = menuAt("test3");
+        QVERIFY(menu && menu->actions()[0]->text() == "Turn on and open Test Host 3...");
         menu->close();
-        QTest::mouseDClick(map, Qt::LeftButton, {}, spot("echo3"));
+        QTest::mouseDClick(map, Qt::LeftButton, {}, spot("test3"));
         QTRY_VERIFY_WITH_TIMEOUT(w.findChild<DeviceDialog *>(), 15000);
-        QCOMPARE(find<QComboBox>(*w.findChild<DeviceDialog *>(), "device")->currentText(), "Echo Host 3");
+        QCOMPARE(find<QComboBox>(*w.findChild<DeviceDialog *>(), "device")->currentText(), "Test Host 3");
         /* Editing a network that is on turns it off first. */
         edited = false;
         QTimer::singleShot(0, [&] { answer(QMessageBox::Yes, &said); });
@@ -1384,7 +1384,7 @@ private slots:
         QVERIFY(find<QPushButton>(w, "openFirst")->isVisible());
     }
 
-    /* Traffic hosts, in the editor and while their network is on. */
+    /* Test hosts, in the editor and while their network is on. */
     void traffic()
     {
         /* What the form asks for; 'fill' changes it first. */
@@ -1404,12 +1404,12 @@ private slots:
         /* Renaming a device takes the traffic to it along, and removing it ends that. */
         auto t = QSharedPointer<mcf_topology>::create();
         Design d;
-        const int s1 = d.add(MCF_SWITCH, {100, 100}), a = d.add(MCF_TRAFFIC, {100, 200}), b = d.add(MCF_TRAFFIC, {300, 200}), h = d.add(MCF_HOST, {500, 200});
+        const int s1 = d.add(MCF_SWITCH, {100, 100}), a = d.add(MCF_TEST, {100, 200}), b = d.add(MCF_TEST, {300, 200}), h = d.add(MCF_HOST, {500, 200});
         for (int x : {a, b, h})
             QCOMPARE(d.connect(s1, x), QString());
         QVERIFY(d.find(a)->ifaces[0].address != d.find(b)->ifaces[0].address);
-        QCOMPARE(d.find(a)->label, "Traffic Host 1");
-        d.find(a)->flows = {d.flow({"one", "traffic2", "udp", "rate=2mbps"}), d.flow({"two", "host1.int1", "icmp"}), d.flow({"three", "192.168.0.77", "udp"})};
+        QCOMPARE(d.find(a)->label, "Test Host 1");
+        d.find(a)->flows = {d.flow({"one", "test2", "udp", "rate=2mbps"}), d.flow({"two", "host1.int1", "icmp"}), d.flow({"three", "192.168.0.77", "udp"})};
         QCOMPARE(check(d, t.data()), QString());
         QVERIFY(t->stream_count == 3 && t->listener_count == 4);
         d.find(b)->name = "sink";
@@ -1421,13 +1421,22 @@ private slots:
         QVERIFY(d.find(a)->flows.size() == 2 && !d.text().contains("|two|"));
         QCOMPARE(check(d, t.data()), QString());
 
+        /* Files from before there were test hosts, and what is saved then. */
+        const QByteArray old = "[global]\nversion=1\n[echo-hosts]\na|A\n-iface|int1|address=10.0.0.1/24\n[traffic-hosts]\nb|B\n"
+                               "-iface|int1|address=10.0.0.2/24\n-send|x|a|udp\n[links]\na.int1|b.int1\n";
+        QVERIFY(mcf_topology_parse(t.data(), old.constData()));
+        const Design modern = Design::read(old, *t);
+        QVERIFY(modern.devices[0].type == MCF_TEST && modern.devices[1].type == MCF_TEST && modern.devices[1].flows.size() == 1);
+        QVERIFY(modern.text().count("-hosts]") == 1 && modern.text().contains("[test-hosts]\na|A\n"));
+        QCOMPARE(check(modern, t.data()), QString());
+
         /* The editor's panel has a box for each. */
         NetworkEditor e("my-net", d, {}, [](const Design &, const Design &) { return QString(); });
         e.show();
         find<NetworkCanvas>(e, "canvas")->select(a);
         QTRY_VERIFY(e.findChild<QToolButton *>("flow-one"));
         form("flowForm", [this](QDialog &f) {
-            QVERIFY(find<QComboBox>(f, "flowTo")->findText("Traffic Host 2") >= 0 && find<QComboBox>(f, "flowTo")->findText("Traffic Host 1") < 0);
+            QVERIFY(find<QComboBox>(f, "flowTo")->findText("Test Host 2") >= 0 && find<QComboBox>(f, "flowTo")->findText("Test Host 1") < 0);
             QCOMPARE(find<QLineEdit>(f, "flowName")->text(), "stream1");
             find<QDoubleSpinBox>(f, "flowRate")->setValue(0.5);
             find<QDoubleSpinBox>(f, "flowTotal")->setValue(12.5);
@@ -1436,7 +1445,7 @@ private slots:
         });
         QTest::mouseClick(find<QPushButton>(e, "addFlow"), Qt::LeftButton);
         QTRY_VERIFY(e.findChild<QToolButton *>("flow-stream1"));
-        QCOMPARE(find<QToolButton>(e, "flow-stream1")->text(), "UDP to Traffic Host 2, port 5001, 500 kbps, 12.5 MB in total");
+        QCOMPARE(find<QToolButton>(e, "flow-stream1")->text(), "UDP to Test Host 2, port 5001, 500 kbps, 12.5 MB in total");
         find<QToolButton>(e, "flow-stream1")->setChecked(true);
         picture(e, "editor-traffic");
         form("flowForm", [this](QDialog &f) {
@@ -1445,7 +1454,7 @@ private slots:
             QVERIFY(!find<QSpinBox>(f, "flowPort")->isEnabled());
         });
         QTest::mouseClick(find<QPushButton>(e, "change-flow-stream1"), Qt::LeftButton);
-        QTRY_COMPARE(find<QToolButton>(e, "flow-stream1")->text(), "ICMP to Traffic Host 2, 500 kbps, 12.5 MB in total");
+        QTRY_COMPARE(find<QToolButton>(e, "flow-stream1")->text(), "ICMP to Test Host 2, 500 kbps, 12.5 MB in total");
         form("flowForm", [this](QDialog &f) {
             find<QComboBox>(f, "flowKind")->setCurrentIndex(2);
             QVERIFY(find<QDoubleSpinBox>(f, "flowRate")->text() == "as fast as it can" && find<QSpinBox>(f, "flowPort")->isEnabled());
@@ -1453,7 +1462,7 @@ private slots:
             picture(f, "flow-tcp");
         });
         QTest::mouseClick(find<QPushButton>(e, "change-flow-stream1"), Qt::LeftButton);
-        QTRY_COMPARE(find<QToolButton>(e, "flow-stream1")->text(), "TCP Reno to Traffic Host 2, port 5001, as fast as it can, 12.5 MB in total");
+        QTRY_COMPARE(find<QToolButton>(e, "flow-stream1")->text(), "TCP Reno to Test Host 2, port 5001, as fast as it can, 12.5 MB in total");
         form("listenerForm", [this](QDialog &f) {
             find<QComboBox>(f, "flowKind")->setCurrentIndex(1);
             find<QSpinBox>(f, "flowPort")->setValue(8080);
@@ -1521,7 +1530,7 @@ private slots:
         picture(*dialog, "device-consumer");
         QTest::mouseClick(find<QPushButton>(*dialog, "trafficStop"), Qt::LeftButton);
         QTRY_COMPARE(find<QPushButton>(*dialog, "switch-udp/5001")->text(), "Start");
-        /* Its other tools are those of an echo host. */
+        /* Its other tools are those of a test host. */
         dialog->choose(Tool::Routes);
         QTRY_COMPARE(find<QTableWidget>(*dialog, "table")->rowCount(), 2);
         find<QAction>(w, "stopNet")->trigger();

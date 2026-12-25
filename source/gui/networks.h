@@ -39,7 +39,6 @@ QString addressText(uint32_t ip);
 bool readAddress(const QString &text, quint32 *ip, int *prefix);
 /* Whether a link can be changed by itself, unlike that of a region to its backbone. */
 bool isCable(const mcf_topology &t, int link);
-bool isSimulated(mcf_device_type type); /* an echo host or traffic host, which need no VM */
-bool hasEchoHosts(const mcf_topology &t);
+bool hasTestHosts(const mcf_topology &t);
 /* What to call a host: its label, and its interface if it has several. */
 QString hostTitle(const mcf_topology &t, int iface);

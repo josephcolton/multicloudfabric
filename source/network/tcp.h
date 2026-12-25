@@ -8,7 +8,7 @@
 #include "topology/topology.h"
 
 /*
- * A small TCP for traffic hosts. It knows nothing of packets around its own, has no
+ * A small TCP for test hosts. It knows nothing of packets around its own, has no
  * clock, and what it carries is only zeros. A sender (mcf_tcp) opens a connection and
  * sends as fast as its congestion control allows; a sink accepts one, and takes everything.
  *

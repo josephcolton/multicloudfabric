@@ -193,7 +193,7 @@ static void look_up(mcf_traffic *x, stream *s, int64_t now)
         return;
     }
     int device = device_at(x->t, dest);
-    n->known = n->set.type != MCF_FLOW_UDP || (device >= 0 && x->t->devices[device].type == MCF_TRAFFIC);
+    n->known = n->set.type != MCF_FLOW_UDP || (device >= 0 && x->t->devices[device].type == MCF_TEST);
     n->note = "";
     n->state = MCF_STREAM_WAITING;
     s->dest = dest;
