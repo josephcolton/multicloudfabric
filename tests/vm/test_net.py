@@ -252,7 +252,7 @@ def routed():
         assert hashlib.sha256(f.read(SIZE)).hexdigest() in client["internet"]
     assert address_of("server") == "192.168.0.10" and address_of("client") == "192.168.1.100"
     status = cli("net", "status", NET)
-    assert re.search(r"server\.int1\s+Server Machine\s+web1\s+connected", status)
+    assert re.search(r"server\.int1\s+Server Machine\s+web1\s+connected\s+\d+\s+192\.168\.0\.10\n", status)
     step("every check inside the VMs passed")
 
     cli("vm", "stop", "bob")

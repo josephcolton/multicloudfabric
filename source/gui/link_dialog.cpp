@@ -12,7 +12,7 @@
 
 #include "gui/link_form.h"
 
-enum { ReadMs = 1000, PictureSize = 40 };
+enum { ReadMs = 1000, PictureSize = 40, BusyMs = 5000 };
 
 static void keepLine(void *context, char *line)
 {
@@ -59,6 +59,10 @@ LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *par
     counts = new QLabel;
     counts->setObjectName("linkCounts");
     counts->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    busy = new QLabel;
+    busy->setObjectName("linkBusy");
+    busy->setWordWrap(true);
+    busy->hide();
     auto *note = new QLabel(tr("Changes work at once, and last until the network is turned off. To keep them, turn it off "
                                "and use Edit. Routers do not look for other routes after a change. Virtual machines can take half an "
                                "hour to learn a new MTU, or until they restart."));
@@ -82,6 +86,7 @@ LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *par
     layout->addLayout(row);
     layout->addWidget(state);
     layout->addWidget(counts);
+    layout->addWidget(busy);
     layout->addStretch();
     layout->addWidget(note);
     layout->addWidget(close);
@@ -99,6 +104,7 @@ LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget *par
         reading = filled = edited = working = false;
         counts->clear();
         showState();
+        showBusy();
         read();
     };
     connect(link, &QComboBox::currentIndexChanged, this, start);
@@ -120,8 +126,12 @@ bool LinkDialog::display(const NetInfo &now)
         return false;
     if (net.running && !now.running) /* it forgets the changes */
         filled = edited = false;
+    for (auto h = now.hosts.cbegin(); h != now.hosts.cend(); ++h)
+        if (net.hosts.contains(h.key()) && h->missed > net.hosts[h.key()].missed)
+            missing[h.key()].start();
     net = now;
     showState();
+    showBusy();
     return true;
 }
 
@@ -169,6 +179,8 @@ void LinkDialog::read()
             if (f.size() != 7 || f[0] != "link" || (f[1] != here && f[2] != here))
                 continue;
             text.append(tr("%1 to %2: %3 delivered, %4 lost, %5 dropped").arg(f[1], f[2], f[4], f[5], f[6]));
+            if (const quint64 missed = net.hosts.value(f[2]).missed)
+                text.append(tr("    but its virtual machine was too busy to take %1 of them").arg(missed));
             if (f[1] != here)
                 continue;
             down = f[3] == "down";
@@ -195,6 +207,24 @@ void LinkDialog::change(const QStringList &words)
         edited = false;
         read();
     });
+}
+
+/* Says so while a VM at either end misses frames. The link cannot be blamed for those. */
+void LinkDialog::showBusy()
+{
+    QStringList names;
+    const int i = mcf_topology_find(topology.data(), link->currentData().toString().toUtf8().constData());
+    if (net.running && i >= 0 && topology->ifaces[i].link >= 0) {
+        const mcf_link &l = topology->links[topology->ifaces[i].link];
+        for (int end : {l.a, l.b}) {
+            const auto last = missing.constFind(ifaceName(*topology, end));
+            if (last != missing.constEnd() && !last->hasExpired(BusyMs))
+                names.append(hostTitle(*topology, end));
+        }
+    }
+    busy->setVisible(!names.isEmpty());
+    busy->setText(tr("<b>Too busy: %1.</b> The virtual machine cannot take frames as fast as they arrive, and misses "
+                     "some. A speed test now measures this computer, not the link.").arg(names.join(", ").toHtmlEscaped()));
 }
 
 void LinkDialog::showState()

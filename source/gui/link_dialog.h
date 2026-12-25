@@ -4,6 +4,8 @@
 #include <functional>
 
 #include <QDialog>
+#include <QElapsedTimer>
+#include <QMap>
 #include <QSharedPointer>
 #include <QTimer>
 
@@ -30,15 +32,17 @@ private:
     void read();
     void change(const QStringList &words);
     void showState();
+    void showBusy();
 
     mcf_vm_manager manager;
     NetInfo net;
     QSharedPointer<const mcf_topology> topology;
     QComboBox *link; /* the name of one end as data */
     LinkForm *form;
-    QLabel *state, *counts;
+    QLabel *state, *counts, *busy;
     QPushButton *apply, *reset, *cable;
     QTimer timer;
+    QMap<QString, QElapsedTimer> missing; /* since each host's VM last missed frames */
     int asked = 0; /* counts what was chosen or changed, to ignore answers that come too late */
     bool reading = false, filled = false, edited = false, working = false, down = false;
 };
