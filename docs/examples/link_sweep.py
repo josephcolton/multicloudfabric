@@ -75,7 +75,7 @@ p.add_argument("--key", help="the private key file, if it is not one that ssh fi
 p.add_argument("--runs", type=int, default=RUNS)
 p.add_argument("--prepare", default=PREPARE)
 p.add_argument("--test", default=TEST)
-p.add_argument("--condition", action="append", help="such as \"delay=20ms loss=1%%\"; may be repeated")
+p.add_argument("--condition", action="append", help="such as \"delay=20ms loss=1%%\", or \"reset\" for the topology file's settings; may be repeated")
 p.add_argument("--results", help="the folder to make; default: results-DATE-TIME")
 p.add_argument("--cli", default="mcfabric-cli", help="where mcfabric-cli is")
 p.add_argument("--home", help="MCFabric's folder, if it is not the usual one")
