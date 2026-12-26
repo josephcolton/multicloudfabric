@@ -62,7 +62,21 @@ int mcf_vm_start(mcf_vm_manager *m, const char *name, int headless);
  * it waits. With 0 seconds, it asks once and does not wait. */
 int mcf_vm_shutdown(mcf_vm_manager *m, const char *name, unsigned wait_seconds);
 int mcf_vm_stop(mcf_vm_manager *m, const char *name); /* like pulling the plug */
-int mcf_vm_reset(mcf_vm_manager *m, const char *name); /* back to its image */
+int mcf_vm_reset(mcf_vm_manager *m, const char *name); /* back to its image, without its snapshots */
+
+/* A snapshot keeps what was on the disk at some time. It is inside the disk's file, and takes
+ * space only for what is changed later. Settings such as the memory are not part of it. */
+enum { MCF_SNAPSHOT_NAME = 61, MCF_MAX_SNAPSHOTS = 100 };
+typedef struct {
+    char name[MCF_SNAPSHOT_NAME];
+    int64_t when; /* seconds since 1970 */
+} mcf_snapshot;
+/* Lists them, oldest first, also while the VM runs. Returns how many there are, or -1. */
+int mcf_vm_snapshots(mcf_vm_manager *m, const char *name, mcf_snapshot out[MCF_MAX_SNAPSHOTS]);
+/* For the others, the VM must be off. Going back loses everything since, but no snapshots. */
+int mcf_vm_snapshot_take(mcf_vm_manager *m, const char *name, const char *snapshot);
+int mcf_vm_snapshot_restore(mcf_vm_manager *m, const char *name, const char *snapshot);
+int mcf_vm_snapshot_delete(mcf_vm_manager *m, const char *name, const char *snapshot);
 /* Changes where a stopped VM's network cable goes. */
 int mcf_vm_set_net(mcf_vm_manager *m, const char *name, const char *net);
 /* Finds the VM, other than 'except', that is connected at a place. */

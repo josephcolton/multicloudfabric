@@ -840,6 +840,87 @@ int mcf_vm_reset(mcf_vm_manager *m, const char *name)
     return ok;
 }
 
+/* --- Snapshots ------------------------------------------------------------- */
+
+/* QEMU also accepts a snapshot's number in place of its name, so a name must not look like one. */
+static int valid_snapshot_name(mcf_vm_manager *m, const char *name)
+{
+    const size_t n = strlen(name);
+    int ok = n > 0 && n < MCF_SNAPSHOT_NAME && isalnum((unsigned char)name[0]) && name[n - 1] != ' ', digits = 1;
+    for (size_t i = 0; i < n; i++) {
+        ok = ok && (unsigned char)name[i] < 128 && (isalnum((unsigned char)name[i]) || strchr(" ._,()-", name[i]));
+        digits = digits && isdigit((unsigned char)name[i]);
+    }
+    return ok && !digits ? 1 : mcf_vm_fail(m, "'%s' is not a valid name for a snapshot: use up to %d letters, digits, spaces "
+                                       "and simple signs, not only digits", name, MCF_SNAPSHOT_NAME - 1);
+}
+
+int mcf_vm_snapshots(mcf_vm_manager *m, const char *name, mcf_snapshot out[MCF_MAX_SNAPSHOTS])
+{
+    enum { LIMIT = 1 << 17 };
+    char path[MCF_PATH];
+    if (!need_qemu(m) || !find_vm(m, name) || !vm_path(m, path, name, "disk.qcow2"))
+        return -1;
+    /* -U: a running VM has the disk open. */
+    const char *argv[] = {m->qemu_img, "info", "-U", "--output=json", "-f", "qcow2", path, NULL};
+    char *output = malloc(LIMIT);
+    int count = 0;
+    if (!output || mcf_run(argv, NULL, output, LIMIT) != 0) {
+        mcf_vm_fail(m, "QEMU cannot read %s: %s", path, output ? output : "no memory");
+        free(output);
+        return -1;
+    }
+    /* One line for each value. The depth tells this disk's own list from those of others below it. */
+    int inside = 0;
+    mcf_snapshot now = {"", 0};
+    for (char *line = strtok(output, "\r\n"); line; line = strtok(NULL, "\r\n")) {
+        const char *text = line + strspn(line, " ");
+        if (!inside) {
+            inside = text - line == 4 && !strncmp(text, "\"snapshots\": [", 14) && !strchr(text, ']');
+        } else if (text - line == 4) {
+            break;
+        } else if (!strncmp(text, "\"name\": \"", 9)) {
+            snprintf(now.name, sizeof now.name, "%.*s", (int)strcspn(text + 9, "\""), text + 9);
+        } else if (!strncmp(text, "\"date-sec\": ", 12)) {
+            now.when = strtoll(text + 12, NULL, 10);
+        } else if (*text == '}' && count < MCF_MAX_SNAPSHOTS) {
+            out[count++] = now;
+        }
+    }
+    free(output);
+    return count;
+}
+
+/* Does something to a disk with one snapshot, which must exist or not. */
+static int change_snapshot(mcf_vm_manager *m, const char *name, const char *snapshot, const char *option)
+{
+    char path[MCF_PATH], output[4096];
+    if (!valid_snapshot_name(m, snapshot) || !need_qemu(m) || !find_vm(m, name))
+        return 0;
+    mcf_snapshot *all = malloc(MCF_MAX_SNAPSHOTS * sizeof *all);
+    mcf_lock *lock = all ? lock_vm(m, name) : NULL;
+    const int count = lock && need_stopped(m, name) ? mcf_vm_snapshots(m, name, all) : -1, take = option[1] == 'c';
+    int found = 0, ok = count >= 0;
+    for (int i = 0; i < count; i++)
+        found |= !strcmp(all[i].name, snapshot);
+    if (ok && found == take)
+        ok = mcf_vm_fail(m, take ? "'%s' already has a snapshot named '%s'" : "'%s' has no snapshot named '%s'", name, snapshot);
+    if (ok && take && count == MCF_MAX_SNAPSHOTS)
+        ok = mcf_vm_fail(m, "'%s' has %d snapshots already; delete one first", name, count);
+    if (ok) {
+        const char *argv[] = {m->qemu_img, "snapshot", option, snapshot, path, NULL};
+        ok = vm_path(m, path, name, "disk.qcow2") &&
+             (mcf_run(argv, NULL, output, sizeof output) == 0 || mcf_vm_fail(m, "QEMU refused: %s", output));
+    }
+    mcf_lock_release(lock);
+    free(all);
+    return ok;
+}
+
+int mcf_vm_snapshot_take(mcf_vm_manager *m, const char *name, const char *snapshot) { return change_snapshot(m, name, snapshot, "-c"); }
+int mcf_vm_snapshot_restore(mcf_vm_manager *m, const char *name, const char *snapshot) { return change_snapshot(m, name, snapshot, "-a"); }
+int mcf_vm_snapshot_delete(mcf_vm_manager *m, const char *name, const char *snapshot) { return change_snapshot(m, name, snapshot, "-d"); }
+
 typedef struct { mcf_vm_manager *m; const char *name, *net; char other[MCF_NAME]; } net_search;
 
 static void compare_net(const char *name, void *context)

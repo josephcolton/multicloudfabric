@@ -47,6 +47,7 @@ bool vmAllows(const VmInfo &vm, bool busy, VmAction action)
     case VmAction::ShutDown: return good && vm.state == MCF_VM_RUNNING;
     case VmAction::PowerOff: return good && !off;
     case VmAction::Eject: return good && off && vm.settings.iso[0];
+    case VmAction::Snapshots: return good;
     case VmAction::Reset: return good && off && vm.settings.base[0];
     case VmAction::Delete: return !busy && off; /* also when it is damaged */
     }

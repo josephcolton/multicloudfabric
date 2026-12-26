@@ -21,7 +21,7 @@ struct VmInfo {
 
 /* What can be done with a VM, and whether it can be now. 'busy': something is
  * being done with it already. */
-enum class VmAction { Start, ShutDown, PowerOff, Settings, Eject, Image, Reset, Delete };
+enum class VmAction { Start, ShutDown, PowerOff, Settings, Eject, Snapshots, Image, Reset, Delete };
 bool vmAllows(const VmInfo &vm, bool busy, VmAction action);
 QString gigabytes(unsigned megabytes);
 

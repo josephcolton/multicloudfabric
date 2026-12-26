@@ -29,6 +29,7 @@ class LinkDialog;
 class LinkStats;
 enum class Tool;
 class NetworkPage;
+class SnapshotDialog;
 class StatsPage;
 
 /* The virtual machines and networks, and what can be done with them. */
@@ -79,6 +80,7 @@ private:
     void editSettings(QString name);
     void ejectInstaller(QString name);
     void saveImage(QString name);
+    void showSnapshots(const QString &name);
     void resetVm(QString name);
     void deleteVm(QString name);
     void doVm(VmAction action, const QString &name); /* one of these, if it is possible now */
@@ -128,6 +130,7 @@ private:
     EgressLive *costList; /* in that */
     QPointer<LinkDialog> linker; /* the same */
     QPointer<EventsDialog> timed; /* the same */
+    QPointer<SnapshotDialog> snapshots; /* the same */
     QTabWidget *tabs;
     NetworkPage *networkPage;
     StatsPage *statsPage;
@@ -139,7 +142,7 @@ private:
     QLabel *title, *facts, *advice, *problems, *where;
     QPushButton *installed;
     QAction *newAction, *startAction, *shutDownAction, *powerOffAction, *settingsAction,
-            *ejectAction, *imageAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction,
+            *ejectAction, *snapshotsAction, *imageAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction,
             *editNetAction, *exportNetAction, *eventsAction,
             *startNetAction, *startVmsAction, *shutDownVmsAction, *stopNetAction, *deleteNetAction;
 };
