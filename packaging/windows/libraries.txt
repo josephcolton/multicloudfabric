@@ -1,6 +1,7 @@
 # The libraries in the Windows installer:
 # file name (regular expression)|name|MSYS2 version|license|where its license is, in share
-# Update the versions when the libraries are updated.
+# Update the versions when the libraries are updated. They are not used when all libraries
+# come from one MSYS2, as in CI: then its package manager tells the versions.
 Qt6.*.dll|qt6-base|6.10.1-3|LGPL-3.0|licenses/qt6-base
 libb2-1.dll|libb2|0.98.1-3|CC0|licenses/libb2
 libbrotli.*.dll|brotli|1.2.0-1|MIT|licenses/brotli
@@ -13,7 +14,7 @@ libglib-2.0-0.dll|glib2|2.88.0-1|LGPL-2.1-or-later|licenses/glib2
 libgraphite2.dll|graphite2|1.3.14-3|LGPL-2.1-or-later|licenses/graphite2
 libharfbuzz-0.dll|harfbuzz|13.2.1-1|MIT|licenses/harfbuzz
 libiconv-2.dll|libiconv|1.19-1|LGPL-2.1-or-later|licenses/libiconv
-libicu.*.dll|icu|78.2-1|ICU|icu/78.2/LICENSE
+libicu.*.dll|icu|78.2-1|ICU|icu/*/LICENSE
 libintl-8.dll|gettext-runtime|1.0-1|LGPL-2.1-or-later|licenses/gettext-runtime
 libmd4c.dll|md4c|0.5.2-1|MIT|licenses/md4c
 libpcre2-.*.dll|pcre2|10.47-1|BSD-3-Clause|licenses/pcre2
