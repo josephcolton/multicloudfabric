@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(mcfabric VERSION 0.0.1 LANGUAGES C)
+project(mcfabric VERSION 0.1.0 LANGUAGES C)
 if(WIN32)
   enable_language(RC)
   set(platform windows)

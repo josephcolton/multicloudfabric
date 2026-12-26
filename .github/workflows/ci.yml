@@ -1,9 +1,11 @@
-# Builds MCFabric and runs the tests that need no virtual machines.
+# Builds MCFabric, runs the tests that need no virtual machines, and makes the Windows
+# installer. A tag such as v0.1.0 also makes a draft release.
 name: CI
 
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
 permissions:
@@ -54,6 +56,7 @@ jobs:
             mingw-w64-ucrt-x86_64-libslirp
             mingw-w64-ucrt-x86_64-qt6-base
             mingw-w64-ucrt-x86_64-qemu
+            mingw-w64-ucrt-x86_64-nsis
       # The mingw preset names folders of the development computer.
       - name: Build
         run: |
@@ -64,3 +67,40 @@ jobs:
           qemu-img --version # the test of the graphical program needs both of these
           qemu-system-x86_64 --version
           ctest --test-dir build/ci --output-on-failure -j 4
+      - name: Make the installer
+        run: cmake --build build/ci --target installer
+      - name: Test the installer
+        shell: pwsh # MSYS2's own Python writes paths differently from Windows
+        run: python tests/package/test_installer.py build/ci
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: build/ci/MCFabric-*-setup.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+      - name: Make a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          installer="MCFabric-${TAG#v}-setup.exe"
+          if [ ! -f "$installer" ]; then
+            echo "::error::The tag $TAG does not match the version in CMakeLists.txt: $(ls)"
+            exit 1
+          fi
+          sha256sum "$installer" > "$installer.sha256"
+          gh release create "$TAG" --draft --verify-tag --title "MCFabric ${TAG#v}" --generate-notes \
+            "$installer" "$installer.sha256"
