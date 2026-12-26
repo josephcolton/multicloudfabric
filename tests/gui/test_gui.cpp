@@ -2455,6 +2455,167 @@ private slots:
         QTRY_VERIFY(!page->selected());
     }
 
+    void vlans()
+    {
+        auto t = QSharedPointer<mcf_topology>::create();
+        QVERIFY(mcf_topology_load(t.data(), EXAMPLES "/vlans.topology"));
+        QFile file(EXAMPLES "/vlans.topology");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const Design example = Design::read(QString::fromUtf8(file.readAll()), *t);
+        QCOMPARE(check(example, t.data()), QString());
+        QCOMPARE(example.vlansInUse(), QList<int>({10, 20}));
+        const QByteArray text = example.text();
+        QVERIFY(text.contains("-iface|int1\n-iface|int1.10|address=10.0.10.1/24|dhcp=server\n") && text.contains("s1.intX|s2.intX|trunk=10,20\n"));
+
+        /* One switch, two test hosts and a router. Everybody gets addresses that fit when VLANs change. */
+        Design d;
+        d.title = "Mine";
+        const int r = d.add(MCF_ROUTER, {300, 60}), s = d.add(MCF_SWITCH, {300, 180}), a = d.add(MCF_TEST, {150, 300}), b = d.add(MCF_TEST, {450, 300});
+        for (const int other : {r, a, b})
+            QCOMPARE(d.connect(s, other), QString());
+        const int up = d.links[0].id, toA = d.links[1].id, toB = d.links[2].id;
+        const auto address = [&d](int device, const char *iface) { const Design::Iface *i = d.iface({device, iface}); return i ? i->address : QString("none"); };
+        QCOMPARE(address(r, "int1"), "192.168.0.1/24");
+        d.setVlans(toB, "vlan=20");
+        QCOMPARE(check(d, t.data()), QString());
+        QCOMPARE(d.addVlan({r, "int1"}, 20), QString());
+        QCOMPARE(check(d, t.data()), QString());
+        QVERIFY(address(r, "int1.20") == "192.168.1.1/24" && address(b, "int1") == "192.168.1.11/24" && address(a, "int1") == "192.168.0.10/24");
+        QVERIFY(d.findLink(up)->vlans() == "trunk=all" && d.iface({r, "int1.20"})->dhcp);
+        QVERIFY(!d.addVlan({r, "int1"}, 20).isEmpty() && !d.addVlan({r, "int1"}, 1).isEmpty());
+        QCOMPARE(d.addVlan({r, "int1"}, 10), QString());
+        QVERIFY(d.find(r)->ifaces[1].name == "int1.10" && d.find(r)->ifaces[2].name == "int1.20");
+        d.setVlans(toA, "vlan=10");
+        QCOMPARE(address(a, "int1"), "192.168.2.10/24");
+        d.setAddress({r, "int1.10"}, "10.9.0.1/16");
+        QCOMPARE(address(a, "int1"), "10.9.2.10/16");
+        QCOMPARE(check(d, t.data()), QString());
+        d.setVlans(toA, "vlan=20"); /* where Test Host 2 is already */
+        QCOMPARE(check(d, t.data()), QString());
+        QVERIFY(address(a, "int1").startsWith("192.168.1.") && address(a, "int1") != address(b, "int1"));
+
+        /* A second cable for another VLAN is no loop, but in the same one it is. */
+        const int s2 = d.add(MCF_SWITCH, {600, 180});
+        QCOMPARE(d.connect(s, s2), QString());
+        QVERIFY(!d.connect(s, s2).isEmpty());
+        d.setVlans(d.links.last().id, "vlan=10");
+        QCOMPARE(d.connect(s, s2), QString());
+        QCOMPARE(check(d, t.data()), QString());
+        d.setVlans(d.links.last().id, "trunk=1,10");
+        QVERIFY2(d.problem().contains("makes a loop"), qPrintable(d.problem()));
+        d.remove(d.links.last().id);
+
+        /* Costs and rules follow a VLAN's interface. A link takes its VLANs along. */
+        d.setEgress({r, "int1.20"}, QString(), "default", "0.1");
+        d.rules.append(d.rule(r, {"allow", "192.168.1.0/24", "any", "any"}));
+        d.setAddress({r, "int1.20"}, "10.20.0.1/24");
+        QCOMPARE(check(d, t.data()), QString());
+        QVERIFY2(d.text().contains("r1.int1.20|default|0.1\n") && d.text().contains("-rule|allow|10.20.0.0/24|any|any\n"), d.text().constData());
+        d.setVlans(up, "trunk=10");
+        QCOMPARE(check(d, t.data()), QString());
+        QCOMPARE(d.addVlan({r, "int1"}, 30), QString());
+        QCOMPARE(d.findLink(up)->vlans(), "trunk=10,30");
+        d.removeVlan({r, "int1.20"});
+        QVERIFY(d.egress.isEmpty());
+        d.remove(up);
+        QVERIFY(d.find(r)->ifaces.isEmpty());
+        QCOMPARE(check(d, t.data()), QString());
+
+        /* The editor: the same by hand, beginning with a plain network. */
+        Design plain, last;
+        plain.title = "Mine";
+        const int pr = plain.add(MCF_ROUTER, {300, 60}), ps = plain.add(MCF_SWITCH, {300, 180}), pa = plain.add(MCF_TEST, {150, 300}), pb = plain.add(MCF_HOST, {450, 300});
+        for (const int other : {pr, pa, pb})
+            QCOMPARE(plain.connect(ps, other), QString());
+        const auto named = [](const char *start, int id) { return QString("%1-%2").arg(start).arg(id); };
+        {
+            NetworkEditor w("lab", plain, {}, [&](const Design &now, const Design &) { last = now; return QString(); });
+            w.show();
+            auto *canvas = find<NetworkCanvas>(w, "canvas");
+            const auto select = [canvas](int id) {
+                canvas->select(id);
+                emit canvas->selectionChanged();
+            };
+            const QString vlanA = named("vlan", plain.links[1].id), vlanB = named("vlan", plain.links[2].id), upper = named("carries", plain.links[0].id);
+            select(ps);
+            QTRY_VERIFY(w.findChild<QSpinBox *>(vlanA));
+            QVERIFY(!w.findChild<QComboBox *>(named("carries", plain.links[1].id)) && w.findChild<QComboBox *>(upper)); /* a test host has only one */
+            w.findChild<QSpinBox *>(vlanA)->setValue(10);
+            QTRY_COMPARE(w.findChild<QToolButton *>("box-test1")->text(), "Link to Test Host 1  -  VLAN 10");
+            select(plain.links[2].id);
+            QTRY_VERIFY(w.findChild<QSpinBox *>(vlanB));
+            w.findChild<QSpinBox *>(vlanB)->setValue(20);
+            picture(w, "editor-vlan-link");
+            select(pr);
+            QTRY_VERIFY(w.findChild<QSpinBox *>("newVlan-int1"));
+            QCOMPARE(find<QSpinBox>(w, "newVlan-int1")->value(), 10);
+            QTest::mouseClick(find<QPushButton>(w, "addVlan-int1"), Qt::LeftButton);
+            QTRY_VERIFY(w.findChild<QToolButton *>("box-int1.10"));
+            QTRY_COMPARE(find<QSpinBox>(w, "newVlan-int1")->value(), 20);
+            QTest::mouseClick(find<QPushButton>(w, "addVlan-int1"), Qt::LeftButton);
+            QTRY_VERIFY(w.findChild<QToolButton *>("box-int1.20"));
+            QCOMPARE(find<QToolButton>(w, "box-int1.20")->text(), "int1.20  VLAN 20  -  192.168.2.1");
+            picture(w, "editor-vlan-router");
+            auto *carries = w.findChild<QComboBox *>(upper);
+            QCOMPARE(carries->currentIndex(), 1);
+            carries->setCurrentIndex(2);
+            emit carries->activated(2);
+            const QString list = named("vlans", plain.links[0].id);
+            QTRY_VERIFY(w.findChild<QLineEdit *>(list));
+            QCOMPARE(w.findChild<QLineEdit *>(list)->text(), "10, 20");
+            w.findChild<QLineEdit *>(list)->setText("10");
+            emit w.findChild<QLineEdit *>(list)->editingFinished();
+            const auto says = [&w](const QString &text) {
+                const QList<QLabel *> labels = w.findChildren<QLabel *>();
+                return std::any_of(labels.cbegin(), labels.cend(), [&text](const QLabel *l) { return l->text() == text; });
+            };
+            QTRY_VERIFY(says("Not connected: the link of int1 does not carry VLAN 20."));
+            QTest::mouseClick(find<QPushButton>(w, "drop-int1.20"), Qt::LeftButton);
+            QTRY_VERIFY(!w.findChild<QToolButton *>("box-int1.20"));
+            QTest::mouseClick(find<QPushButton>(w, "save"), Qt::LeftButton);
+            QCOMPARE(check(last, t.data()), QString());
+            QVERIFY2(last.text().contains("|trunk=10\n") && last.text().contains("s1.intX|test1.int1|vlan=10\n") && last.text().contains("-iface|int1.10|address=192.168.1.1/24|dhcp=server\n"), last.text().constData());
+            w.close();
+        }
+        {
+            NetworkEditor w("lab", example, {}, [&](const Design &, const Design &) { return QString(); });
+            w.show();
+            picture(w, "editor-vlans");
+            w.close();
+        }
+
+        /* A running network. */
+        QString said;
+        MainWindow w(manager);
+        w.show();
+        w.openNetwork(EXAMPLES "/vlans.topology");
+        auto *page = w.findChild<NetworkPage *>();
+        QTRY_VERIFY(page->selected() && find<QAction>(w, "startNet")->isEnabled());
+        find<QAction>(w, "startNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(page->selected()->running && find<QAction>(w, "stopNet")->isEnabled(), 15000);
+        const auto keep = [](void *, const char *) { return 1; };
+        QVERIFY(mcf_lab_test(&manager, "vlans", "staff1", "staff2", MCF_PING, 0, keep, nullptr));
+        QVERIFY(mcf_lab_test(&manager, "vlans", "staff1", "guest2", MCF_PING, 0, keep, nullptr));
+        picture(w, "window-vlans");
+        emit page->deviceClicked("s1");
+        QPointer<DeviceDialog> dialog = w.findChild<DeviceDialog *>();
+        QVERIFY(dialog);
+        auto *table = find<QTableWidget>(*dialog, "table");
+        QTRY_VERIFY(table->rowCount() >= 5 && table->columnCount() == 5);
+        QCOMPARE(table->horizontalHeaderItem(1)->text(), "VLAN");
+        QStringList seen;
+        for (int row = 0; row < table->rowCount(); row++)
+            seen.append(table->item(row, 1)->text() + " " + table->item(row, 3)->text());
+        QVERIFY2(seen.contains("10 Staff 1") && seen.contains("20 Guest 2") && seen.contains("10 Office Router") && seen.contains("20 Office Router"), qPrintable(seen.join(", ")));
+        picture(*dialog, "device-vlans");
+        dialog->close();
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "deleteNet")->isEnabled(), 15000);
+        answer(QMessageBox::Yes, &said);
+        find<QAction>(w, "deleteNet")->trigger();
+        QTRY_VERIFY(!page->selected());
+    }
+
     /* The program opens on the page where it was closed. */
     void rememberPage()
     {

@@ -17,7 +17,7 @@ enum {
     ASSEMBLIES = 4, ASSEMBLY_MS = 30000
 };
 
-typedef struct { uint8_t mac[6]; int port; int64_t seen; } mac_entry;
+typedef struct { uint8_t mac[6]; int port, vlan; int64_t seen; } mac_entry;
 typedef struct { mac_entry entries[MAC_SETS][MAC_WAYS]; } switch_state;
 _Static_assert(MAC_SETS * MAC_WAYS <= (int)MCF_MAX_LEARNED && NEIGHBORS <= (int)MCF_MAX_LEARNED,
                "a full table fits");
@@ -103,6 +103,8 @@ static void capture(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
 mcf_pipe *mcf_fabric_link(mcf_fabric *f, int from)
 {
     int link = f->t->ifaces[from].link;
+    if (f->t->ifaces[from].vlan)
+        from = f->t->ifaces[from].parent;
     return link < 0 ? NULL : &f->links[link][f->t->links[link].b == from];
 }
 
@@ -111,20 +113,47 @@ mcf_pipe *mcf_fabric_path(mcf_fabric *f, int from, int to)
     return &f->paths[f->t->ifaces[from].region * f->t->region_count + f->t->ifaces[to].region];
 }
 
+/* A copy of a frame with this VLAN in its tag, or without a tag if that is 0. */
+static uint8_t *change_tag(const uint8_t *frame, size_t *n, int vlan)
+{
+    const size_t old = mcf_tag_size(frame, *n), added = vlan ? MCF_TAG : 0;
+    uint8_t *copy = malloc(*n - old + added);
+    if (!copy)
+        return NULL;
+    memcpy(copy, frame, 12);
+    if (vlan) {
+        mcf_put16(copy + 12, MCF_TYPE_VLAN);
+        mcf_put16(copy + 14, (uint32_t)vlan);
+    }
+    memcpy(copy + 12 + added, frame + 12 + old, *n - 12 - old);
+    *n += added - old;
+    return copy;
+}
+
+static int tag_of(const uint8_t *frame, size_t n) { return mcf_tag_size(frame, n) ? mcf_get16(frame + 14) & 0xFFF : 0; }
+
 /* Sends a frame out of an interface, along its link to the other end. */
 static void leave(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
 {
     mcf_pipe *pipe = mcf_fabric_link(f, iface);
     int peer = mcf_topology_peer(f->t, iface);
+    uint8_t *tagged = NULL;
     capture(f, iface, frame, n);
     if (!pipe)
         return;
+    if (f->t->ifaces[iface].vlan) {
+        if (!(tagged = change_tag(frame, &n, f->t->ifaces[iface].vlan)))
+            return;
+        frame = tagged;
+        capture(f, f->t->ifaces[iface].parent, frame, n);
+    }
     const uint64_t dropped = pipe->dropped;
     const int now = mcf_shaper_push(&f->shaper, pipe, peer, frame, n, f->now_ns);
     if (pipe->dropped == dropped) /* what gets lost on the way has left too */
-        mcf_book_add(f->egress, iface, frame, n);
+        mcf_book_add(f->egress, iface, frame + mcf_tag_size(frame, n), n - mcf_tag_size(frame, n));
     if (now)
         arrive(f, peer, frame, n);
+    free(tagged);
 }
 
 /* --- Switch ---------------------------------------------------------------- */
@@ -149,14 +178,42 @@ static mac_entry *mac_set(switch_state *s, const uint8_t *mac)
     return s->entries[(mac[3] * 31u + mac[4] * 7u + mac[5]) % MAC_SETS];
 }
 
-static void switch_frame(mcf_fabric *f, int port, const uint8_t *frame, size_t n)
+/* A frame in a switch. A link that carries only one VLAN needs it without a tag, and a trunk with one,
+ * so the other kind is made when it is first needed. */
+typedef struct {
+    const uint8_t *frame;
+    size_t length, other_length;
+    int vlan; /* 0 on a switch that has none */
+    uint8_t *other;
+} switched;
+
+static void leave_port(mcf_fabric *f, int port, switched *x)
+{
+    const int link = f->t->ifaces[port].link;
+    if (link < 0 || (x->vlan && !mcf_link_carries(f->t, link, x->vlan)))
+        return;
+    const int tagged = x->vlan > 1 && f->t->links[link].trunk;
+    if (!x->vlan || tagged == (mcf_tag_size(x->frame, x->length) > 0)) {
+        leave(f, port, x->frame, x->length);
+        return;
+    }
+    if (!x->other) {
+        x->other_length = x->length;
+        x->other = change_tag(x->frame, &x->other_length, tagged ? x->vlan : 0);
+    }
+    if (x->other)
+        leave(f, port, x->other, x->other_length);
+}
+
+static void forward_frame(mcf_fabric *f, int port, switched *x)
 {
     int device = f->t->ifaces[port].device;
     switch_state *s = f->switches[device];
+    const uint8_t *frame = x->frame;
     if (!(frame[6] & 1)) { /* learn where the sender is */
         mac_entry *set = mac_set(s, frame + 6), *slot = set;
         for (int i = 0; i < MAC_WAYS; i++) {
-            if (set[i].seen && !memcmp(set[i].mac, frame + 6, 6)) {
+            if (set[i].seen && set[i].vlan == x->vlan && !memcmp(set[i].mac, frame + 6, 6)) {
                 slot = &set[i];
                 break;
             }
@@ -165,23 +222,48 @@ static void switch_frame(mcf_fabric *f, int port, const uint8_t *frame, size_t n
         }
         memcpy(slot->mac, frame + 6, 6);
         slot->port = port;
+        slot->vlan = x->vlan;
         slot->seen = f->now;
     }
     if (!(frame[0] & 1)) {
         mac_entry *set = mac_set(s, frame);
         for (int i = 0; i < MAC_WAYS; i++)
-            if (set[i].seen && f->now - set[i].seen < MAC_AGE_MS && !memcmp(set[i].mac, frame, 6)) {
+            if (set[i].seen && set[i].vlan == x->vlan && f->now - set[i].seen < MAC_AGE_MS && !memcmp(set[i].mac, frame, 6)) {
                 if (set[i].port != port) {
                     if (f->t->devices[device].type == MCF_REGION && !is_gateway(f, port) && !is_gateway(f, set[i].port))
-                        mcf_book_add_region(f->egress, region_of(f, device), region_of(f, device), frame, n);
-                    leave(f, set[i].port, frame, n);
+                        mcf_book_add_region(f->egress, region_of(f, device), region_of(f, device), frame, x->length);
+                    leave_port(f, set[i].port, x);
                 }
                 return;
             }
     }
     for (int i = 0; i < f->t->iface_count; i++)
         if (f->t->ifaces[i].device == device && i != port)
-            leave(f, i, frame, n);
+            leave_port(f, i, x);
+}
+
+static void switch_frame(mcf_fabric *f, int port, const uint8_t *frame, size_t n)
+{
+    const int link = f->t->ifaces[port].link, tag = tag_of(frame, n);
+    switched x = {.frame = frame, .length = n};
+    uint8_t *plain = NULL;
+    if (f->t->has_vlans[f->t->ifaces[port].device]) {
+        const mcf_link *l = &f->t->links[link];
+        /* A device that is in one VLAN cannot get into another by writing tags. */
+        if (!l->trunk && tag)
+            return;
+        x.vlan = l->trunk ? (tag ? tag : 1) : l->vlan ? l->vlan : 1;
+        if (x.vlan > MCF_LAST_VLAN || !mcf_link_carries(f->t, link, x.vlan))
+            return;
+        if (tag < 2 && mcf_tag_size(frame, n)) { /* it says nothing, or VLAN 1, which has no tags here */
+            if (!(plain = change_tag(frame, &x.length, 0)))
+                return;
+            x.frame = plain;
+        }
+    }
+    forward_frame(f, port, &x);
+    free(x.other);
+    free(plain);
 }
 
 /* --- Router: neighbors ----------------------------------------------------- */
@@ -556,7 +638,7 @@ static void handle_dhcp(mcf_fabric *f, int iface, const uint8_t *message, size_t
     /* Everybody on a network must use the same size, so the smallest link decides. */
     size_t mtu = MCF_HIGHEST_MTU;
     for (int i = 0; i < f->t->link_count; i++)
-        if (f->t->ifaces[f->t->links[i].a].lan == f->t->ifaces[iface].lan)
+        if (mcf_link_in_lan(f->t, i, f->t->ifaces[iface].lan))
             mtu = least_mtu(least_mtu(mtu, &f->links[i][0]), &f->links[i][1]);
     f->dhcp[iface]->mtu = (unsigned)mtu;
     size_t length = mcf_dhcp_handle(f->dhcp[iface], message, n, reserved, f->now, udp + 8, &to);
@@ -811,6 +893,8 @@ static void router_frame(mcf_fabric *f, int iface, const uint8_t *frame, size_t 
     const mcf_iface *i = &f->t->ifaces[iface];
     uint8_t p[MCF_ETH_MAX];
     int for_me = !memcmp(frame, i->mac, 6);
+    if (!i->address) /* only its VLANs have one */
+        return;
     if ((!for_me && !(frame[0] & 1)) || n > sizeof p)
         return;
     if (mcf_get16(frame + 12) == MCF_TYPE_ARP) {
@@ -850,6 +934,19 @@ static void router_frame(mcf_fabric *f, int iface, const uint8_t *frame, size_t 
 
 /* --- Connecting it together ----------------------------------------------------- */
 
+/* A tagged frame at a router is for one of the interface's VLANs. */
+static void tagged_frame(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
+{
+    const int tag = tag_of(frame, n), i = mcf_vlan_iface(f->t, iface, tag ? tag : 1);
+    uint8_t *plain = i < 0 || f->t->ifaces[i].link < 0 ? NULL : change_tag(frame, &n, 0);
+    if (plain) {
+        if (i != iface)
+            capture(f, i, plain, n);
+        router_frame(f, i, plain, n);
+    }
+    free(plain);
+}
+
 static void arrive(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
 {
     capture(f, iface, frame, n);
@@ -859,6 +956,11 @@ static void arrive(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
         switch_frame(f, iface, frame, n);
         break;
     case MCF_ROUTER:
+        if (mcf_tag_size(frame, n)) {
+            tagged_frame(f, iface, frame, n);
+            break;
+        }
+        /* fall through */
     case MCF_BACKBONE:
     case MCF_TEST:
         router_frame(f, iface, frame, n);
@@ -1024,7 +1126,7 @@ void mcf_fabric_from_host(mcf_fabric *f, int iface, const uint8_t *frame, size_t
     if (n < MCF_ETH)
         return;
     h->frames_in++;
-    if (n > MCF_ETH_MAX) { /* its MTU was set higher than any here */
+    if (n > MCF_ETH_MAX + mcf_tag_size(frame, n)) { /* its MTU was set higher than any here */
         mcf_pipe *pipe = mcf_fabric_link(f, iface);
         if (pipe)
             pipe->dropped++;
@@ -1348,6 +1450,8 @@ static int compare_learned(const void *a, const void *b)
     const mcf_learned *x = a, *y = b;
     if (x->iface != y->iface)
         return x->iface < y->iface ? -1 : 1;
+    if (x->vlan != y->vlan)
+        return x->vlan < y->vlan ? -1 : 1;
     return x->ip != y->ip ? (x->ip < y->ip ? -1 : 1) : memcmp(x->mac, y->mac, 6);
 }
 
@@ -1361,7 +1465,7 @@ int mcf_fabric_learned(const mcf_fabric *f, int device, mcf_learned out[MCF_MAX_
         if (!e->seen || f->now - e->seen >= MAC_AGE_MS)
             continue;
         mcf_learned *x = &out[count++];
-        *x = (mcf_learned){.iface = e->port, .known = 1, .age_ms = f->now - e->seen};
+        *x = (mcf_learned){.iface = e->port, .known = 1, .vlan = e->vlan, .age_ms = f->now - e->seen};
         memcpy(x->mac, e->mac, 6);
     }
     for (int i = 0; r && i < NEIGHBORS; i++) {

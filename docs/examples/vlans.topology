@@ -1,0 +1,44 @@
+# An office with two floors. Staff and guests share the switches and one cable to the router,
+# but each group has its own VLAN, so guests cannot reach staff without the router's permission.
+[global]
+version=1
+name=Office with VLANs
+
+[routers]
+r1|Office Router
+-iface|int1                 # one cable with both VLANs
+-iface|int1.10|address=10.0.10.1/24|dhcp=server
+-iface|int1.20|address=10.0.20.1/24|dhcp=server
+
+[switches]
+s1|Floor 1
+-iface|intX
+s2|Floor 2
+-iface|intX
+
+[test-hosts]
+staff1|Staff 1
+-iface|int1|address=10.0.10.10/24
+staff2|Staff 2
+-iface|int1|address=10.0.10.11/24
+guest1|Guest 1
+-iface|int1|address=10.0.20.10/24
+guest2|Guest 2
+-iface|int1|address=10.0.20.11/24
+
+[links]
+r1.int1|s1.intX|trunk=all
+s1.intX|s2.intX|trunk=10,20
+staff1.int1|s1.intX|vlan=10
+guest1.int1|s1.intX|vlan=20
+staff2.int1|s2.intX|vlan=10
+guest2.int1|s2.intX|vlan=20
+
+[layout]
+r1|390|60
+s1|200|190
+s2|580|190
+staff1|105|320
+guest1|295|320
+staff2|485|320
+guest2|675|320

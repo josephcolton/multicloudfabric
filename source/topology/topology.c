@@ -118,7 +118,15 @@ int mcf_topology_find(const mcf_topology *t, const char *name)
     memcpy(device, name, (size_t)(dot - name));
     device[dot - name] = '\0';
     d = find_device(t, device);
-    return d < 0 ? -1 : find_iface(t, d, dot + 1);
+    if (d >= 0)
+        return find_iface(t, d, dot + 1);
+    /* A VLAN of an interface, such as "r1.int1.10". */
+    char *before = strrchr(device, '.');
+    if (!before)
+        return -1;
+    *before = '\0';
+    d = find_device(t, device);
+    return d < 0 ? -1 : find_iface(t, d, name + (before - device) + 1);
 }
 
 int mcf_topology_peer(const mcf_topology *t, int iface)
@@ -126,6 +134,8 @@ int mcf_topology_peer(const mcf_topology *t, int iface)
     int link = t->ifaces[iface].link;
     if (link < 0)
         return -1;
+    if (t->ifaces[iface].vlan)
+        iface = t->ifaces[iface].parent;
     return t->links[link].a == iface ? t->links[link].b : t->links[link].a;
 }
 
@@ -268,7 +278,8 @@ static int parse_router_iface(parser *p, mcf_iface *f, const char *full_name, in
     }
     if (region && !f->address)
         return fail(p, "a region needs 'address='");
-    if (!region && !f->nat == !f->address)
+    /* One without any settings can have VLANs, which are not known yet. */
+    if (!region && !f->nat == !f->address && (f->nat || count > 2))
         return fail(p, "a router interface needs either 'address=' or 'nat'");
     if (!region && f->nat && (f->dhcp || f->first))
         return fail(p, "'nat' cannot be combined with DHCP settings");
@@ -323,13 +334,137 @@ static int parse_test_iface(parser *p, mcf_iface *f, const char *full_name, char
     return 1;
 }
 
+/* --- VLANs -------------------------------------------------------------- */
+
+static int read_vlan(const char *s)
+{
+    char *end;
+    const long n = isdigit((unsigned char)*s) && *s != '0' ? strtol(s, &end, 10) : 0;
+    return n >= 1 && n <= MCF_LAST_VLAN && !*end ? (int)n : 0;
+}
+
+static int find_vlan(const mcf_topology *t, int vlan)
+{
+    for (int i = 0; i < t->vlan_count; i++)
+        if (t->vlans[i] == vlan)
+            return i;
+    return -1;
+}
+
+static int add_vlan(mcf_topology *t, int vlan)
+{
+    const int i = find_vlan(t, vlan);
+    if (i >= 0 || t->vlan_count == MCF_MAX_VLANS)
+        return i;
+    t->vlans[t->vlan_count] = vlan;
+    return t->vlan_count++;
+}
+
+int mcf_is_vlan_setting(const char *setting) { return !strncmp(setting, "vlan=", 5) || !strncmp(setting, "trunk=", 6); }
+
+const char *mcf_vlan_read(mcf_topology *t, mcf_link *link, const char *setting)
+{
+    if (link->vlan || link->trunk)
+        return "a link has either one 'vlan=' or one 'trunk='";
+    if (setting[0] == 'v') {
+        link->vlan = read_vlan(setting + 5);
+        return !link->vlan ? "write a VLAN like vlan=10, with a number from 1 to 4094" :
+               add_vlan(t, link->vlan) < 0 ? "there are more than 64 VLANs" : NULL;
+    }
+    if (!strcmp(setting + 6, "all")) {
+        link->trunk = MCF_TRUNK_ALL;
+        return NULL;
+    }
+    link->trunk = MCF_TRUNK_SOME;
+    for (const char *s = setting + 6;; s++) {
+        char number[8] = "";
+        const size_t n = strcspn(s, ",");
+        if (n < sizeof number)
+            memcpy(number, s, n);
+        const int vlan = read_vlan(number), i = vlan ? add_vlan(t, vlan) : 0;
+        if (!vlan)
+            return "write a trunk like trunk=all, or trunk=10,20 with the VLANs that it carries";
+        if (i < 0)
+            return "there are more than 64 VLANs";
+        link->carried |= UINT64_C(1) << i;
+        s += n;
+        if (!*s)
+            return NULL;
+    }
+}
+
+void mcf_vlan_format(char *out, size_t size, const mcf_topology *t, const mcf_link *link)
+{
+    size_t n = (size_t)snprintf(out, size, link->trunk == MCF_TRUNK_ALL ? "trunk=all" : link->trunk ? "trunk=" : "");
+    if (link->vlan)
+        snprintf(out, size, "vlan=%d", link->vlan);
+    for (int i = 0; link->trunk == MCF_TRUNK_SOME && i < t->vlan_count && n < size; i++)
+        if (link->carried >> i & 1)
+            n += (size_t)snprintf(out + n, size - n, "%s%d", out[n - 1] == '=' ? "" : ",", t->vlans[i]);
+}
+
+int mcf_link_carries(const mcf_topology *t, int link, int vlan)
+{
+    const mcf_link *l = &t->links[link];
+    if (l->trunk == MCF_ACCESS)
+        return vlan == (l->vlan ? l->vlan : 1);
+    const int i = l->trunk == MCF_TRUNK_ALL ? 0 : find_vlan(t, vlan);
+    return l->trunk == MCF_TRUNK_ALL || (i >= 0 && l->carried >> i & 1);
+}
+
+int mcf_vlan_iface(const mcf_topology *t, int iface, int vlan)
+{
+    if (vlan == 1)
+        return iface;
+    for (int i = 0; i < t->iface_count; i++)
+        if (t->ifaces[i].vlan == vlan && t->ifaces[i].parent == iface)
+            return i;
+    return -1;
+}
+
+/* The LAN at one end of a link for this VLAN, which is number 'v' in the list, or -1. */
+static int lan_at(const mcf_topology *t, int link, int iface, int v)
+{
+    const int d = t->ifaces[iface].device;
+    if (mcf_is_switch(t, d))
+        return t->lans[d][t->has_vlans[d] ? v : 0];
+    const int i = t->links[link].trunk == MCF_ACCESS ? iface : mcf_vlan_iface(t, iface, t->vlans[v]);
+    return i < 0 ? -1 : t->ifaces[i].lan;
+}
+
+int mcf_link_in_lan(const mcf_topology *t, int link, int lan)
+{
+    for (int v = 0; v < t->vlan_count; v++)
+        if (mcf_link_carries(t, link, t->vlans[v]) &&
+            (lan_at(t, link, t->links[link].a, v) == lan || lan_at(t, link, t->links[link].b, v) == lan))
+            return 1;
+    return 0;
+}
+
 static int parse_iface(parser *p, int device, char **field, int count)
 {
     mcf_topology *t = p->t;
     size_t n;
-    if (count < 2 || !valid_name(field[1], MCF_IFACE_NAME, 0))
+    char *dot = count < 2 ? NULL : strchr(field[1], '.');
+    int parent = -1, vlan = 0;
+    if (dot && t->devices[device].type == MCF_ROUTER) { /* a VLAN of an interface */
+        vlan = read_vlan(dot + 1);
+        *dot = '\0';
+        parent = find_iface(t, device, field[1]);
+        *dot = '.';
+        if (vlan < 2)
+            return fail(p, "'%s' is not a VLAN of an interface; write it like int1.10, with a number from 2 to %d",
+                        field[1], MCF_LAST_VLAN);
+        if (parent < 0 || t->ifaces[parent].nat || strlen(field[1]) >= MCF_IFACE_NAME)
+            return fail(p, "'%s' must come after the interface that it is a part of, which needs a cable", field[1]);
+        if (add_vlan(t, vlan) < 0)
+            return fail(p, "there are more than %d VLANs", MCF_MAX_VLANS);
+        if (count < 3)
+            return fail(p, "'%s' needs an address", field[1]);
+    } else if (count < 2 || !valid_name(field[1], MCF_IFACE_NAME, 0)) {
         return fail(p, "an interface needs a name of up to %d letters and digits",
                     MCF_IFACE_NAME - 1);
+    }
     if (find_iface(t, device, field[1]) >= 0)
         return fail(p, "'%s' already has an interface named '%s'", t->devices[device].name, field[1]);
     for (int k = 0; t->devices[device].type == MCF_TEST && k < t->iface_count; k++)
@@ -339,6 +474,8 @@ static int parse_iface(parser *p, int device, char **field, int count)
     if (i < 0)
         return 0;
     mcf_iface *f = &t->ifaces[i];
+    f->vlan = vlan;
+    f->parent = vlan ? parent : 0;
     n = strlen(f->name);
     if (t->devices[device].type == MCF_SWITCH && n > 1 && f->name[n - 1] == 'X')
         f->wildcard = 1;
@@ -347,7 +484,9 @@ static int parse_iface(parser *p, int device, char **field, int count)
         snprintf(name, sizeof name, "%s.%s", t->devices[device].name, f->name);
         if (t->devices[device].type == MCF_TEST)
             return parse_test_iface(p, f, name, field, count);
-        return parse_router_iface(p, f, name, 0, field, count);
+        if (!parse_router_iface(p, f, name, 0, field, count))
+            return 0;
+        return !f->vlan || !f->nat || fail(p, "a VLAN of an interface cannot provide internet access");
     }
     if (count > 2)
         return fail(p, "'%s' is not a setting for this kind of device", field[2]);
@@ -374,6 +513,9 @@ static int link_end(parser *p, const char *name)
                 return add_iface(p, device, next);
         }
     }
+    if (t->ifaces[i].vlan)
+        return fail(p, "'%s' is a VLAN of an interface, which has the cable; link '%s.%s'", name, t->devices[t->ifaces[i].device].name,
+                    t->ifaces[t->ifaces[i].parent].name) - 1;
     if (t->ifaces[i].link >= 0)
         return fail(p, "'%s' is already connected", name) - 1;
     if (t->ifaces[i].nat)
@@ -514,8 +656,27 @@ static int parse_link(parser *p, char **field, int count)
         return 0;
     if (a == b)
         return fail(p, "'%s' cannot be linked to itself", field[0]);
-    return add_link(p, a, b) &&
-           parse_settings(p, &p->t->links[p->t->link_count - 1].settings, field + 2, count - 2);
+    if (!add_link(p, a, b))
+        return 0;
+    mcf_topology *t = p->t;
+    mcf_link *link = &t->links[t->link_count - 1];
+    int rest = 2;
+    for (int k = 2; k < count; k++) {
+        const char *wrong = mcf_is_vlan_setting(field[k]) ? mcf_vlan_read(t, link, field[k]) : NULL;
+        if (wrong)
+            return fail(p, "%s", wrong);
+        if (!mcf_is_vlan_setting(field[k]))
+            field[rest++] = field[k];
+    }
+    const mcf_device_type x = t->devices[t->ifaces[a].device].type, y = t->devices[t->ifaces[b].device].type;
+    const int switches = (x == MCF_SWITCH) + (y == MCF_SWITCH);
+    if (link->vlan && !switches)
+        return fail(p, "'vlan=' is for a link to a switch");
+    if (link->trunk && (x == MCF_TEST || y == MCF_TEST || x == MCF_REGION || y == MCF_REGION))
+        return fail(p, "a test host or region cannot use a trunk; write 'vlan=' with the VLAN that it belongs to");
+    if (link->trunk && !switches && (x != MCF_ROUTER || y != MCF_ROUTER))
+        return fail(p, "a trunk joins switches and routers, or a switch and a host");
+    return parse_settings(p, &link->settings, field + 2, rest - 2);
 }
 
 /* --- Backbones ------------------------------------------------------------- */
@@ -1262,11 +1423,76 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
     return fail(p, "'%s' is not a setting for this kind of device", field[0]);
 }
 
-static int lan_root(mcf_topology *t, int i)
+static int lan_root(int *joined, int i)
 {
-    while (t->ifaces[i].lan != i)
-        i = t->ifaces[i].lan;
+    while (joined[i] != i)
+        i = joined[i] = joined[joined[i]];
     return i;
+}
+
+/* Finds out what shares a network. Each interface is one place, and each VLAN of a switch. */
+static int find_lans(parser *p)
+{
+    enum { PLACES = MCF_MAX_IFACES + MCF_MAX_DEVICES * MCF_MAX_VLANS };
+    mcf_topology *t = p->t;
+    int *joined = malloc(PLACES * sizeof *joined), *lan = malloc(PLACES * sizeof *lan), ok = joined && lan;
+    for (int i = 0; ok && i < PLACES; i++) {
+        joined[i] = i;
+        lan[i] = -1;
+    }
+    /* A switch keeps VLANs apart if anything around it has to do with them. */
+    for (int i = 0; i < t->link_count; i++) {
+        const mcf_link *l = &t->links[i];
+        const int a = t->ifaces[l->a].device, b = t->ifaces[l->b].device;
+        int tagged = l->vlan || l->trunk;
+        for (int k = 0; k < t->iface_count; k++)
+            tagged |= t->ifaces[k].vlan && (t->ifaces[k].parent == l->a || t->ifaces[k].parent == l->b);
+        t->has_vlans[a] |= tagged && t->devices[a].type == MCF_SWITCH;
+        t->has_vlans[b] |= tagged && t->devices[b].type == MCF_SWITCH;
+    }
+    for (int i = 0; i < t->iface_count; i++) {
+        mcf_iface *x = &t->ifaces[i];
+        const int link = x->vlan ? t->ifaces[x->parent].link : -1;
+        if (link >= 0 && t->links[link].trunk && mcf_link_carries(t, link, x->vlan))
+            x->link = link;
+    }
+    for (int i = 0; ok && i < t->link_count; i++)
+        for (int v = 0; ok && v < t->vlan_count; v++) {
+            const int end[2] = {t->links[i].a, t->links[i].b};
+            int at[2];
+            if (!mcf_link_carries(t, i, t->vlans[v]))
+                continue;
+            for (int k = 0; k < 2; k++) {
+                const int d = t->ifaces[end[k]].device;
+                at[k] = mcf_is_switch(t, d) ? MCF_MAX_IFACES + d * MCF_MAX_VLANS + (t->has_vlans[d] ? v : 0) :
+                        t->links[i].trunk ? mcf_vlan_iface(t, end[k], t->vlans[v]) : end[k];
+            }
+            if (at[0] < 0 || at[1] < 0)
+                continue;
+            const int a = lan_root(joined, at[0]), b = lan_root(joined, at[1]);
+            if (a == b)
+                ok = fail_at(p, p->link_line[i], "the link between '%s' and '%s' makes a loop, which would flood the network",
+                             t->devices[t->ifaces[end[0]].device].name, t->devices[t->ifaces[end[1]].device].name);
+            joined[b] = a;
+        }
+    /* A LAN is known by the first interface there. A trunk counts as VLAN 1. */
+    for (int i = 0; ok && i < t->iface_count; i++) {
+        mcf_iface *x = &t->ifaces[i];
+        const mcf_link *l = x->link < 0 ? NULL : &t->links[x->link];
+        int at = i;
+        if (mcf_is_switch(t, x->device) && (!l || !l->trunk || mcf_link_carries(t, x->link, 1)))
+            at = MCF_MAX_IFACES + x->device * MCF_MAX_VLANS + (l && l->vlan ? find_vlan(t, l->vlan) : 0);
+        at = lan_root(joined, at);
+        if (lan[at] < 0)
+            lan[at] = i;
+        x->lan = lan[at];
+    }
+    for (int d = 0; ok && d < t->device_count; d++)
+        for (int v = 0; v < MCF_MAX_VLANS; v++)
+            t->lans[d][v] = (int16_t)lan[lan_root(joined, MCF_MAX_IFACES + d * MCF_MAX_VLANS + v)];
+    free(joined);
+    free(lan);
+    return ok;
 }
 
 /* Checks an address against another device's address on the same network. */
@@ -1640,30 +1866,16 @@ static int parse_event(parser *p, char **field, int count)
 static int check(parser *p)
 {
     mcf_topology *t = p->t;
-    int first_port[MCF_MAX_DEVICES];
-    for (int i = 0; i < t->device_count; i++)
-        first_port[i] = -1;
     for (int i = 0; i < t->iface_count; i++) {
-        int d = t->ifaces[i].device;
-        t->ifaces[i].lan = i;
-        if (!mcf_is_switch(t, d))
-            continue;
-        if (first_port[d] < 0)
-            first_port[d] = i;
-        t->ifaces[i].lan = first_port[d];
+        const mcf_iface *f = &t->ifaces[i];
+        int vlans = 0;
+        for (int k = 0; k < t->iface_count; k++)
+            vlans |= t->ifaces[k].vlan && t->ifaces[k].parent == i;
+        if (t->devices[f->device].type == MCF_ROUTER && !f->address && !f->nat && !vlans)
+            return fail_at(p, p->iface_line[i], "a router interface needs either 'address=' or 'nat'", "", "");
     }
-    for (int i = 0; i < t->link_count; i++) {
-        int a = lan_root(t, t->links[i].a), b = lan_root(t, t->links[i].b);
-        if (a == b)
-            return fail_at(p, p->link_line[i],
-                           "the link between '%s' and '%s' makes a loop, which would flood "
-                           "the network",
-                           t->devices[t->ifaces[t->links[i].a].device].name,
-                           t->devices[t->ifaces[t->links[i].b].device].name);
-        t->ifaces[b].lan = a;
-    }
-    for (int i = 0; i < t->iface_count; i++)
-        t->ifaces[i].lan = lan_root(t, i);
+    if (!find_lans(p))
+        return 0;
     for (int i = 0; i < t->iface_count; i++) {
         const mcf_iface *f = &t->ifaces[i];
         if (!mcf_is_router(t, f->device) || !f->address)
@@ -1724,6 +1936,7 @@ static int parse_in(mcf_topology *t, const char *text, const char *folder)
     memset(t, 0, sizeof *t);
     strcpy(t->currency, "USD");
     t->reroute_ms = MCF_REROUTE_MS;
+    t->vlans[t->vlan_count++] = 1;
     parser *p = calloc(1, sizeof *p);
     if (!p)
         return 0;

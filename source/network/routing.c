@@ -143,26 +143,26 @@ static int list_manual(const mcf_routing *r, int device, mcf_route_entry *out, i
 
 /* The way from an interface to all others on its LAN. A LAN has no loops, so
  * there is only one to each. Those behind a cut link keep a width of 0. */
-static void cross_lan(const mcf_routing *r, int from, quality *q, int *todo)
+static void cross_lan(const mcf_routing *r, int out, int vlan, quality so_far, quality *q)
 {
     const mcf_topology *t = r->t;
-    int count = 1;
-    memset(q, 0, (size_t)t->iface_count * sizeof *q);
-    todo[0] = from;
-    q[from] = (quality){UNLIMITED, 0};
-    while (count) {
-        int out = todo[--count], in = mcf_topology_peer(t, out);
-        if (in < 0 || r->cut[t->ifaces[out].link])
-            continue;
-        q[in] = join(q[out], of_link(t, t->ifaces[out].link));
-        if (!mcf_is_switch(t, t->ifaces[in].device))
-            continue;
-        for (int i = 0; i < t->iface_count; i++)
-            if (i != in && t->ifaces[i].device == t->ifaces[in].device) {
-                q[i] = q[in];
-                todo[count++] = i;
-            }
+    const int in = mcf_topology_peer(t, out), link = t->ifaces[out].link;
+    if (in < 0 || r->cut[link])
+        return;
+    const int d = t->ifaces[in].device, trunk = t->links[link].trunk != MCF_ACCESS;
+    so_far = join(so_far, of_link(t, link));
+    if (!trunk)
+        vlan = t->links[link].vlan ? t->links[link].vlan : 1;
+    if (!mcf_is_switch(t, d)) {
+        const int i = trunk ? mcf_vlan_iface(t, in, vlan) : in;
+        if (i >= 0)
+            q[i] = so_far;
+        return;
     }
+    for (int i = 0; i < t->iface_count; i++)
+        if (i != in && t->ifaces[i].device == d && t->ifaces[i].link >= 0 &&
+            (!t->has_vlans[d] || mcf_link_carries(t, t->ifaces[i].link, vlan)))
+            cross_lan(r, i, vlan, so_far, q);
 }
 
 static int connect_neighbors(mcf_routing *r)
@@ -170,11 +170,11 @@ static int connect_neighbors(mcf_routing *r)
     const mcf_topology *t = r->t;
     size_t n = (size_t)t->iface_count + 1;
     quality *q = calloc(n, sizeof *q);
-    int *todo = calloc(n, sizeof *todo);
-    for (int i = 0; q && todo && i < t->iface_count; i++) {
+    for (int i = 0; q && i < t->iface_count; i++) {
         if (!usable(r, i))
             continue;
-        cross_lan(r, i, q, todo);
+        memset(q, 0, (size_t)t->iface_count * sizeof *q);
+        cross_lan(r, i, t->ifaces[i].vlan ? t->ifaces[i].vlan : 1, (quality){UNLIMITED, 0}, q);
         for (int k = 0; k < t->iface_count; k++) {
             const mcf_iface *a = &t->ifaces[i], *b = &t->ifaces[k];
             if (!usable(r, k) || a->lan != b->lan || a->device == b->device)
@@ -185,9 +185,8 @@ static int connect_neighbors(mcf_routing *r)
                 *p = (path){hop, {i, b->address}, -1};
         }
     }
-    int ok = q && todo;
+    int ok = q != NULL;
     free(q);
-    free(todo);
     return ok;
 }
 

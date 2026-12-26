@@ -178,10 +178,12 @@ QList<Drawing::Line> NetworkMap::lines() const
                 line.on = false;
             if (t.devices[x.device].type == MCF_REGION)
                 region = QString::fromUtf8(t.devices[x.device].name);
-            if (mcf_is_router(&t, x.device))
+            if (mcf_is_router(&t, x.device) && x.address)
                 addresses[k] = QString("%1/%2").arg(addressText(x.address)).arg(qPopulationCount(x.mask));
         }
-        line.note = region.isEmpty() ? linkNote(addresses[0], addresses[1]) : region;
+        char vlans[400];
+        mcf_vlan_format(vlans, sizeof vlans, &t, &t.links[i]);
+        line.note = withVlans(region.isEmpty() ? linkNote(addresses[0], addresses[1]) : region, QString::fromUtf8(vlans));
         if (line.cut)
             line.note = line.note.isEmpty() ? tr("unplugged") : tr("%1: unplugged").arg(line.note);
         all.append(line);

@@ -100,7 +100,10 @@ void EgressLive::showRules()
         if ((type != MCF_HOST && type != MCF_TEST && type != MCF_ROUTER) || (x.link < 0 && !x.nat) || (!only.isEmpty() && !only.contains(name)))
             continue;
         const int peer = mcf_topology_peer(&t, i);
-        sources.append({name, tr("%1 to %2").arg(label, peer < 0 ? tr("the internet") : QString::fromUtf8(t.devices[t.ifaces[peer].device].label)),
+        QString other = peer < 0 ? tr("the internet") : QString::fromUtf8(t.devices[t.ifaces[peer].device].label);
+        if (x.vlan)
+            other = tr("%1, VLAN %2").arg(other).arg(x.vlan);
+        sources.append({name, tr("%1 to %2").arg(label, other),
                         flowTargets(t, x.device)});
     }
     for (const EgressRule &r : std::as_const(rules))

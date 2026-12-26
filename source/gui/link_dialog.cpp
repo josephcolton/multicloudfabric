@@ -19,6 +19,7 @@
 #include <QVBoxLayout>
 #include <QtConcurrent>
 
+#include "gui/drawing.h"
 #include "gui/egress_live.h"
 #include "gui/link_form.h"
 #include "gui/link_graphs.h"
@@ -381,7 +382,11 @@ void LinkDialog::showEgress()
     if (i < 0 || topology->ifaces[i].link < 0)
         return;
     const mcf_link &l = topology->links[topology->ifaces[i].link];
-    egress->setInterfaces({ifaceName(*topology, l.a), ifaceName(*topology, l.b)});
+    QStringList names{ifaceName(*topology, l.a), ifaceName(*topology, l.b)};
+    for (int k = 0; k < topology->iface_count; k++)
+        if (topology->ifaces[k].vlan && (topology->ifaces[k].parent == l.a || topology->ifaces[k].parent == l.b))
+            names.append(ifaceName(*topology, k));
+    egress->setInterfaces(names);
     egress->display(net);
 }
 
@@ -422,4 +427,10 @@ void LinkDialog::showState()
                    off ? tr("<b>A device at one end is turned off.</b> Nothing passes.") :
                    edited ? tr("<b>Press \"Use these settings\"</b> to change the link.") :
                             tr("The link works like this now."));
+    const int at = mcf_topology_find(topology.data(), link->currentData().toString().toUtf8().constData());
+    char vlans[400] = "";
+    if (at >= 0 && topology->ifaces[at].link >= 0)
+        mcf_vlan_format(vlans, sizeof vlans, topology.data(), &topology->links[topology->ifaces[at].link]);
+    if (vlans[0])
+        state->setText(tr("%1. %2").arg(vlanText(QString::fromUtf8(vlans)).toHtmlEscaped(), state->text()));
 }

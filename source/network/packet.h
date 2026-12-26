@@ -9,7 +9,7 @@
 /* Reading and writing packet fields, which are big-endian and unaligned. */
 enum {
     MCF_ETH = 14, MCF_IP_HEADER = 20, MCF_ETH_MAX = MCF_ETH + 9000,
-    MCF_TYPE_IP = 0x0800, MCF_TYPE_ARP = 0x0806,
+    MCF_TYPE_IP = 0x0800, MCF_TYPE_ARP = 0x0806, MCF_TYPE_VLAN = 0x8100, MCF_TAG = 4 /* bytes, before the type */,
     MCF_ICMP = 1, MCF_TCP = 6, MCF_UDP = 17
 };
 
@@ -20,6 +20,11 @@ static inline uint32_t mcf_get32(const uint8_t *p)
 }
 static inline void mcf_put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
 static inline void mcf_put32(uint8_t *p, uint32_t v) { mcf_put16(p, v >> 16); mcf_put16(p + 2, v); }
+
+static inline size_t mcf_tag_size(const uint8_t *frame, size_t n)
+{
+    return n >= MCF_ETH + MCF_TAG && mcf_get16(frame + 12) == MCF_TYPE_VLAN ? MCF_TAG : 0;
+}
 
 /* Adds data to a running checksum. Only the last piece may have an odd length. */
 static inline uint32_t mcf_sum(uint32_t sum, const uint8_t *p, size_t n)

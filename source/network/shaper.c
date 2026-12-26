@@ -46,7 +46,7 @@ int mcf_shaper_push(mcf_shaper *s, mcf_pipe *p, int target, const uint8_t *frame
 {
     const mcf_link_settings *set = &p->settings;
     /* Nobody is told about a frame that is too big. Routers check before this. */
-    if (p->down || length > MCF_ETH + mcf_settings_mtu(set)) {
+    if (p->down || length > MCF_ETH + mcf_tag_size(frame, length) + mcf_settings_mtu(set)) {
         p->dropped++;
         return 0;
     }

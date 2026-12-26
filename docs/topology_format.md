@@ -48,6 +48,8 @@ A router running DHCP gives out its own address as the gateway. If it also has a
 
 On a switch, `intX` means "as many ports as needed". Each use in `[links]` creates the next unused number, in file order. In `small-lan.topology`, `client`, `server` and `other` get `s1.int2`, `s1.int3` and `s1.int4`. These names appear in captures and statistics.
 
+A router interface such as `int1.10` is VLAN 10 on the cable of `int1`. See [VLANs](#vlans).
+
 Hosts have no address settings, because addressing is configured inside the VM's operating system.
 
 ### `[test-hosts]`
@@ -197,6 +199,7 @@ Each link is `interface|interface|settings...`. An interface can be used in only
 | `bandwidth=50mbps` | Rate limit in each direction. Units: `kbps`, `mbps`, `gbps`, or `bandwidth=unlimited`. |
 | `queue=400ms` | The longest a packet may wait for its turn at the rate limit, in each direction. The default is 100 ms. |
 | `mtu=1400` | The largest IP packet, in bytes, in each direction. See [MTU](#mtu). |
+| `vlan=10`, `trunk=all` or `trunk=10,20` | Which VLANs it carries, for a link to a switch. See [VLANs](#vlans). |
 
 - Jitter is uniform, between that much less and that much more than the delay. It never puts packets out of order.
 - The rate counts whole Ethernet frames, so a download measures slightly less than the limit.
@@ -209,6 +212,38 @@ Each link is `interface|interface|settings...`. An interface can be used in only
 Routers and region gateways appear in `traceroute`, in its UDP, ICMP and TCP modes. For an internet address, the lab's router is the first hop, but the internet's own routers do not appear, because MCFabric reaches the internet as an ordinary program. Use `traceroute -I` or `-T` there: the default UDP mode does not reach the destination.
 
 A running network can be changed with `mcfabric-cli link set` and `path set`, using the same settings. That does not change the file.
+
+### VLANs
+
+VLANs split a switch into separate networks. Which VLAN a device is in depends on its link to the switch. In this network, `staff1` and `guest1` share a switch, and a router joins the two VLANs:
+
+```text
+[routers]
+r1|Office Router
+-iface|int1
+-iface|int1.10|address=10.0.10.1/24|dhcp=server
+-iface|int1.20|address=10.0.20.1/24|dhcp=server
+
+[links]
+r1.int1|s1.intX|trunk=all
+s1.intX|s2.intX|trunk=10,20
+staff1.int1|s1.intX|vlan=10
+guest1.int1|s1.intX|vlan=20
+```
+
+- `vlan=10` puts the link in one VLAN, from 1 to 4094. This is called an access port. Without it, a link is in VLAN 1.
+- `trunk=all` carries all VLANs, and `trunk=10,20` only those. Use it between switches, and to a router that joins VLANs. Frames on a trunk have an 802.1Q tag with the number of their VLAN, which can be seen in a recording. Those of VLAN 1 have none.
+- `int1.10` on a router is VLAN 10 on the cable of `int1`, which must come before it. It has the settings of other interfaces, except `nat`. `int1` itself is VLAN 1, and can go without an address. In links, only `int1` is named.
+- Without a trunk that carries its VLAN, `int1.10` is not connected to anything. This is allowed, as it is on real equipment.
+- A virtual machine can use a trunk too. It gets the frames with their tags, so its operating system must be set up for that, for example with `sudo ip link add link eth0 name eth0.10 type vlan id 10` in Linux. MCFabric shows only its address in VLAN 1.
+- A device whose link is in one VLAN cannot get into another by sending frames with tags. The switch drops them.
+- Two links between the same switches are allowed if no VLAN uses both.
+- A trunk needs no larger MTU: tags do not count.
+- Firewall rules and costs use a VLAN's interface like any other, such as `r1.int1.10` in `[egress]`.
+- `net macs` lists the VLAN of each MAC address.
+- Test hosts and regions of clouds belong to one VLAN. Links that do not lead to a switch have none, except a trunk between two routers.
+- Switches where no link has these settings pass on every frame as it is, also with tags.
+- At most 64 different VLANs can be named in a file. They cannot be changed while the network runs.
 
 ### MTU
 
@@ -321,7 +356,7 @@ Version 1 has these limits, and reports an error when a file breaks one:
 
 - A backbone cannot be connected to a router.
 - A LAN has at most one DHCP server among its routers.
-- Links must not form a loop.
+- Links must not form a loop. With VLANs, this is for each VLAN by itself.
 - Subnets of different networks must not overlap.
 - A router has at most one `nat` interface.
 
@@ -408,7 +443,6 @@ DHCP leases are tracked by MAC address, not by the client ID the guest sends. Cl
 
 ## Not in version 1
 
-- VLANs.
 - Firewalls of clouds.
 - Vegas and BBR for the TCP streams of test hosts.
 

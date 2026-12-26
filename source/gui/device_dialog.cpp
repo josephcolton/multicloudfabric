@@ -740,6 +740,7 @@ void DeviceDialog::fillTable(const QStringList &lines)
     QList<QStringList> rows;
     QList<int> owners; /* the interface that each row leads to, or -1 */
     const QList<QStringList> before = std::exchange(shownRoutes, {});
+    const bool vlans = tool == Tool::Macs && lines.value(0) == "table|vlan";
     QString by = tool == Tool::Routes ? lines.value(0).section('|', 1) : QString();
     if (tool == Tool::Routes) {
         titles = {tr("Network"), tr("Next hop"), tr("Interface"), tr("Hop count")};
@@ -753,6 +754,8 @@ void DeviceDialog::fillTable(const QStringList &lines)
         titles = {tr("IP address"), tr("MAC address"), tr("Device"), tr("Interface"), tr("Last heard")};
     } else {
         titles = {tr("Port"), tr("MAC address"), tr("Device"), tr("Last heard")};
+        if (vlans)
+            titles.insert(1, tr("VLAN"));
     }
     for (const QString &line : lines) {
         const QStringList p = line.split('|');
@@ -780,14 +783,14 @@ void DeviceDialog::fillTable(const QStringList &lines)
         else if (tool == Tool::Arp)
             rows.append({p[1], p[2], who, p[3], ageText(p[4].toInt())});
         else
-            rows.append({p[3], p[2], who, ageText(p[4].toInt())});
+            rows.append(vlans ? QStringList{p[3], p[1], p[2], who, ageText(p[4].toInt())} : QStringList{p[3], p[2], who, ageText(p[4].toInt())});
         owners.append(owner);
     }
 
     table->setColumnCount(int(titles.size()));
     table->setHorizontalHeaderLabels(titles);
     table->setRowCount(int(rows.size()));
-    int iconAt = tool == Tool::Routes ? 1 : 2;
+    int iconAt = tool == Tool::Routes ? 1 : vlans ? 3 : 2;
     for (int r = 0; r < rows.size(); r++)
         for (int c = 0; c < titles.size(); c++) {
             QTableWidgetItem *item = table->item(r, c);

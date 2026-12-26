@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Connects real Ubuntu VMs to MCFabric networks and tests from inside them.
 
-    python tests/vm/test_net.py [routed | own-dhcp | routers | experiment | mtu | failures | firewall | tcp]
+    python tests/vm/test_net.py [routed | own-dhcp | routers | experiment | mtu | failures | firewall | vlans | tcp]
 
 routed    docs/examples/small-network.topology: a server and another machine in
           a DMZ, a client on its own LAN, and one router between them
@@ -14,6 +14,7 @@ experiment  docs/examples/link_sweep.py: SSH from this computer to the VMs, and 
           test repeated while the link between them changes
 failures  timed events: a download between two VMs goes on while links and routers fail
 firewall  two VMs behind routers with manual routes, one of which has firewall rules
+vlans     two VMs in different VLANs with one router on a trunk, and one that tags frames itself
 tcp       the TCP of test hosts beside that of Linux, and a relay between two VMs
 
 With no name, all of them run, some together, which needs about 5 GB of free memory. The
@@ -731,6 +732,79 @@ server.int1|r2.a
     step("a route was taken away and put back, and the changes were kept")
 
 
+def vlans():
+    """Two switches and a router joined by trunks. One VM is in VLAN 10, and the other uses a trunk itself."""
+    global NET
+    NET = "vlans"
+    file = HOME / "vlans.topology"
+    file.write_text("""[global]
+version=1
+[routers]
+r1|R1
+-iface|int1|address=10.0.1.1/24|dhcp=server
+-iface|int1.10|address=10.0.10.1/24|dhcp=server
+-iface|int1.20|address=10.0.20.1/24|dhcp=server
+-iface|w|nat
+[switches]
+s1|S1
+-iface|intX
+s2|S2
+-iface|intX
+[hosts]
+client|Client
+-iface|int1
+server|Server
+-iface|int1
+[test-hosts]
+guest|Guest
+-iface|int1|address=10.0.20.10/24
+[links]
+r1.int1|s1.intX|trunk=all
+s1.intX|s2.intX|trunk=all
+client.int1|s1.intX|vlan=10
+server.int1|s2.intX|trunk=all
+guest.int1|s2.intX|vlan=20
+""")
+    cli("net", "start", str(file))
+    start_reachable(["client", "server"])  # installs iperf3, so names and the internet work in both
+    near, far = address_of("client"), address_of("server")
+    assert near.startswith("10.0.10.") and far.startswith("10.0.1."), (near, far)
+
+    def on(vm, command):
+        return ssh_to(vm, command).stdout.decode()
+
+    on("server", "nohup iperf3 -s -D >/dev/null 2>&1; sleep 1")
+    assert "ttl=63" in on("client", f"ping -c1 -W2 -M do -s 1472 {far}") and "ttl=63" in on("client", "ping -c1 -W2 10.0.20.10")
+    routed_speed = float(on("client", f"iperf3 -c {far} -t 5 -f m | awk '/receiver/{{print $7}}'"))
+    step(f"DHCP worked in two VLANs, and the router joined them at {routed_speed:.0f} Mbps, with whole packets")
+
+    # The server joins VLANs 10 and 20 with tags of its own. Now it is next to both.
+    tape = HOME / "trunk.pcap"
+    cli("capture", "start", NET, "server.int1", str(tape))
+    print(on("server", "D=$(ip -o route get 10.0.1.1 | grep -o 'dev [^ ]*' | cut -c5-); for v in 10 20; do sudo ip link add link $D name v$v type vlan id $v && "
+             "sudo ip addr add 10.0.$v.5/24 dev v$v && sudo ip link set v$v up; done; ip -4 -br addr"))
+    assert "ttl=64" in on("client", "ping -c1 -W2 -M do -s 1472 10.0.10.5") and "ttl=64" in on("server", "ping -c1 -W2 10.0.20.10")
+    speed = float(on("client", "iperf3 -c 10.0.10.5 -t 5 -f m | awk '/receiver/{print $7}'"))
+    cli("capture", "stop", NET, "server.int1")
+    data, at, tags = tape.read_bytes(), 24, {}
+    while at + 16 <= len(data):
+        size = struct.unpack_from("<I", data, at + 8)[0]
+        kind, tag = struct.unpack_from(">HH", data, at + 16 + 12)
+        tags[tag & 4095 if kind == 0x8100 else 1] = tags.get(tag & 4095 if kind == 0x8100 else 1, 0) + 1
+        at += 16 + size
+    print("Frames in each VLAN:", tags)
+    assert tags.get(10, 0) > 1000 and tags.get(20, 0) >= 2 and set(tags) <= {1, 10, 20}
+    assert speed > 100 and routed_speed > 100
+    table = cli("net", "macs", NET, "s2")
+    assert re.search(r"^VLAN ", table) and re.search(r"^10 .*server", table, re.M) and re.search(r"^20 .*guest", table, re.M), table
+    step(f"a VM with tags of its own was next to both VLANs, at {speed:.0f} Mbps, and the recording shows the tags")
+
+    # A VM in one VLAN cannot get into another by writing tags.
+    on("client", "D=$(ip -o route get 10.0.10.1 | grep -o 'dev [^ ]*' | cut -c5-); sudo ip link add link $D name v20 type vlan id 20 && sudo ip addr add 10.0.20.66/24 dev v20 && sudo ip link set v20 up")
+    assert "100% packet loss" in on("client", "ping -c2 -W1 -I v20 10.0.20.10")
+    step("a VM in VLAN 10 could not get into VLAN 20 by writing tags")
+
+
 def experiment():
     global NET
     NET = "small-network"
@@ -804,7 +878,7 @@ def experiment():
     step("both VMs were shut down with one command")
 
 
-PARTS = {"tcp": tcp, "failures": failures, "firewall": firewall, "routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment, "mtu": mtu}
+PARTS = {"tcp": tcp, "failures": failures, "firewall": firewall, "vlans": vlans, "routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment, "mtu": mtu}
 if len(sys.argv) == 1:
     runs = [subprocess.Popen([sys.executable, __file__, part]) for part in ("routed", "own-dhcp")]
     runs[1].wait()  # makes room in memory for the next two
@@ -812,7 +886,7 @@ if len(sys.argv) == 1:
     runs[0].wait()
     runs.append(subprocess.Popen([sys.executable, __file__, "experiment"]))
     runs[-1].wait()  # this one compares speeds, so it runs alone
-    for part in ("failures", "firewall"):
+    for part in ("failures", "firewall", "vlans"):
         runs.append(subprocess.Popen([sys.executable, __file__, part]))
         runs[-1].wait()
     runs.append(subprocess.Popen([sys.executable, __file__, "tcp"]))
@@ -828,7 +902,7 @@ VMS = ("ada", "web1", "bob", "dhcp-server", "dhcp-client", "walker", "sizer", "j
 def stop_all():
     for vm in VMS:
         subprocess.run([str(CLI), "--home", str(HOME), "vm", "stop", vm], capture_output=True)
-    for net in ("small-network", "own-dhcp", "routers", "mtu", "jumbo", "tcp", "failures", "firewall"):
+    for net in ("small-network", "own-dhcp", "routers", "mtu", "jumbo", "tcp", "failures", "firewall", "vlans"):
         subprocess.run([str(CLI), "--home", str(HOME), "net", "stop", net], capture_output=True)
 
 
