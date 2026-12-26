@@ -715,7 +715,7 @@ server.int1|r2.a
     time.sleep(3)
     cli("firewall", "remove", NET, "r2", "3")
     worker.join()
-    speeds = [float(x) for x in re.findall(r"sec +\S+ MBytes +([\d.]+) Mbits/sec +\d+ ", out["text"])]
+    speeds = [float(x) for x in re.findall(r"sec +\S+ [KMG]?Bytes +([\d.]+) Mbits/sec +\d+ ", out["text"].split("- - -")[0])]
     print("Mbps each second:", speeds)
     assert len(speeds) >= 8 and min(speeds[1:5]) > 50 and speeds[-1] < 1, out["text"]
     step("a transfer went on while another rule was added, and stopped when its own was removed")
