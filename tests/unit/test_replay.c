@@ -11,7 +11,11 @@
 #include "platform/net.h"
 
 enum { S = 1000000000 };
+#ifdef _WIN32
 #define HOME "test-replay-home"
+#else
+#define HOME "/tmp/mcf-test-replay" /* a network needs a short path */
+#endif
 static mcf_vm_manager m;
 static mcf_topology *t;
 static mcf_fabric *f;
@@ -70,7 +74,12 @@ static void test_example(const char *folder)
     mcf_measurements x;
     mcf_replay_status s;
     snprintf(path, sizeof path, "%s/three-clouds.topology", folder);
-    CHECK(mcf_lab_open(&m, path, id) && mcf_lab_load(&m, id, t));
+    const int opened = mcf_lab_open(&m, path, id) && mcf_lab_load(&m, id, t);
+    CHECK(opened);
+    if (!opened) {
+        printf("%s\n", m.message);
+        exit(1);
+    }
     snprintf(path, sizeof path, "%s/made-up-day", folder);
     CHECK(mcf_measurements_load(&m, id, path, &x));
     CHECK(x.files == 24 && x.pairs == 6 && !x.missing_pairs && !x.gaps && !x.kept && x.least_ms == 81.5 && x.most_ms == 383.5 &&
