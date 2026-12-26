@@ -146,6 +146,18 @@ Units for `delay` are `rtt-ms` or `oneway-ms`; units for `bandwidth` are `kbps`,
 - Traffic between hosts in the same region does not cross the backbone, so its metrics do not apply.
 - Each pair of regions has its own bandwidth limit in each direction, shared by all traffic between them.
 
+#### Measurements for a replay
+
+`mcfabric-cli replay load` and **Replay** in the graphical program read a folder of metrics files, to repeat how the delays between regions changed. This is not part of the topology file.
+
+- There is one file for each time, usually each hour, with the time in its name: `summary-20250202-0500.metrics`. Names can also end in `.data`. If both are there for the same time, `.metrics` counts. Other files are ignored.
+- They have the format of a metrics file. In `[edges]`, only `delay=` counts, which is a round trip in milliseconds: `aws.us-east-1|gcp.us-east1|delay=17.90`. Each direction gets half of its own entry. Other values, such as `bandwidth=`, can be there, but are not used.
+- Only pairs of regions of the same cloud in the network count. A pair that is in no file keeps its delay.
+- A value that is missing or 0 leaves the one before it. If hours are missing, the last one before the gap lasts until the gap ends.
+- All paths change at once when an hour begins. Nothing is made up for the time in between.
+- MCFabric keeps the delays that it needs in the network's own folder. Load the folder again after adding regions to the network.
+- The delays from the replay replace those set by hand or by timed events when the next hour begins.
+
 #### Prices of a cloud
 
 An egress file says what one cloud charges, such as [aws.egress](examples/aws.egress). `cloud=aws` in its `[global]` section means the regions whose names begin with `aws.`. Prices are for each `datasize`, such as `1000G`.

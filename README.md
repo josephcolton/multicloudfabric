@@ -115,6 +115,30 @@ While the network is on, click the cloud to see how much went where and what it 
 
 The delays were measured in February 2025 and the prices are list prices from April 2025. Prices that fall with the amount and free amounts are not included. To use other data, write a topology file with your own [metrics and egress files](docs/topology_format.md#prices-of-a-cloud), and open it.
 
+### Replay measured delays
+
+The delays between regions of real clouds change from hour to hour. If you have measured them, a running network can repeat that, to see how a relay or an overlay reacts.
+
+1. Start the network, click the cloud, and choose **Replay**.
+2. Press **Choose measurements**, and choose a folder with a file for each hour, such as `summary-20250202-0500.metrics`. To try it, choose [made-up-day](docs/examples/made-up-day), which goes with [three-clouds.topology](docs/examples/three-clouds.topology). Its numbers are not real.
+3. Set the first and last hour, and how long a measured hour lasts, and press **Start**.
+
+**Pause** stays at an hour, and the slider goes to another one. **Stop** gives the paths the delays from before.
+
+- Only the delays change. Bandwidth, loss and prices stay as they are in the network.
+- Going faster than real time shortens only the measured hours. TCP, and programs that check their paths every few minutes, react as slowly as always. For those, let an hour last longer.
+
+From scripts:
+
+```text
+mcfabric-cli replay load three-clouds made-up-day
+mcfabric-cli replay start three-clouds from=20250101-0800 to=20250101-1300 hour=60s --wait    # prints when each hour begins
+mcfabric-cli replay jump three-clouds 20250101-1000
+mcfabric-cli replay stop three-clouds
+```
+
+See [the format of the files](docs/topology_format.md#measurements-for-a-replay).
+
 ### See what traffic costs
 
 Clouds charge for data that leaves. To model that, click a link and open **Egress cost**, or set it for the link in the editor. **Add** a price per GB for each destination, and one for **Everywhere else**. As in a firewall, the first line that fits counts.

@@ -1,0 +1,16 @@
+# Made up, not measured: it shows the format, and gives the replay something to do.
+[metrics]
+delay|MIN|ADD+1
+
+[nodes]
+aws.us-east-1|Virginia
+azure.westeurope|Netherlands
+gcp.asia-east1|Taiwan
+
+[edges]
+aws.us-east-1|azure.westeurope|delay=83.68
+azure.westeurope|aws.us-east-1|delay=84.18
+aws.us-east-1|gcp.asia-east1|delay=194.05
+gcp.asia-east1|aws.us-east-1|delay=194.55
+azure.westeurope|gcp.asia-east1|delay=208.42
+gcp.asia-east1|azure.westeurope|delay=208.92

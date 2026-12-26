@@ -442,7 +442,7 @@ static void remove_lab_file(const char *name, void *context)
     size_t n = strlen(name);
     char path[MCF_PATH];
     int ours = !strcmp(name, "active.topology") || !strcmp(name, "new.topology") ||
-               !strcmp(name, "network.log") || (n > 5 && !strcmp(name + n - 5, ".sock")) ||
+               !strcmp(name, "network.log") || !strcmp(name, "replay.rtt") || !strcmp(name, "replay.new") || (n > 5 && !strcmp(name + n - 5, ".sock")) ||
                (n > 8 && !strcmp(name + n - 8, ".metrics")) || (n > 7 && !strcmp(name + n - 7, ".egress"));
     if (ours && mcf_path(path, "%s/%s", (char *)context, name))
         mcf_remove_file(path);

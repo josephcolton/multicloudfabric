@@ -19,6 +19,7 @@
 #include "network/fabric.h"
 #include "network/nat.h"
 #include "network/packet.h"
+#include "network/replay.h"
 #include "network/schedule.h"
 #include "network/transport/frame_stream.h"
 #include "platform/net.h"
@@ -44,6 +45,7 @@ typedef struct {
 static mcf_topology *topology;
 static mcf_fabric *fabric;
 static mcf_schedule *schedule;
+static mcf_replay *replay;
 static mcf_nat *nats[MCF_MAX_DEVICES];
 static host_port ports[MCF_MAX_IFACES];
 static int port_count, port_of[MCF_MAX_IFACES];
@@ -949,6 +951,45 @@ static const char *events_request(char **word, int count)
     return "unknown request";
 }
 
+static const char *load_replay(void) { return mcf_replay_load(replay, mcf_recording_read("replay.rtt")); }
+
+/* Measured delays that are replayed. */
+static const char *replay_request(char **word, int count)
+{
+    const int64_t now = mcf_clock_ns();
+    if (count == 0) {
+        const mcf_replay_status s = mcf_replay_now(replay, now);
+        const int64_t times[5] = {s.first, s.last, s.from, s.to, s.minutes};
+        char line[256], text[5][MCF_REPLAY_TIME];
+        for (int i = 0; i < 5; i++)
+            mcf_replay_time(text[i], times[i]);
+        snprintf(line, sizeof line, "replay|%s|%s|%s|%s|%s|%" PRId64 "|%d|%d|%s|%" PRId64 "|%d|%d\n", mcf_replay_names[s.state], text[0], text[1],
+                 text[2], text[3], s.hour_ms, s.step, s.steps, text[4], s.since_ms, s.pairs, s.missing);
+        say(line);
+        return NULL;
+    }
+    if (count == 4 && !strcmp(word[0], "start")) {
+        const int64_t from = word[1][0] ? mcf_replay_minutes(word[1]) : MCF_NO_TIME, to = word[2][0] ? mcf_replay_minutes(word[2]) : MCF_NO_TIME;
+        if ((word[1][0] && from == MCF_NO_TIME) || (word[2][0] && to == MCF_NO_TIME))
+            return "write a time like 20250202-0500";
+        return mcf_replay_start(replay, from, to, strtoll(word[3], NULL, 10), now);
+    }
+    if (count == 2 && !strcmp(word[0], "jump")) {
+        const int64_t to = mcf_replay_minutes(word[1]);
+        return to == MCF_NO_TIME ? "write a time like 20250202-0500" : mcf_replay_jump(replay, to, now);
+    }
+    if (count != 1)
+        return "unknown request";
+    if (!strcmp(word[0], "load"))
+        return load_replay();
+    if (!strcmp(word[0], "pause") || !strcmp(word[0], "continue"))
+        return mcf_replay_pause(replay, word[0][0] == 'p', now);
+    if (strcmp(word[0], "stop") != 0)
+        return "unknown request";
+    mcf_replay_stop(replay);
+    return NULL;
+}
+
 /* Carries out a request, returning what was wrong with it or NULL. */
 static const char *obey(char **word, int count)
 {
@@ -987,6 +1028,8 @@ static const char *obey(char **word, int count)
         return power(word[1], word[2]);
     } else if (!strcmp(word[0], "events")) {
         return events_request(word + 1, count - 1);
+    } else if (!strcmp(word[0], "replay")) {
+        return replay_request(word + 1, count - 1);
     } else if (count == 1 && !strcmp(word[0], "keep")) {
         say_kept();
     } else if (!strcmp(word[0], "firewall")) {
@@ -1093,6 +1136,8 @@ static int wait_ms(int most)
     int64_t next = mcf_fabric_next(fabric), event = mcf_schedule_next(schedule);
     if (event < next)
         next = event;
+    if (mcf_replay_next(replay) < next)
+        next = mcf_replay_next(replay);
     if (next == INT64_MAX)
         return most;
     if (!precise) {
@@ -1196,6 +1241,10 @@ static void run(void)
             mcf_fabric_run(fabric, due); /* what came before it is still as before */
             mcf_schedule_run(schedule, mcf_clock_ns());
         }
+        for (int64_t due; (due = mcf_replay_next(replay)) <= mcf_clock_ns();) {
+            mcf_fabric_run(fabric, due);
+            mcf_replay_run(replay, due);
+        }
         mcf_fabric_run(fabric, mcf_clock_ns());
         for (int i = 0; i < port_count; i++)
             transmit(&ports[i]);
@@ -1236,7 +1285,10 @@ int main(void)
     mcf_random(&seed, sizeof seed);
     fabric = mcf_fabric_new(topology, &callbacks, NULL, mcf_nat_dns(nat_network), seed);
     schedule = fabric ? mcf_schedule_new(topology, fabric, act, NULL) : NULL;
-    int ok = schedule != NULL;
+    replay = fabric ? mcf_replay_new(topology, fabric) : NULL;
+    int ok = schedule != NULL && replay != NULL;
+    if (ok && mcf_exists("replay.rtt"))
+        load_replay(); /* it may be of no use to a network that was changed */
     for (int i = 0; ok && i < topology->iface_count; i++) {
         int device = topology->ifaces[i].device;
         if (topology->ifaces[i].nat && !nats[device] &&
@@ -1266,6 +1318,7 @@ int main(void)
     for (int d = 0; d < topology->device_count; d++)
         mcf_nat_free(nats[d]);
     mcf_schedule_free(schedule);
+    mcf_replay_free(replay);
     mcf_fabric_free(fabric);
     free(topology);
     /* Last, because the network may be started again as soon as this is gone. */
