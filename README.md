@@ -6,6 +6,14 @@ Licensed under the GNU GPL, version 3 or later.
 
 **Status:** early development. `mcfabric` is a graphical program for creating, installing and running virtual machines, and connecting them through a network described in a text file. `mcfabric-cli` does the same from scripts, and can also change links while they are in use. See [docs/mvp.md](docs/mvp.md) for the plan.
 
+![A network with two routers, two switches and five hosts, drawn as a map in MCFabric](docs/images/network.png)
+
+| How busy a link is | Delays and costs between clouds |
+|---|---|
+| ![Graphs of the traffic, saturation, latency and loss of a link that is full](docs/images/link-statistics.png) | ![A table of the delay, bandwidth, price, traffic and cost between regions of three clouds](docs/images/cloud-regions.png) |
+
+These are the examples [cross-traffic.topology](docs/examples/cross-traffic.topology) and [three-clouds.topology](docs/examples/three-clouds.topology).
+
 ## Install MCFabric on Windows
 
 It needs Windows 11, or Windows 10 version 1809 or later, on an Intel or AMD computer. Administrator rights are needed only for steps 3 and 4.
