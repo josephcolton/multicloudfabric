@@ -83,7 +83,7 @@ configure_file(${SOURCE}/LICENSE ${FOLDER}/LICENSE.txt COPYONLY)
 
 # The GPL asks for the source code to be offered with the program.
 file(GLOB_RECURSE sources RELATIVE ${SOURCE} ${SOURCE}/packaging/* ${SOURCE}/source/* ${SOURCE}/tests/*
-  ${SOURCE}/docs/*.md ${SOURCE}/docs/examples/*)
+  ${SOURCE}/docs/*.md ${SOURCE}/docs/examples/* ${SOURCE}/docs/images/*)
 list(FILTER sources EXCLUDE REGEX "__pycache__")
 list(APPEND sources CMakeLists.txt CMakePresets.json LICENSE README.md)
 list(JOIN sources "\n" sources)
