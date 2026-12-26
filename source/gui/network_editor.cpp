@@ -1068,7 +1068,7 @@ void NetworkEditor::firewallBox(const Design::Device &d, QVBoxLayout *layout)
     auto *p = new FirewallPanel(false);
     QList<FirewallRule> rules;
     for (const int i : places)
-        rules.append({design.ruleWords(design.rules[i])});
+        rules.append(FirewallRule{design.ruleWords(design.rules[i]), 0});
     auto t = QSharedPointer<mcf_topology>::create();
     if (!mcf_topology_parse(t.data(), design.text().constData()))
         t.reset(); /* names can be looked up only while the drawing has no mistakes */

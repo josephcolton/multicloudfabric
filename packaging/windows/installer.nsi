@@ -130,6 +130,8 @@ Section
   File "${SOURCE}\docs\examples\cross-traffic.topology"
   File "${SOURCE}\docs\examples\egress-costs.topology"
   File "${SOURCE}\docs\examples\failures.topology"
+  File "${SOURCE}\docs\examples\firewall.topology"
+  File "${SOURCE}\docs\examples\missing-route.topology"
   File "${SOURCE}\docs\examples\relay.topology"
   File "${SOURCE}\docs\examples\three-clouds.topology"
   File "${SOURCE}\docs\examples\link_sweep.py"

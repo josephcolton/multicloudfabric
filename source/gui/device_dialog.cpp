@@ -581,7 +581,7 @@ void DeviceDialog::showRules(const QStringList &lines)
     for (const QString &line : lines) {
         const QStringList p = line.split('|');
         if (p[0] == "rule" && p.size() == 7)
-            rules.append({p.mid(2, 4), p[6].toDouble()});
+            rules.append(FirewallRule{p.mid(2, 4), p[6].toDouble()});
         if (p[0] == "otherwise" && p.size() == 3)
             rest = {{p[1]}, p[2].toDouble()};
     }

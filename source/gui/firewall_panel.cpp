@@ -109,7 +109,7 @@ bool askRule(QWidget *parent, const mcf_topology &t, const QList<FlowTarget> &pl
     auto *from = chooser("ruleFrom", was[1], was[1], tip, places), *to = chooser("ruleTo", was[2], was[2], tip, places);
     QList<FlowTarget> services;
     for (const auto &k : known)
-        services.append({serviceText(k.service), k.service, {}});
+        services.append(FlowTarget{serviceText(k.service), k.service, QIcon()});
     auto *what = chooser("ruleWhat", was[3], was[3], QObject::tr("Choose one, or write a port like tcp/8080, or ports like udp/5000-5010"), services);
     auto *wrong = new QLabel;
     wrong->setObjectName("ruleWrong");

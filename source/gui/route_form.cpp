@@ -38,7 +38,7 @@ QList<FlowTarget> networkChoices(const mcf_topology &t)
         mcf_format_subnet(subnet, x.address & x.mask, x.mask);
         if (x.address && x.link >= 0 && t.devices[x.device].type == MCF_ROUTER &&
             std::none_of(all.cbegin(), all.cend(), [&](const FlowTarget &n) { return n.name == text(subnet); }))
-            all.append({QString("%1 (%2)").arg(text(subnet), whoIsAt(t, i)), text(subnet), {}});
+            all.append(FlowTarget{QString("%1 (%2)").arg(text(subnet), whoIsAt(t, i)), text(subnet), QIcon()});
     }
     return all;
 }
