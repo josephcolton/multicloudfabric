@@ -19,6 +19,7 @@ add_library(mcfabric STATIC
   source/network/firewall.c
   source/network/fabric.c
   source/network/relay.c
+  source/network/replay.c
   source/network/routing.c
   source/network/schedule.c
   source/network/shaper.c
@@ -31,7 +32,8 @@ add_library(mcfabric STATIC
   source/platform/system_${platform}.c
   source/virtualization/qmp.c
   source/virtualization/vm.c
-  source/core/lab.c)
+  source/core/lab.c
+  source/core/measurements.c)
 target_include_directories(mcfabric PUBLIC source)
 target_compile_options(mcfabric PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror)
 if(WIN32)
@@ -108,6 +110,7 @@ if(MCF_GUI)
     source/gui/new_network_dialog.cpp
     source/gui/new_vm_dialog.cpp
     source/gui/region_table.cpp
+    source/gui/replay_panel.cpp
     source/gui/route_form.cpp
     source/gui/snapshot_dialog.cpp
     source/gui/stats_page.cpp
@@ -124,7 +127,7 @@ if(MCF_GUI)
     source/gui/icons/cloud.png source/gui/icons/router.png source/gui/icons/switch.png source/gui/icons/host.png
     source/gui/icons/test.png source/gui/icons/link.png
     source/gui/icons/ping.png source/gui/icons/tcp.png source/gui/icons/trace.png source/gui/icons/routes.png
-    source/gui/icons/flows.png source/gui/icons/firewall.png
+    source/gui/icons/flows.png source/gui/icons/firewall.png source/gui/icons/replay.png
     source/gui/icons/arp.png source/gui/icons/mac.png
     source/gui/icons/start.png source/gui/icons/shutdown.png source/gui/icons/poweroff.png
     source/gui/icons/settings.png source/gui/icons/more.png source/gui/icons/create.png)
@@ -142,7 +145,7 @@ if(MCF_GUI)
   add_test(NAME gui_network COMMAND test-gui - newVmForm network)
   add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library traffic egress rememberPage)
   add_test(NAME gui_live COMMAND test-gui - cloud failures events routes firewall)
-  add_test(NAME gui_vlans COMMAND test-gui - snapshots vlans)
+  add_test(NAME gui_vlans COMMAND test-gui - snapshots vlans replay)
   set_tests_properties(gui_network gui_forms gui_live gui_vlans PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
   foreach(program mcfabric-gui test-gui)
     target_link_libraries(${program} PRIVATE mcfabric-ui)
@@ -176,7 +179,7 @@ add_executable(test-frame-stream tests/unit/test_frame_stream.c)
 target_link_libraries(test-frame-stream PRIVATE mcfabric)
 add_test(NAME frame_stream COMMAND test-frame-stream)
 
-foreach(name topology fabric traffic egress relay schedule firewall vlan)
+foreach(name topology fabric traffic egress relay replay schedule firewall vlan)
   add_executable(test-${name} tests/unit/test_${name}.c)
   target_link_libraries(test-${name} PRIVATE mcfabric)
   add_test(NAME ${name} COMMAND test-${name} ${CMAKE_SOURCE_DIR}/docs/examples)

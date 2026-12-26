@@ -14,6 +14,7 @@
 class FirewallPanel;
 class HostPanel;
 class RegionTable;
+class ReplayPanel;
 class TrafficPanel;
 class QButtonGroup;
 class QComboBox;
@@ -25,7 +26,7 @@ class QTableWidget;
 class QToolButton;
 
 /* What can be done at a device. */
-enum class Tool { Ping, Tcp, Trace, Routes, Arp, Macs, Traffic, Regions, Firewall };
+enum class Tool { Ping, Tcp, Trace, Routes, Arp, Macs, Traffic, Regions, Firewall, Replay };
 QList<Tool> toolsOf(const mcf_device &d); /* none for a host, whose VM has its own */
 QString toolText(Tool tool);
 QIcon toolIcon(Tool tool);
@@ -40,6 +41,7 @@ public:
     void choose(const QString &device);
     void choose(Tool tool);
     QString networkId() const { return net.id; }
+    void loadMeasurements(const QString &folder); /* to replay them in this network */
     /* Brings it up to date. Returns 0 if it cannot be, because the network has changed. */
     bool display(const NetInfo &net, const QList<VmInfo> &vms, const QMap<QString, QString> &busy,
                  const std::function<VmView(const VmInfo &)> &describe);
@@ -104,6 +106,7 @@ private:
     TrafficPanel *trafficPage;
     RegionTable *regionPage;
     FirewallPanel *firewallPage;
+    ReplayPanel *replayPage;
     void readRegions();
     void showRegions(const QStringList &lines);
     QTableWidget *table;

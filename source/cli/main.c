@@ -7,6 +7,8 @@
 #include <time.h>
 
 #include "core/lab.h"
+#include "core/measurements.h"
+#include "network/replay.h"
 #include "platform/net.h"
 #include "platform/system.h"
 #include "virtualization/vm.h"
@@ -78,6 +80,18 @@ static const char usage[] =
     "                              the same between two regions of a cloud, both ways\n"
     "  path oneway NETWORK REGION REGION CHANGE...\n"
     "                              the same, only from the first to the second\n";
+static const char replay_usage[] =
+    "\n"
+    "  replay load NETWORK FOLDER  read measured delays between regions of clouds from files\n"
+    "                              such as summary-20250202-0500.metrics, one for each hour\n"
+    "  replay start NETWORK [from=TIME] [to=TIME] [hour=60s] [--wait]\n"
+    "                              give the paths these delays, one hour after the other. An\n"
+    "                              hour takes as long as hour= says, from 100ms to 3600s.\n"
+    "                              TIME is like 20250202-0500. --wait says when each begins\n"
+    "  replay show NETWORK         show which hour it is now\n"
+    "  replay jump NETWORK TIME    go on from another hour\n"
+    "  replay pause|continue|stop NETWORK\n"
+    "                              stop also gives the paths the delays from before\n";
 static const char snapshot_usage[] =
     "\n"
     "  snapshot list VM            show what can be gone back to\n"
@@ -785,6 +799,105 @@ static void print_event(void *context, char *line)
     fflush(stdout);
 }
 
+typedef struct { char state[16], now[16]; int wait, step, steps; long long since; } replay_visit;
+
+static void print_replay(void *context, char *line)
+{
+    replay_visit *v = context;
+    char first[16], last[16], from[16], to[16];
+    int step, pairs, missing;
+    long long hour_ms;
+    if (sscanf(line, "replay|%15[a-z]|%15[0-9-]|%15[0-9-]|%15[0-9-]|%15[0-9-]|%lld|%d|%d|%15[0-9-]|%lld|%d|%d", v->state, first, last, from, to,
+               &hour_ms, &step, &v->steps, v->now, &v->since, &pairs, &missing) != 12)
+        return;
+    if (!v->wait) {
+        if (!strcmp(v->state, "none")) {
+            printf("There are no measurements yet. Load a folder with 'replay load'.\n");
+            return;
+        }
+        printf("Measured from %s to %s, for %d pairs of regions\n", first, last, pairs);
+        if (missing)
+            printf("%d pairs are not in the measurements, and keep their delay\n", missing);
+        if (!strcmp(v->state, "ready"))
+            printf("The replay is off\n");
+        else
+            printf("The replay is %s: %s, which is %d of %d, from %s to %s. An hour takes %g s\n", v->state, v->now, step, v->steps, from, to,
+                   (double)hour_ms / 1000);
+        return;
+    }
+    if (step != v->step && step) { /* the clock time at which it began, to compare with other records */
+        const time_t began = time(NULL) - (time_t)(v->since / 1000);
+        const struct tm *local = localtime(&began);
+        char when[32] = "";
+        if (local)
+            strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", local);
+        printf("%s  %s  %d of %d\n", when, v->now, step, v->steps);
+        fflush(stdout);
+    }
+    v->step = step;
+}
+
+static int replay_command(int argc, char **argv)
+{
+    replay_visit v = {0};
+    if (argc == 2 && !strcmp(argv[0], "show"))
+        return finish(mcf_lab_request(&manager, argv[1], "replay", print_replay, &v), "", "");
+    if (argc == 3 && !strcmp(argv[0], "load")) {
+        mcf_measurements x;
+        char first[MCF_REPLAY_TIME], last[MCF_REPLAY_TIME];
+        if (!mcf_measurements_load(&manager, argv[1], argv[2], &x))
+            return finish(0, "", "");
+        mcf_replay_time(first, x.first);
+        mcf_replay_time(last, x.last);
+        printf("Read %d files from %s to %s: %d pairs of regions, with round trips from %g to %g ms.\n", x.files, first, last, x.pairs,
+               x.least_ms, x.most_ms);
+        if (x.gaps)
+            printf("There are %d gaps of more than an hour. The delays before a gap stay until it ends.\n", x.gaps);
+        if (x.kept)
+            printf("%lld values are missing. The one before stays.\n", (long long)x.kept);
+        if (x.missing_pairs)
+            printf("%d pairs are in no file, and keep their delay.\n", x.missing_pairs);
+        return 0;
+    }
+    if (argc >= 2 && !strcmp(argv[0], "start")) {
+        char request_text[100];
+        const char *from = "", *to = "";
+        double hour = 60000;
+        for (int i = 2; i < argc; i++) {
+            char unit[4] = "", rest;
+            if (!strcmp(argv[i], "--wait"))
+                v.wait = 1;
+            else if (!strncmp(argv[i], "from=", 5) && mcf_replay_minutes(argv[i] + 5) != MCF_NO_TIME)
+                from = argv[i] + 5;
+            else if (!strncmp(argv[i], "to=", 3) && mcf_replay_minutes(argv[i] + 3) != MCF_NO_TIME)
+                to = argv[i] + 3;
+            else if (sscanf(argv[i], "hour=%lf%3[a-z]%c", &hour, unit, &rest) == 2 && (!strcmp(unit, "ms") || !strcmp(unit, "s")) && hour > 0 && hour < 1e9)
+                hour *= unit[0] == 'm' ? 1 : 1000;
+            else
+                return usage_error("not a valid setting of 'replay start': ", argv[i]);
+        }
+        snprintf(request_text, sizeof request_text, "replay|start|%s|%s|%lld", from, to, (long long)(hour + 0.5));
+        int ok = mcf_lab_request(&manager, argv[1], request_text, NULL, NULL);
+        while (ok && v.wait) {
+            ok = mcf_lab_request(&manager, argv[1], "replay", print_replay, &v);
+            if (strcmp(v.state, "running") != 0 && strcmp(v.state, "paused") != 0)
+                break;
+            mcf_sleep(50);
+        }
+        return finish(ok, "", "");
+    }
+    if (argc == 3 && !strcmp(argv[0], "jump"))
+        return finish(request(argv[1], "replay|jump", argv + 2, 1, NULL), "", "");
+    if (argc == 2)
+        for (const char *const *w = (const char *const[]){"pause", "continue", "stop", NULL}; *w; w++)
+            if (!strcmp(argv[0], *w)) {
+                char text[32];
+                snprintf(text, sizeof text, "replay|%s", *w);
+                return finish(request(argv[1], text, NULL, 0, NULL), "", "");
+            }
+    return usage_error("unknown or incomplete 'replay' command: ", argc ? argv[0] : "");
+}
+
 static int events_command(int argc, char **argv)
 {
     static event_visit v;
@@ -1037,6 +1150,7 @@ int main(int argc, char **argv)
         fputs(usage, first >= argc ? stderr : stdout);
         fputs(route_usage, first >= argc ? stderr : stdout);
         fputs(more_usage, first >= argc ? stderr : stdout);
+        fputs(replay_usage, first >= argc ? stderr : stdout);
         fputs(snapshot_usage, first >= argc ? stderr : stdout);
         return first >= argc ? 2 : 0;
     }
@@ -1069,6 +1183,8 @@ int main(int argc, char **argv)
         result = egress_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "traffic"))
         result = traffic_command(argc - first - 1, argv + first + 1);
+    else if (!strcmp(argv[first], "replay"))
+        result = replay_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "events"))
         result = events_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "capture"))

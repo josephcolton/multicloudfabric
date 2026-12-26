@@ -4,6 +4,7 @@
 #include <QButtonGroup>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QFileDialog>
 #include <QFontDatabase>
 #include <QFormLayout>
 #include <QFutureWatcher>
@@ -13,6 +14,7 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QSettings>
 #include <QStackedWidget>
 #include <QTableWidget>
 #include <QToolButton>
@@ -25,6 +27,7 @@
 #include "gui/network_page.h"
 #include "gui/cloud_catalog.h"
 #include "gui/region_table.h"
+#include "gui/replay_panel.h"
 #include "gui/route_form.h"
 #include "gui/traffic_panel.h"
 
@@ -37,7 +40,7 @@ QList<Tool> toolsOf(const mcf_device &d)
     if (d.type == MCF_SWITCH || d.type == MCF_REGION)
         return {Tool::Macs};
     if (d.type == MCF_BACKBONE)
-        return {Tool::Regions, Tool::Routes, Tool::Arp};
+        return {Tool::Regions, Tool::Replay, Tool::Routes, Tool::Arp};
     if (d.type == MCF_TEST)
         return {Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Traffic, Tool::Routes, Tool::Arp};
     return {Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Routes, Tool::Firewall, Tool::Arp};
@@ -55,13 +58,14 @@ QString toolText(Tool tool)
     case Tool::Traffic: return DeviceDialog::tr("Traffic");
     case Tool::Regions: return DeviceDialog::tr("Regions");
     case Tool::Firewall: return DeviceDialog::tr("Firewall");
+    case Tool::Replay: return DeviceDialog::tr("Replay");
     }
     return {};
 }
 
 static QString toolName(Tool tool)
 {
-    static const char *const names[] = {"ping", "tcp", "trace", "routes", "arp", "mac", "flows", "cloud", "firewall"};
+    static const char *const names[] = {"ping", "tcp", "trace", "routes", "arp", "mac", "flows", "cloud", "firewall", "replay"};
     return names[int(tool)];
 }
 
@@ -104,7 +108,7 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     auto *row = new QHBoxLayout(tools);
     row->setContentsMargins(0, 0, 0, 0);
     buttons = new QButtonGroup(this);
-    for (Tool t : {Tool::Regions, Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Traffic, Tool::Routes, Tool::Firewall, Tool::Arp, Tool::Macs}) {
+    for (Tool t : {Tool::Regions, Tool::Replay, Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Traffic, Tool::Routes, Tool::Firewall, Tool::Arp, Tool::Macs}) {
         auto *b = new QToolButton;
         b->setObjectName(toolName(t));
         b->setText(toolText(t));
@@ -165,6 +169,21 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     connect(firewallPage, &FirewallPanel::removed, this, [=, this](int at) { changeRules({"remove", name(), QString::number(at)}); });
     connect(firewallPage, &FirewallPanel::moved, this, [=, this](int from, int to) { changeRules({"move", name(), QString::number(from), QString::number(to)}); });
     connect(firewallPage, &FirewallPanel::restChanged, this, [=, this](const QString &verdict) { changeRules({"otherwise", name(), verdict}); });
+    replayPage = new ReplayPanel;
+    connect(replayPage, &ReplayPanel::folderWanted, this, [this] {
+        const QString before = QSettings().value("measurements").toString();
+        const QString folder = QFileDialog::getExistingDirectory(this, tr("Choose the folder with the measurements"), before);
+        if (!folder.isEmpty())
+            loadMeasurements(folder);
+    });
+    connect(replayPage, &ReplayPanel::wanted, this, [this](const QString &request) {
+        asked++; /* an answer on its way is from before */
+        askAll({request, "replay"}, [this](const QStringList &lines, const QString &error) {
+            reading = false;
+            replayPage->complain(error);
+            replayPage->take(lines.value(0));
+        });
+    });
     offNote = new QWidget;
     auto *off = new QHBoxLayout(offNote);
     off->setContentsMargins(0, 0, 0, 0);
@@ -177,7 +196,7 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     off->addStretch();
     offNote->setVisible(!net.running);
     pages = new QStackedWidget;
-    for (QWidget *page : std::initializer_list<QWidget *>{ping.page, tcp.page, trace.page, tablePage, hostPage, trafficPage, regionPage, firewallPage})
+    for (QWidget *page : std::initializer_list<QWidget *>{ping.page, tcp.page, trace.page, tablePage, hostPage, trafficPage, regionPage, firewallPage, replayPage})
         pages->addWidget(page);
 
     auto *head = new QHBoxLayout;
@@ -480,6 +499,15 @@ void DeviceDialog::showTool()
         }
         return;
     }
+    if (tool == Tool::Replay) {
+        replayPage->setUsable(net.running);
+        pages->setCurrentWidget(replayPage);
+        if (net.running) {
+            timer.start();
+            readTable();
+        }
+        return;
+    }
     if (tool == Tool::Traffic) {
         trafficPage->display(net, name());
         pages->setCurrentWidget(trafficPage);
@@ -572,6 +600,27 @@ void DeviceDialog::changeAndKeep(const QStringList &requests, const std::functio
     });
 }
 
+/* --- Replay ----------------------------------------------------------------------- */
+
+void DeviceDialog::loadMeasurements(const QString &folder)
+{
+    using Result = QPair<mcf_measurements, QString>;
+    QSettings().setValue("measurements", folder);
+    replayPage->loading();
+    auto *watcher = new QFutureWatcher<Result>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+        watcher->deleteLater();
+        replayPage->loaded(watcher->result().first, watcher->result().second);
+        if (tool == Tool::Replay)
+            readTable();
+    });
+    watcher->setFuture(QtConcurrent::run([m = manager, id = net.id, folder]() mutable {
+        mcf_measurements found{};
+        const bool ok = mcf_measurements_load(&m, id.toUtf8().constData(), folder.toUtf8().constData(), &found);
+        return Result(found, ok ? QString() : QString::fromUtf8(m.message));
+    }));
+}
+
 /* --- Firewall ------------------------------------------------------------------- */
 
 void DeviceDialog::showRules(const QStringList &lines)
@@ -637,6 +686,16 @@ void DeviceDialog::readTable()
     reading = true;
     if (tool == Tool::Regions) {
         readRegions();
+        return;
+    }
+    if (tool == Tool::Replay) {
+        ask("replay", [this](const QStringList &lines, const QString &error) {
+            reading = false;
+            if (error.isEmpty())
+                replayPage->take(lines.value(0));
+            else
+                replayPage->complain(error);
+        });
         return;
     }
     if (tool == Tool::Traffic) {

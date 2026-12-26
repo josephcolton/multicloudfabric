@@ -136,6 +136,7 @@ Section
   File "${SOURCE}\docs\examples\relay.topology"
   File "${SOURCE}\docs\examples\three-clouds.topology"
   File "${SOURCE}\docs\examples\link_sweep.py"
+  File /r "${SOURCE}\docs\examples\made-up-day"
   SetOverwrite on
 
   SetOutPath "$INSTDIR" ; the shortcut starts the program in this folder

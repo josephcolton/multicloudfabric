@@ -8,6 +8,7 @@
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDoubleSpinBox>
+#include <QDateTimeEdit>
 #include <QDir>
 #include <QInputDialog>
 #include <QLabel>
@@ -20,8 +21,10 @@
 #include <QRadioButton>
 #include <QSettings>
 #include <QSpinBox>
+#include <QSlider>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QTimeZone>
 #include <QToolTip>
 #include <QToolButton>
 #include <QTemporaryDir>
@@ -2700,6 +2703,96 @@ private slots:
         answer(QMessageBox::Yes, &said);
         find<QAction>(w, "deleteNet")->trigger();
         QTRY_VERIFY(!page->selected());
+    }
+
+    /* Measured delays between regions, one hour after the other. */
+    void replay()
+    {
+        QString said;
+        MainWindow w(manager);
+        w.show();
+        w.openNetwork(EXAMPLES "/three-clouds.topology");
+        auto *page = w.findChild<NetworkPage *>();
+        QTRY_VERIFY(page->selected() && find<QAction>(w, "startNet")->isEnabled());
+        find<QAction>(w, "startNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(page->selected()->running && find<QAction>(w, "stopNet")->isEnabled(), 15000);
+        emit page->deviceClicked("clouds");
+        QPointer<DeviceDialog> dialog = w.findChild<DeviceDialog *>();
+        QVERIFY(dialog);
+        QTest::mouseClick(find<QToolButton>(*dialog, "replay"), Qt::LeftButton);
+        auto *choose = find<QPushButton>(*dialog, "replayChoose"), *start = find<QPushButton>(*dialog, "replayStart"),
+             *pause = find<QPushButton>(*dialog, "replayPause"), *stop = find<QPushButton>(*dialog, "replayStop");
+        auto *data = find<QLabel>(*dialog, "replayData"), *now = find<QLabel>(*dialog, "replayNow"), *message = find<QLabel>(*dialog, "replayMessage"),
+             *duration = find<QLabel>(*dialog, "replayDuration");
+        auto *from = find<QDateTimeEdit>(*dialog, "replayFrom"), *to = find<QDateTimeEdit>(*dialog, "replayTo");
+        auto *hour = find<QSpinBox>(*dialog, "replayHour");
+        auto *place = find<QSlider>(*dialog, "replayPlace");
+        QTRY_VERIFY(choose->isEnabled());
+        QVERIFY(!start->isEnabled() && !pause->isEnabled() && !stop->isEnabled() && !place->isVisible() && data->text().contains("No measurements"));
+        dialog->loadMeasurements(EXAMPLES);
+        QTRY_VERIFY(message->text().contains("in no file") || message->text().contains("Read 1 files")); /* the one that the catalog is made of */
+        dialog->loadMeasurements(home.path());
+        QTRY_VERIFY(message->text().contains("has no files like"));
+        dialog->loadMeasurements(EXAMPLES "/made-up-day");
+        QTRY_VERIFY(message->text().contains("Read 24 files") && start->isEnabled() && data->text().contains("1 Jan 2025"));
+        QCOMPARE(message->text(), "Read 24 files. Round trips take from 81.5 to 383.5 ms.");
+        QCOMPARE(from->dateTime().toString("yyyyMMdd-HHmm") + to->dateTime().toString("yyyyMMdd-HHmm"), "20250101-000020250101-2300");
+        QCOMPARE(duration->text(), "This takes 24 minutes.");
+        hour->setValue(3600);
+        QCOMPARE(duration->text(), "This takes 24.0 hours.");
+        from->setDateTime(to->dateTime().addSecs(-3600));
+        to->setDateTime(from->dateTime().addSecs(-3600));
+        QVERIFY(!start->isEnabled() && duration->text().contains("must be after"));
+        to->setDateTime(QDateTime({2025, 1, 1}, {12, 0}, QTimeZone::utc()));
+        from->setDateTime(QDateTime({2025, 1, 1}, {8, 0}, QTimeZone::utc()));
+        QTest::mouseClick(start, Qt::LeftButton);
+        QTRY_VERIFY(pause->isEnabled() && stop->isEnabled() && place->isVisible());
+        QTRY_VERIFY(now->text().contains("08:00  (1 of 5)"));
+        QVERIFY(!start->isEnabled() && !choose->isEnabled() && !from->isEnabled() && place->maximum() == 4);
+
+        const auto trip = [this](const char *a, const char *b) {
+            double ms = 0;
+            mcf_lab_test(&manager, "three-clouds", a, b, MCF_PING, 0, [](void *context, const char *line) {
+                const QString text = QString::fromUtf8(line);
+                if (const qsizetype at = text.indexOf(" in "); at >= 0)
+                    *static_cast<double *>(context) = text.mid(at + 4).section(' ', 0, 0).toDouble();
+                return int(*static_cast<double *>(context) == 0);
+            }, &ms);
+            return ms;
+        };
+        double ms = trip("mirror", "user");
+        QVERIFY2(ms > 203 && ms < 225, qPrintable(QString::number(ms)));
+        place->setSliderDown(true); /* go on from 10:00, when that way is slow */
+        place->setSliderPosition(2);
+        QVERIFY(now->text().contains("Go to") && now->text().contains("10:00"));
+        place->setSliderDown(false);
+        QTRY_VERIFY(now->text().contains("10:00  (3 of 5)"));
+        ms = trip("mirror", "user");
+        QVERIFY2(ms > 383 && ms < 390, qPrintable(QString::number(ms)));
+        QTest::mouseClick(pause, Qt::LeftButton);
+        QTRY_VERIFY(now->text().contains("paused") && pause->text().contains("ontinue"));
+        picture(*dialog, "device-replay");
+        QTest::mouseClick(pause, Qt::LeftButton);
+        QTRY_VERIFY(!now->text().contains("paused"));
+        QTest::mouseClick(stop, Qt::LeftButton);
+        QTRY_VERIFY(start->isEnabled() && !place->isVisible());
+        ms = trip("mirror", "user");
+        QVERIFY2(ms > 203 && ms < 206, qPrintable(QString::number(ms)));
+
+        /* It ends by itself, and is still there after the network was off. */
+        QVERIFY(mcf_lab_request(&manager, "three-clouds", "replay|start|20250101-2200||100", nullptr, nullptr));
+        QTRY_VERIFY(now->text().contains("Finished"));
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "deleteNet")->isEnabled(), 15000);
+        QTRY_VERIFY(!stop->isEnabled() && !start->isEnabled() && !choose->isEnabled());
+        find<QAction>(w, "startNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(start->isEnabled(), 15000);
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "deleteNet")->isEnabled(), 15000);
+        answer(QMessageBox::Yes, &said);
+        find<QAction>(w, "deleteNet")->trigger();
+        QTRY_VERIFY(!page->selected());
+        QVERIFY(!QFileInfo::exists(QString::fromUtf8(manager.home) + "/networks/three-clouds"));
     }
 
     /* The program opens on the page where it was closed. */
