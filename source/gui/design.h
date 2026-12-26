@@ -67,12 +67,20 @@ public:
         QString price;
     };
 
+    /* Something that happens a while after the timed events were started. */
+    struct Event {
+        QStringList words; /* as in the file, such as "10s", "link", "r1.int2", "down" */
+        int about = 0;     /* the link or device, whose present name is used instead of the one in the words; or 0 */
+    };
+
     QString title, currency = "USD";
     mcf_routing_mode routing = MCF_BY_HOPS;
     unsigned mtu = MCF_MTU; /* of links that do not say */
     int reroute = MCF_REROUTE_MS; /* until routers notice a failure, or -1 if they never do */
     QList<Device> devices;
     QList<Link> links;
+    QList<Event> events;
+    bool eventsAtStart = false; /* they start together with the network */
     QList<Egress> egress; /* in the order of the file, because the first that fits counts */
 
     /* Reads the text of a topology file that has no mistakes. */
@@ -96,6 +104,11 @@ public:
     /* Sets a price, and the destination too if it had another 'before'. */
     void setEgress(const End &from, const QString &before, const QString &to, const QString &price);
     void removeEgress(const End &from, const QString &to);
+
+    /* Finds what an event is about. 't' is this design as a topology. */
+    Event event(const QStringList &words, const mcf_topology &t) const;
+    QStringList eventWords(const Event &e) const;
+    void tidyEvents(); /* forgets those about something that is gone */
 
     int add(mcf_device_type type, const QPoint &at);
     void remove(int id); /* a device or a link */
@@ -122,6 +135,7 @@ private:
     QString freeSubnet(int prefix) const;
     void settle(const End &reference);
     void removeLink(const Link &link);
+    QString endName(const Link &link) const; /* one end, as in a topology that was read from this */
     void separate();
     void tidyEgress();
 

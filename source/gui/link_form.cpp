@@ -1,21 +1,16 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "gui/link_form.h"
 
-#include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QLabel>
 #include <QSignalBlocker>
 
-/* Shows 50 rather than 50.000, and 1300 rather than 1,300. */
-class NumberField : public QDoubleSpinBox {
-public:
-    QString textFromValue(double value) const override
-    {
-        QLocale plain = locale();
-        plain.setNumberOptions(QLocale::OmitGroupSeparator);
-        return plain.toString(value, 'f', QLocale::FloatingPointShortest);
-    }
-};
+QString NumberField::textFromValue(double value) const
+{
+    QLocale plain = locale();
+    plain.setNumberOptions(QLocale::OmitGroupSeparator);
+    return plain.toString(value, 'f', QLocale::FloatingPointShortest);
+}
 
 static QString valueText(double value, const QString &unit)
 {

@@ -41,6 +41,7 @@
 #include "gui/device_dialog.h"
 #include "gui/drawing.h"
 #include "gui/egress_live.h"
+#include "gui/events_panel.h"
 #include "gui/network_editor.h"
 #include "gui/link_dialog.h"
 #include "gui/link_stats.h"
@@ -280,6 +281,8 @@ void MainWindow::makeActions()
                             [this] { shutDownAll(); });
     stopNetAction = add(tr("S&top"), "stopNet", tr("Turn the network off; its virtual machines keep running"),
                         [this] { stopNetwork(); });
+    eventsAction = add(tr("&Timed events..."), "timedEvents", tr("Let links and devices fail, links change, or traffic start at set times"),
+                       [this] { showEvents(); });
     editNetAction = add(tr("&Edit..."), "editNet", tr("Change the network by drawing it"),
                         [this] { editNetwork(); });
     exportNetAction = add(tr("Ex&port topology..."), "exportNet", tr("Save the network as a topology file, to share it or keep it"),
@@ -315,6 +318,8 @@ void MainWindow::makeActions()
     network->addSeparator();
     network->addActions({startNetAction, startVmsAction, shutDownVmsAction, stopNetAction});
     network->addSeparator();
+    network->addAction(eventsAction);
+    network->addSeparator();
     network->addActions({editNetAction, deleteNetAction});
     auto *help = menuBar()->addMenu(tr("&Help"));
     help->addAction(tr("&Check this computer"), this, [this] { checkComputer(false); });
@@ -341,7 +346,7 @@ void MainWindow::fillToolbar()
     bar->addActions(vmPage ? QList<QAction *>{startAction, shutDownAction, powerOffAction}
                            : QList<QAction *>{startNetAction, startVmsAction, shutDownVmsAction, stopNetAction});
     bar->addSeparator();
-    bar->addActions(vmPage ? QList<QAction *>{settingsAction, deleteAction} : QList<QAction *>{editNetAction, deleteNetAction});
+    bar->addActions(vmPage ? QList<QAction *>{settingsAction, deleteAction} : QList<QAction *>{eventsAction, editNetAction, deleteNetAction});
     updateActions();
 }
 
@@ -464,6 +469,15 @@ void MainWindow::showInTester()
         if (!shown)
             costs->close();
     }
+    if (timed) {
+        bool shown = false;
+        for (const NetInfo &net : std::as_const(networks))
+            shown = shown || (net.id == timed->networkId() && timed->display(net));
+        if (!shown) {
+            timed->close();
+            timed = nullptr;
+        }
+    }
     if (linker) {
         bool shown = false;
         for (const NetInfo &net : std::as_const(networks))
@@ -528,6 +542,9 @@ void MainWindow::updateActions()
     startVmsAction->setEnabled(netIdle && !vmsFor(*net, VmAction::Start).isEmpty());
     shutDownVmsAction->setEnabled(netIdle && !vmsFor(*net, VmAction::ShutDown).isEmpty());
     stopNetAction->setEnabled(netIdle && net->running);
+    eventsAction->setEnabled(netIdle && net->running && net->topology);
+    eventsAction->setToolTip(net && !net->running ? tr("Start the network first. To save timed events in it, press Edit.") :
+                                                    tr("Let links and devices fail, links change, or traffic start at set times"));
     editNetAction->setEnabled(netIdle && net->topology);
     exportNetAction->setEnabled(netIdle && net->topology);
     deleteNetAction->setEnabled(netIdle && !net->running);
@@ -1188,6 +1205,26 @@ void MainWindow::showCosts()
     costs->show();
 }
 
+void MainWindow::showEvents()
+{
+    const NetInfo *net = networkPage->selected();
+    if (!net || !net->topology || !net->running)
+        return;
+    if (timed && timed->networkId() != net->id)
+        delete timed;
+    if (!timed) {
+        timed = new EventsDialog(manager, *net, this);
+        timed->setAttribute(Qt::WA_DeleteOnClose);
+        connect(timed, &EventsDialog::acted, this, [this] {
+            changes++; /* what is being read now is already old */
+            refresh();
+        });
+    }
+    timed->show();
+    timed->raise();
+    timed->activateWindow();
+}
+
 void MainWindow::showMapMenu(const QString &device, const QPoint &at)
 {
     const NetInfo *net = networkPage->selected();
@@ -1242,7 +1279,7 @@ void MainWindow::showMapMenu(const QString &device, const QPoint &at)
             }
         menu->addSeparator();
     }
-    menu->addActions({startNetAction, startVmsAction, shutDownVmsAction, stopNetAction, editNetAction});
+    menu->addActions({startNetAction, startVmsAction, shutDownVmsAction, stopNetAction, eventsAction, editNetAction});
     if (device.isEmpty()) /* beside a device, "Delete" would seem to mean the device */
         menu->addActions({exportNetAction, deleteNetAction});
     menu->popup(at);

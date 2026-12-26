@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Connects real Ubuntu VMs to MCFabric networks and tests from inside them.
 
-    python tests/vm/test_net.py [routed | own-dhcp | routers | experiment | mtu]
+    python tests/vm/test_net.py [routed | own-dhcp | routers | experiment | mtu | failures | tcp]
 
 routed    docs/examples/small-network.topology: a server and another machine in
           a DMZ, a client on its own LAN, and one router between them
@@ -12,6 +12,8 @@ routers   docs/examples/three-routers.topology, with a VM at Router 1 and the
 mtu       links that take only small packets, and jumbo frames
 experiment  docs/examples/link_sweep.py: SSH from this computer to the VMs, and a
           test repeated while the link between them changes
+failures  timed events: a download between two VMs goes on while links and routers fail
+tcp       the TCP of test hosts beside that of Linux, and a relay between two VMs
 
 With no name, all of them run, some together, which needs about 5 GB of free memory. The
 internet must be reachable.
@@ -568,6 +570,85 @@ r1.b|r2.b
     step("alone and side by side, it is about as fast as the TCP of Linux")
 
 
+def failures():
+    """A download between two Linux VMs goes on while links and routers fail at set times."""
+    global NET
+    NET = "failures"
+    file = HOME / "failures.topology"
+    file.write_text("""[global]
+version=1
+reroute=1s
+[routers]
+r1|R1
+-iface|a|address=10.0.1.1/24|dhcp=server
+-iface|b|address=10.0.12.1/30
+-iface|c|address=10.0.13.1/30
+-iface|w|nat
+r2|R2
+-iface|a|address=10.0.2.1/24|dhcp=server
+-iface|b|address=10.0.12.2/30
+-iface|c|address=10.0.23.1/30
+r3|R3
+-iface|b|address=10.0.13.2/30
+-iface|c|address=10.0.23.2/30
+[hosts]
+client|Client
+-iface|int1
+server|Server
+-iface|int1
+[links]
+client.int1|r1.a
+server.int1|r2.a
+r1.b|r2.b|delay=5ms|bandwidth=50mbps
+r1.c|r3.b|delay=20ms|bandwidth=50mbps
+r2.c|r3.c|delay=20ms|bandwidth=50mbps
+[events]
+4s|link|r1.b|down
+10s|link|r1.b|up
+14s|power|r3|off
+17s|power|r3|on
+18s|link|r2.b|down
+""")
+    cli("net", "start", str(file))
+    start_reachable(("client", "server"))
+    server = re.search(r"server.int1 .* (\S+)$", cli("net", "status", NET), re.M)[1]
+    step("both VMs reached by SSH")
+    ssh_to("server", "iperf3 -s -D")
+
+    def ttl():
+        r = ssh_to("client", f"ping -c 1 -W 2 {server}")
+        return int(re.search(rb"ttl=(\d+)", r.stdout)[1]) if b"ttl=" in r.stdout else None
+
+    direct = ttl()
+    assert direct
+    seconds = []
+    for run in range(2):
+        cli("events", "start", NET)
+        began = time.monotonic()
+        r = json.loads(ssh_to("client", f"iperf3 -c {server} -t 22 -J").stdout)
+        assert time.monotonic() - began < 30 and "error" not in r, r.get("error")
+        rates = [round(i["sum"]["bits_per_second"] / 1e6, 1) for i in r["intervals"]]
+        print("         Mbps each second:", rates)
+        text = cli("events", "show", NET)
+        assert "The events are done" in text and text.count(" done ") == 5, text
+        assert ttl() == direct - 1, "the packets do not go through R3"
+        # It stopped for a moment at both failures, but not when an unused router failed, and always went on.
+        assert max(rates[:3]) > 35 and max(rates[6:9]) > 20 and min(rates[14:17]) > 20 and rates[-1] > 20, rates
+        assert min(rates[4:6]) < 25 and min(rates[18:20]) < 25, rates
+        seconds.append(r["end"]["sum_received"]["bytes"])
+    assert 0.6 < seconds[0] / seconds[1] < 1.7, seconds
+    cli("events", "stop", NET)
+    assert ttl() == direct and " down" not in cli("link", "show", NET), cli("link", "show", NET)
+    step("a TCP connection between VMs survived two failures, twice in the same way, and all was put back")
+    cli("net", "power", NET, "r2", "off")
+    assert "r2 is turned off" in cli("net", "status", NET) and ttl() is None
+    cli("net", "power", NET, "client", "off", ok=False, says="its own power")
+    cli("net", "power", NET, "r2", "on")
+    time.sleep(1.5)
+    assert ttl() == direct
+    step("a router was turned off and on again")
+
+
 def experiment():
     global NET
     NET = "small-network"
@@ -641,7 +722,7 @@ def experiment():
     step("both VMs were shut down with one command")
 
 
-PARTS = {"tcp": tcp, "routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment, "mtu": mtu}
+PARTS = {"tcp": tcp, "failures": failures, "routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment, "mtu": mtu}
 if len(sys.argv) == 1:
     runs = [subprocess.Popen([sys.executable, __file__, part]) for part in ("routed", "own-dhcp")]
     runs[1].wait()  # makes room in memory for the next two
@@ -649,6 +730,8 @@ if len(sys.argv) == 1:
     runs[0].wait()
     runs.append(subprocess.Popen([sys.executable, __file__, "experiment"]))
     runs[-1].wait()  # this one compares speeds, so it runs alone
+    runs.append(subprocess.Popen([sys.executable, __file__, "failures"]))
+    runs[-1].wait()
     runs.append(subprocess.Popen([sys.executable, __file__, "tcp"]))
     failed = [r.args[-1] for r in runs if r.wait() != 0]
     print("FAILED: " + ", ".join(failed) if failed else "PASSED")
@@ -662,7 +745,7 @@ VMS = ("ada", "web1", "bob", "dhcp-server", "dhcp-client", "walker", "sizer", "j
 def stop_all():
     for vm in VMS:
         subprocess.run([str(CLI), "--home", str(HOME), "vm", "stop", vm], capture_output=True)
-    for net in ("small-network", "own-dhcp", "routers", "mtu", "jumbo", "tcp"):
+    for net in ("small-network", "own-dhcp", "routers", "mtu", "jumbo", "tcp", "failures"):
         subprocess.run([str(CLI), "--home", str(HOME), "net", "stop", net], capture_output=True)
 
 

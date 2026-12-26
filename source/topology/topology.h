@@ -11,7 +11,7 @@ enum {
     MCF_MAX_REGIONS = 128, MCF_MAX_METRICS = 8, MCF_MAX_PRICES = 16,
     MCF_LOWEST_MTU = 576, MCF_MTU = 1500 /* the default, and the internet's */, MCF_HIGHEST_MTU = 9000,
     MCF_REROUTE_MS = 1000 /* the default */, MCF_MOST_REROUTE_MS = 600000,
-    MCF_MAX_RESERVATIONS = 256, MCF_MAX_STREAMS = 256, MCF_MAX_LISTENERS = 256, MCF_MAX_FORWARDS = 256, MCF_MAX_EGRESS = 1024,
+    MCF_MAX_RESERVATIONS = 256, MCF_MAX_STREAMS = 256, MCF_MAX_LISTENERS = 256, MCF_MAX_FORWARDS = 256, MCF_MAX_EGRESS = 1024, MCF_MAX_EVENTS = 256,
     MCF_LOWEST_SIZE = 64, MCF_TRAFFIC_PORT = 5001 /* unless another is given */, MCF_DEVICE_NAME = 41, MCF_IFACE_NAME = 16
 };
 
@@ -83,6 +83,12 @@ typedef struct {
     double price; /* for 10^9 bytes */
 } mcf_egress;
 
+/* Something to do a while after the schedule was started. */
+typedef struct {
+    int64_t at_ms;
+    char what[200]; /* its words, such as "link|r1.int2|down" */
+} mcf_event;
+
 /* What routers look for in a way: few hops, little delay, or much bandwidth. */
 typedef enum { MCF_BY_HOPS, MCF_BY_LATENCY, MCF_BY_THROUGHPUT, MCF_ROUTINGS } mcf_routing_mode;
 extern const char *const mcf_routing_names[MCF_ROUTINGS]; /* as in routing= */
@@ -93,7 +99,8 @@ typedef struct {
     unsigned mtu; /* of links and paths that do not say */
     int reroute_ms; /* how long routers take to notice a failure, or -1 if they never do */
     int device_count, iface_count, link_count, reservation_count, region_count, metrics_count, prices_count;
-    int stream_count, listener_count, forward_count, egress_count;
+    int stream_count, listener_count, forward_count, egress_count, event_count;
+    int events_at_start; /* whether the schedule starts together with the network */
     char currency[8]; /* of egress costs, such as "USD" */
     mcf_device devices[MCF_MAX_DEVICES];
     mcf_iface ifaces[MCF_MAX_IFACES];
@@ -103,6 +110,7 @@ typedef struct {
     mcf_listener listeners[MCF_MAX_LISTENERS];
     mcf_forward forwards[MCF_MAX_FORWARDS];
     mcf_egress egress[MCF_MAX_EGRESS]; /* the first that fits counts */
+    mcf_event events[MCF_MAX_EVENTS]; /* in the order of the file */
     /* [from][to]. From a region to itself is what its hosts send each other. */
     mcf_region_path paths[MCF_MAX_REGIONS][MCF_MAX_REGIONS];
     mcf_region_path internet[MCF_MAX_REGIONS]; /* only the price counts */
@@ -139,6 +147,9 @@ const char *mcf_forward_problem(const mcf_topology *t, const mcf_forward *w); /*
 mcf_region_path *mcf_region_price(mcf_topology *t, const char *from, const char *to);
 /* Reads an egress cost from fields such as "client.int1", "server", "0.09". Returns what is wrong, or NULL. */
 const char *mcf_egress_read(const mcf_topology *t, mcf_egress *e, char **field, int count);
+/* Reads an event from fields such as "10s", "link", "r1.int2", "down". Returns what is wrong, or NULL. */
+const char *mcf_event_read(const mcf_topology *t, mcf_event *e, char **field, int count);
+void mcf_event_time(char out[24], int64_t at_ms); /* such as "2.5s" */
 int mcf_price_read(const char *s, double *price); /* such as "0.09" */
 int mcf_read_subnet(const char *s, uint32_t *network, uint32_t *mask); /* such as "10.0.0.0/8", or one address */
 /* The same for fields such as "udp", "5001". */

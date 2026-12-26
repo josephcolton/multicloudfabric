@@ -29,6 +29,8 @@
 
 #include "gui/cloud_catalog.h"
 #include "gui/device_dialog.h"
+#include "gui/event_form.h"
+#include "gui/events_panel.h"
 #include "gui/link_dialog.h"
 #include "gui/main_window.h"
 #include "gui/network_editor.h"
@@ -1947,6 +1949,182 @@ private slots:
         answer(QMessageBox::Yes, &said);
         find<QAction>(w, "deleteNet")->trigger();
         QTRY_VERIFY(!page->selected());
+    }
+
+    /* Timed events: in a design, in the editor, and in a running network. */
+    void events()
+    {
+        auto t = QSharedPointer<mcf_topology>::create();
+        QVERIFY(mcf_topology_load(t.data(), EXAMPLES "/failures.topology"));
+        QFile file(EXAMPLES "/failures.topology");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        Design d = Design::read(QString::fromUtf8(file.readAll()), *t);
+        QCOMPARE(check(d, t.data()), QString());
+        QVERIFY(d.events.size() == 6 && t->event_count == 6 && d.text().contains("10s|link|r1.int2|down\n") && d.text().contains("reroute=2000ms"));
+        QCOMPARE(eventText(*t, {"link", "r1.int2", "down"}), "Unplug the cable: Router 1 to Router 2");
+        QCOMPARE(eventText(*t, {"link", "r2.int2", "delay=100ms", "loss=1%", "bandwidth=unlimited", "mtu=1500"}),
+                 "Change the link: Router 1 to Router 2: delay 100 ms, loss 1%, no bandwidth limit");
+        QCOMPARE(eventText(*t, {"power", "r3", "off"}), "Turn off Router 3");
+        QCOMPARE(eventText(*t, {"traffic", "stop", "client"}), "Stop all traffic of Client");
+        QVERIFY(eventText(*t, {"traffic", "start", "client", "video"}).startsWith("Start Client: UDP to Server"));
+        /* They follow what they are about, and go with it. */
+        d.eventsAtStart = true;
+        for (Design::Device &x : d.devices)
+            if (x.name == "r1" || x.name == "client")
+                x.name += "-new";
+        QCOMPARE(check(d, t.data()), QString());
+        QVERIFY(t->events_at_start && d.text().contains("10s|link|r1-new.int2|down\n") && d.text().contains("0s|traffic|start|client-new\n"));
+        QCOMPARE(Design::read(d.text(), *t).text(), d.text());
+        for (const Design::Device &x : QList<Design::Device>(d.devices))
+            if (x.name == "r3" || x.name == "client-new")
+                d.remove(x.id);
+        d.tidyEvents();
+        QVERIFY(d.events.size() == 3);
+        QCOMPARE(check(d, t.data()), QString());
+        /* A link between switches is named by its port, which can change. */
+        Design s;
+        const int a = s.add(MCF_SWITCH, {100, 100}), b = s.add(MCF_SWITCH, {300, 100}), h = s.add(MCF_HOST, {100, 200}), c = s.add(MCF_SWITCH, {500, 100});
+        QVERIFY(s.connect(h, a).isEmpty() && s.connect(a, b).isEmpty() && s.connect(b, c).isEmpty());
+        QCOMPARE(check(s, t.data()), QString());
+        for (const char *name : {"s1.int2", "s3.int1"})
+            s.events.append(s.event({"1s", "link", name, "down"}, *t));
+        QVERIFY(s.events[0].about == s.links[1].id && s.events[1].about == s.links[2].id);
+        QCOMPARE(check(s, t.data()), QString());
+        for (int i = 0; i < 2; i++)
+            QCOMPARE(t->ifaces[mcf_topology_find(t.data(), QByteArray(t->events[i].what).split('|')[1].constData())].link, i + 1);
+        s.remove(h);
+        s.tidyEvents();
+        QCOMPARE(check(s, t.data()), QString());
+        for (int i = 0; i < 2; i++)
+            QCOMPARE(t->ifaces[mcf_topology_find(t.data(), QByteArray(t->events[i].what).split('|')[1].constData())].link, i);
+
+        /* The form. */
+        const auto fill = [this](const std::function<void(QDialog &)> &how) {
+            auto *timer = new QTimer(qApp);
+            connect(timer, &QTimer::timeout, this, [=] {
+                auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!form || form->objectName() != "eventForm")
+                    return;
+                timer->stop();
+                timer->deleteLater();
+                how(*form);
+                QTest::mouseClick(find<QPushButton>(*form, "eventOk"), Qt::LeftButton);
+            });
+            timer->start(50);
+        };
+        const auto pick = [this](QDialog &form, const char *box, const QString &text) {
+            auto *b = find<QComboBox>(form, box);
+            QVERIFY2(b->findText(text) >= 0, qPrintable(text));
+            b->setCurrentIndex(b->findText(text));
+        };
+        QVERIFY(mcf_topology_load(t.data(), EXAMPLES "/failures.topology"));
+        QStringList words;
+        fill([&](QDialog &form) {
+            find<QDoubleSpinBox>(form, "eventTime")->setValue(2.5);
+            pick(form, "eventKind", "Turn a device off");
+            pick(form, "eventTarget", "Router 2");
+        });
+        QVERIFY(askEvent(nullptr, *t, &words));
+        QCOMPARE(words.join('|'), "2.5s|power|r2|off");
+        /* Each event of the file comes back as it was. */
+        for (int i = 0; i < t->event_count; i++) {
+            const QStringList was = QStringList(eventTime(t->events[i].at_ms)) + QString(t->events[i].what).split('|');
+            words = was;
+            fill([](QDialog &) {});
+            QVERIFY(askEvent(nullptr, *t, &words));
+            if (i == 4) /* with all settings, not only those that change */
+                QCOMPARE(words.join('|'), "35s|link|r1.int2|delay=100ms|jitter=0ms|loss=1%|bandwidth=20mbps|mtu=1500");
+            else
+                QCOMPARE(words, was);
+        }
+        fill([&](QDialog &form) {
+            pick(form, "eventKind", "Change a link");
+            pick(form, "eventTarget", "Router 2 to Router 3");
+            find<QDoubleSpinBox>(form, "delay")->setValue(70);
+            picture(form, "event-form");
+        });
+        words = QStringList{"5s", "link", "r1.int2", "up"};
+        QVERIFY(askEvent(nullptr, *t, &words));
+        QVERIFY(words.join('|').startsWith("5s|link|r2.int3|delay=70ms|"));
+
+        /* The editor. */
+        file.seek(0);
+        NetworkEditor e("my-net", Design::read(QString::fromUtf8(file.readAll()), *t), {}, [](const Design &x, const Design &) {
+            auto now = QSharedPointer<mcf_topology>::create();
+            return mcf_topology_parse(now.data(), x.text().constData()) && now->event_count == 6 && now->events_at_start ? QString() : QString("wrong"); });
+        e.show();
+        QTRY_VERIFY(e.findChild<QPushButton *>("editEvents") && find<QPushButton>(e, "editEvents")->text().contains("(6)"));
+        bool shown = false;
+        auto *wait = new QTimer(qApp);
+        connect(wait, &QTimer::timeout, this, [&, wait] {
+            auto *list = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!list || list->objectName() != "editorEvents")
+                return;
+            wait->stop();
+            wait->deleteLater();
+            auto *table = find<QTableWidget>(*list, "events");
+            QCOMPARE(table->rowCount(), 6);
+            fill([&](QDialog &form) { find<QDoubleSpinBox>(form, "eventTime")->setValue(15); });
+            QTest::mouseClick(find<QPushButton>(*list, "eventAdd"), Qt::LeftButton);
+            QCOMPARE(table->rowCount(), 7);
+            QCOMPARE(table->item(2, 0)->text(), "15 s"); /* in the order of time */
+            table->selectRow(0);
+            QTest::mouseClick(find<QPushButton>(*list, "eventRemove"), Qt::LeftButton);
+            QCOMPARE(table->rowCount(), 6);
+            find<QCheckBox>(*list, "eventsAuto")->setChecked(true);
+            picture(*list, "editor-events");
+            shown = true;
+            list->reject();
+        });
+        wait->start(50);
+        QTest::mouseClick(find<QPushButton>(e, "editEvents"), Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(shown, 10000);
+        QTest::mouseClick(find<QPushButton>(e, "save"), Qt::LeftButton);
+        QCOMPARE(find<QLabel>(e, "editorMessage")->text(), QString());
+        e.hide();
+
+        /* While the network is on. */
+        QString said;
+        MainWindow w(manager);
+        w.show();
+        w.openNetwork(EXAMPLES "/failures.topology");
+        auto *page = w.findChild<NetworkPage *>();
+        QTRY_VERIFY(page->selected() && find<QAction>(w, "startNet")->isEnabled());
+        QVERIFY(!find<QAction>(w, "timedEvents")->isEnabled());
+        find<QAction>(w, "startNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "timedEvents")->isEnabled(), 15000);
+        find<QAction>(w, "timedEvents")->trigger();
+        auto *live = w.findChild<EventsDialog *>();
+        QVERIFY(live);
+        auto *table = find<QTableWidget>(*live, "events");
+        auto *state = find<QLabel>(*live, "eventsState");
+        auto *start = find<QPushButton>(*live, "eventsStart"), *stop = find<QPushButton>(*live, "eventsStop");
+        QTRY_VERIFY(table->rowCount() == 6 && start->isEnabled() && !stop->isEnabled());
+        fill([&](QDialog &form) {
+            find<QDoubleSpinBox>(form, "eventTime")->setValue(1);
+            pick(form, "eventKind", "Turn a device off");
+            pick(form, "eventTarget", "Router 3");
+        });
+        QTest::mouseClick(find<QPushButton>(*live, "eventAdd"), Qt::LeftButton);
+        QTRY_VERIFY(table->rowCount() == 7 && table->item(1, 1)->text() == "Turn off Router 3");
+        QTest::mouseClick(start, Qt::LeftButton);
+        QTRY_VERIFY(state->text().contains("Running") && stop->isEnabled());
+        QTRY_VERIFY(table->item(1, 2)->text() == "Done" && table->item(2, 2)->text().isEmpty());
+        QTRY_VERIFY(page->selected()->off.contains("r3")); /* the map shows it */
+        QTRY_VERIFY(state->text().contains("2 of 7"));
+        picture(*live, "events-live");
+        QTest::mouseClick(stop, Qt::LeftButton);
+        QTRY_VERIFY(page->selected()->off.isEmpty() && !stop->isEnabled() && table->item(1, 2)->text().isEmpty());
+        table->selectRow(1);
+        QTest::mouseClick(find<QPushButton>(*live, "eventRemove"), Qt::LeftButton);
+        QTRY_COMPARE(table->rowCount(), 6);
+        picture(w, "networks-toolbar");
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "deleteNet")->isEnabled(), 15000);
+        QTRY_VERIFY(!start->isEnabled() && state->text().contains("off"));
+        answer(QMessageBox::Yes, &said);
+        find<QAction>(w, "deleteNet")->trigger();
+        QTRY_VERIFY(!page->selected() && !w.findChild<EventsDialog *>());
     }
 
     /* The program opens on the page where it was closed. */

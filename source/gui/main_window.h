@@ -24,6 +24,7 @@ class QToolBar;
 class Design;
 class DeviceDialog;
 class EgressLive;
+class EventsDialog;
 class LinkDialog;
 class LinkStats;
 enum class Tool;
@@ -98,6 +99,7 @@ private:
     void testNetwork(const QString &device = QString(), std::optional<Tool> tool = std::nullopt);
     void changeLink(const QString &iface);
     void showCosts();
+    void showEvents();
     void showMapMenu(const QString &device, const QPoint &at);
     void showLinkMenu(const QString &iface, const QPoint &at);
     void askNetwork(const QString &id, const QString &request); /* and shows what changed */
@@ -125,6 +127,7 @@ private:
     QPointer<QDialog> costs; /* the same */
     EgressLive *costList; /* in that */
     QPointer<LinkDialog> linker; /* the same */
+    QPointer<EventsDialog> timed; /* the same */
     QTabWidget *tabs;
     NetworkPage *networkPage;
     StatsPage *statsPage;
@@ -137,6 +140,6 @@ private:
     QPushButton *installed;
     QAction *newAction, *startAction, *shutDownAction, *powerOffAction, *settingsAction,
             *ejectAction, *imageAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction,
-            *editNetAction, *exportNetAction,
+            *editNetAction, *exportNetAction, *eventsAction,
             *startNetAction, *startVmsAction, *shutDownVmsAction, *stopNetAction, *deleteNetAction;
 };

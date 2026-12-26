@@ -1,0 +1,53 @@
+[global]
+version=1
+name=Failures
+reroute=2s                 # How long routers take to notice a failure
+
+# Three routers, each linked to the other two. Packets from Client to Server go from
+# Router 1 straight to Router 2, unless that fails. Start the timed events, and watch
+# the statistics.
+
+[routers]
+r1|Router 1
+-iface|int1|address=10.0.1.1/24
+-iface|int2|address=10.0.12.1/30
+-iface|int3|address=10.0.13.1/30
+r2|Router 2
+-iface|int1|address=10.0.2.1/24
+-iface|int2|address=10.0.12.2/30
+-iface|int3|address=10.0.23.1/30
+r3|Router 3
+-iface|int2|address=10.0.13.2/30
+-iface|int3|address=10.0.23.2/30
+
+[test-hosts]
+client|Client
+-iface|int1|address=10.0.1.10/24
+-send|download|server|tcp|rate=8mbps
+-send|video|server|udp|rate=2mbps|port=5002
+server|Server
+-iface|int1|address=10.0.2.10/24
+-listen|tcp|5001|start=auto
+-listen|udp|5002|start=auto
+
+[links]
+client.int1|r1.int1
+r1.int2|r2.int2|delay=10ms|bandwidth=20mbps
+r1.int3|r3.int2|delay=30ms|bandwidth=20mbps
+r2.int3|r3.int3|delay=30ms|bandwidth=20mbps
+server.int1|r2.int1
+
+[events]                   # Seconds after the events are started
+0s|traffic|start|client
+10s|link|r1.int2|down      # Traffic stops, until routers use Router 3
+20s|link|r1.int2|up        # Back to the short way
+30s|power|r3|off           # Nobody needs Router 3 now, so nothing happens
+35s|link|r1.int2|delay=100ms|loss=1%
+45s|traffic|stop|client
+
+[layout]
+r1|120|50
+r2|580|50
+r3|350|160
+client|120|210
+server|580|210

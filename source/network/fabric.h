@@ -80,6 +80,9 @@ void mcf_fabric_cut(mcf_fabric *f, int64_t now);
  * its regions along. What a device has learned is lost when it is turned off. */
 void mcf_fabric_power(mcf_fabric *f, int device, int on, int64_t now);
 int mcf_fabric_is_on(const mcf_fabric *f, int device);
+int mcf_fabric_switched_on(const mcf_fabric *f, int device); /* the same, but whatever its cloud is */
+/* Lets routers know about all changes at once. */
+void mcf_fabric_settle(mcf_fabric *f, int64_t now);
 /* How often routers changed their ways, and when they last did, or 0. */
 int mcf_fabric_rerouted(const mcf_fabric *f, int64_t *when);
 
