@@ -127,10 +127,48 @@ def images():
     step("a VM made from the saved image started, with its own name and an address")
 
 
-PARTS = {"lifecycle": lifecycle, "images": images}
+def snapshots():
+    cli("vm", "create", "vm-a", "--base", "ubuntu.img", "--memory", "1024", "--password", PASSWORD)
+    cli("snapshot", "list", "vm-a", says="no snapshots yet")
+    cli("snapshot", "take", "vm-a", "Before it ever started")
+    cli("vm", "start", "vm-a", "--headless")
+    assert NEW_KEYS in wait_ready("vm-a")
+    cli("snapshot", "list", "vm-a", says="Before it ever started")
+    for command in (["take", "vm-a", "x"], ["restore", "vm-a", "Before it ever started", "--yes"], ["delete", "vm-a", "Before it ever started", "--yes"]):
+        cli("snapshot", *command, ok=False, says="is running")
+    cli("vm", "shutdown", "vm-a")
+    cli("snapshot", "take", "vm-a", "Working")
+    cli("snapshot", "take", "vm-a", "Working", ok=False, says="already has")
+    step("snapshots taken before the first start and after it")
+
+    # Going back to the first makes it new again. Forward to the second, it is set up.
+    cli("snapshot", "restore", "vm-a", "Before it ever started", ok=False, says="Nothing was changed", answer="n\n")
+    cli("snapshot", "restore", "vm-a", "Before it ever started", "--yes")
+    cli("vm", "start", "vm-a", "--headless")
+    assert NEW_KEYS in wait_ready("vm-a"), "vm-a still had its changes"
+    cli("vm", "stop", "vm-a")  # its disk is replaced, so the power can be cut
+    cli("snapshot", "restore", "vm-a", "Working", "--yes")
+    cli("vm", "start", "vm-a", "--headless")
+    assert NEW_KEYS not in wait_ready("vm-a"), "vm-a was not set up"
+    cli("vm", "shutdown", "vm-a")
+    step("the VM went back to its first snapshot, and forward to its second")
+
+    cli("snapshot", "delete", "vm-a", "Working", "--yes")
+    cli("snapshot", "restore", "vm-a", "Working", "--yes", ok=False, says="no snapshot named")
+    assert "Working" not in cli("snapshot", "list", "vm-a", says="Before it ever started")
+    qemu_img = "C:/Program Files/qemu/qemu-img.exe" if WINDOWS else "qemu-img"
+    subprocess.run([qemu_img, "check", "-q", "disk.qcow2"], cwd=HOME / "vms" / "vm-a", check=True)
+    cli("vm", "reset", "vm-a", "--yes")
+    cli("snapshot", "list", "vm-a", says="no snapshots yet")
+    cli("snapshot", "take", "vm-a", "last")
+    cli("vm", "delete", "vm-a", "--yes")
+    step("a snapshot was deleted, the disk had no errors, and the others went with the VM")
+
+
+PARTS = {"lifecycle": lifecycle, "images": images, "snapshots": snapshots}
 PASSWORD = 'a "b" \\c'
 if len(sys.argv) == 1:
-    # The parts share nothing, so run them together. Needs about 3 GB of memory.
+    # The parts share nothing, so run them together. Needs about 4 GB of memory.
     runs = [subprocess.Popen([sys.executable, __file__, part]) for part in PARTS]
     failed = [r.args[-1] for r in runs if r.wait() != 0]
     print("FAILED: " + ", ".join(failed) if failed else "PASSED")

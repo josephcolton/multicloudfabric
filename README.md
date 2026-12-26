@@ -27,13 +27,26 @@ Example networks are put in the `MCFabric` folder in your documents. Installing 
 
 **File > Keep virtual machines in another folder** chooses where they are kept, such as a bigger disk. `MCFABRIC_HOME` or `mcfabric --home FOLDER` does the same, and `mcfabric-cli` uses only `MCFABRIC_HOME` or its own `--home`.
 
+### Go back when something breaks
+
+A snapshot remembers everything on the disk of a virtual machine. Take one before you try something risky:
+
+1. Shut the virtual machine down. Choose it, and press **Snapshots**.
+2. Write a name, such as "Before the firewall lab", and press **Take a snapshot**. This takes a moment and hardly any space.
+3. If something breaks, open **Snapshots** again, choose the snapshot, and press **Go back to it**. Everything done since then is erased. If the virtual machine is on, it is started again by itself.
+
+- You can go back to the same snapshot any number of times, and to an older or newer one.
+- A snapshot is only of the disk, not of running programs. Memory, processors and the network stay as they are set now.
+- The disk's file grows as you change things after a snapshot. Deleting a snapshot makes room inside that file, but does not make the file smaller.
+- Snapshots are inside the virtual machine's disk, so they are no backup if that is lost. **Go back to the image** and **Delete** erase them too.
+
 ## Connect virtual machines to a network
 
 1. In `mcfabric`, choose the **Networks** tab. Press **New network** to make a small network or to [draw one](#draw-a-network), or **Open topology** to use a topology file, such as [small-lan.topology](docs/examples/small-lan.topology).
 2. Click a host on the map. In its window, choose a virtual machine for it, or press **Create a virtual machine**. The network can be on or off.
 3. Press **Start** to turn the network on, then **Start** in the host's window to turn on its virtual machine. The map shows its address once it has been seen on the network.
 
-The window of a host does all that the **Virtual machines** tab does: start, shut down, power off and settings, and under **More** the installer, images and deleting. A virtual machine must be off to change its settings or to put another one at its host.
+The window of a host does all that the **Virtual machines** tab does: start, shut down, power off and settings, and under **More** snapshots, the installer, images and deleting. A virtual machine must be off to change its settings or to put another one at its host.
 
 Every network you make or open stays on the **Networks** tab, also after closing MCFabric, so there is no need to open it again. **Open recent**, in the **File** menu, brings back one you used lately. The networks are kept in `%LOCALAPPDATA%\MCFabric\networks` on Windows and `~/.local/share/mcfabric/networks` on Linux, or in the folder chosen above. Topology files are first looked for and saved in `MCFabric` in your documents folder, and after that in the folder you used last.
 
@@ -279,6 +292,15 @@ mcfabric-cli vm shutdown master
 mcfabric-cli vm eject master
 mcfabric-cli image save master ubuntu-server
 mcfabric-cli vm create server1 --base ubuntu-server
+```
+
+To go back to an earlier state of a VM, also from scripts that repeat an experiment:
+
+```text
+mcfabric-cli snapshot take server1 "clean install"      # while it is off
+mcfabric-cli snapshot list server1
+mcfabric-cli snapshot restore server1 "clean install" --yes
+mcfabric-cli snapshot delete server1 "clean install"
 ```
 
 `vm reset server1` returns it to its image. A VM made from an image stores only its changes, so keep the image.

@@ -46,6 +46,7 @@
 #include "gui/link_dialog.h"
 #include "gui/link_stats.h"
 #include "gui/network_page.h"
+#include "gui/snapshot_dialog.h"
 #include "gui/stats_page.h"
 #include "gui/new_network_dialog.h"
 #include "gui/new_vm_dialog.h"
@@ -261,6 +262,7 @@ void MainWindow::makeActions()
     settingsAction = addVm(tr("S&ettings..."), "settings", tr("Change its memory and processors"), VmAction::Settings);
     ejectAction = addVm(tr("&Remove the installer"), "eject", tr("Take out the ISO file it was installed from"),
                         VmAction::Eject);
+    snapshotsAction = addVm(tr("S&napshots..."), "snapshots", tr("Remember what is on its disk, and go back to it later"), VmAction::Snapshots);
     imageAction = addVm(tr("Save as an &image..."), "image",
                         tr("Make an image, from which new virtual machines can be made quickly"), VmAction::Image);
     resetAction = addVm(tr("Go &back to the image..."), "reset", tr("Undo everything done in it"), VmAction::Reset);
@@ -309,7 +311,7 @@ void MainWindow::makeActions()
     auto *machine = menuBar()->addMenu(tr("&Machine"));
     machine->addActions({startAction, shutDownAction, powerOffAction});
     machine->addSeparator();
-    machine->addActions({settingsAction, ejectAction, imageAction, resetAction});
+    machine->addActions({settingsAction, snapshotsAction, ejectAction, imageAction, resetAction});
     machine->addSeparator();
     machine->addAction(deleteAction);
     auto *network = menuBar()->addMenu(tr("&Network"));
@@ -346,7 +348,7 @@ void MainWindow::fillToolbar()
     bar->addActions(vmPage ? QList<QAction *>{startAction, shutDownAction, powerOffAction}
                            : QList<QAction *>{startNetAction, startVmsAction, shutDownVmsAction, stopNetAction});
     bar->addSeparator();
-    bar->addActions(vmPage ? QList<QAction *>{settingsAction, deleteAction} : QList<QAction *>{eventsAction, editNetAction, deleteNetAction});
+    bar->addActions(vmPage ? QList<QAction *>{settingsAction, snapshotsAction, deleteAction} : QList<QAction *>{eventsAction, editNetAction, deleteNetAction});
     updateActions();
 }
 
@@ -440,6 +442,13 @@ void MainWindow::display(const QList<VmInfo> &now)
     if (const NetInfo *net = networkPage->selected())
         statsPage->choose(net->id);
     showInTester();
+    if (snapshots) {
+        const VmInfo *vm = findVm(snapshots->property("vm").toString());
+        if (vm)
+            snapshots->update(*vm, busy.value(vm->name));
+        else
+            snapshots->close();
+    }
     if (!chooseNext.isEmpty()) {
         networkPage->select(chooseNext);
         if (networkPage->selected() && networkPage->selected()->id == chooseNext) {
@@ -552,7 +561,8 @@ void MainWindow::updateActions()
     const VmInfo *vm = tabs->currentIndex() == 0 ? selected() : nullptr;
     const QPair<QAction *, VmAction> actions[] = {
         {startAction, VmAction::Start}, {shutDownAction, VmAction::ShutDown}, {powerOffAction, VmAction::PowerOff},
-        {settingsAction, VmAction::Settings}, {ejectAction, VmAction::Eject}, {imageAction, VmAction::Image},
+        {settingsAction, VmAction::Settings}, {ejectAction, VmAction::Eject}, {snapshotsAction, VmAction::Snapshots},
+        {imageAction, VmAction::Image},
         {resetAction, VmAction::Reset}, {deleteAction, VmAction::Delete}};
     for (const auto &[action, what] : actions)
         action->setEnabled(vm && vmAllows(*vm, busy.contains(vm->name), what));
@@ -783,6 +793,7 @@ void MainWindow::doVm(VmAction action, const QString &name)
     case VmAction::PowerOff: powerOff(name); break;
     case VmAction::Settings: editSettings(name); break;
     case VmAction::Eject: ejectInstaller(name); break;
+    case VmAction::Snapshots: showSnapshots(name); break;
     case VmAction::Image: saveImage(name); break;
     case VmAction::Reset: resetVm(name); break;
     case VmAction::Delete: deleteVm(name); break;
@@ -874,10 +885,56 @@ void MainWindow::saveImage(QString name)
         });
 }
 
+void MainWindow::showSnapshots(const QString &name)
+{
+    const VmInfo *vm = findVm(name);
+    if (!vm)
+        return;
+    if (snapshots) {
+        if (snapshots->property("vm").toString() == name) {
+            snapshots->raise();
+            snapshots->activateWindow();
+            return;
+        }
+        snapshots->close();
+    }
+    auto *dialog = new SnapshotDialog(manager, *vm, this);
+    dialog->setProperty("vm", name);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog, &SnapshotDialog::takeWanted, this, [this](const QString &id, const QString &snapshot) {
+        run(id, tr("Taking a snapshot..."), [=](mcf_vm_manager &m) {
+            return mcf_vm_snapshot_take(&m, id.toUtf8().constData(), snapshot.toUtf8().constData()) != 0;
+        });
+    });
+    connect(dialog, &SnapshotDialog::restoreWanted, this, [this](const QString &id, const QString &snapshot) {
+        run(id, tr("Going back..."), [=](mcf_vm_manager &m) {
+            /* What cutting its power would damage is replaced at once. */
+            const QByteArray vm = id.toUtf8();
+            const bool on = mcf_vm_get_state(&m, vm.constData()) != MCF_VM_STOPPED;
+            QList<mcf_snapshot> all(MCF_MAX_SNAPSHOTS);
+            const int count = mcf_vm_snapshots(&m, vm.constData(), all.data());
+            if (count < 0)
+                return false;
+            if (std::none_of(all.cbegin(), all.cbegin() + count, [&](const mcf_snapshot &s) { return snapshot == s.name; }))
+                return mcf_vm_fail(&m, "'%s' has no snapshot of that name any more", vm.constData()) != 0;
+            return (!on || mcf_vm_stop(&m, vm.constData())) && mcf_vm_snapshot_restore(&m, vm.constData(), snapshot.toUtf8().constData()) &&
+                   (!on || mcf_vm_start(&m, vm.constData(), 0));
+        });
+    });
+    connect(dialog, &SnapshotDialog::deleteWanted, this, [this](const QString &id, const QString &snapshot) {
+        run(id, tr("Deleting a snapshot..."), [=](mcf_vm_manager &m) {
+            return mcf_vm_snapshot_delete(&m, id.toUtf8().constData(), snapshot.toUtf8().constData()) != 0;
+        });
+    });
+    snapshots = dialog;
+    dialog->update(*vm, busy.value(name));
+    dialog->QDialog::show();
+}
+
 void MainWindow::resetVm(QString name)
 {
     if (QMessageBox::warning(this, tr("Go back to the image?"),
-            tr("Everything done in %1 since it was created will be erased. This cannot be undone.").arg(name),
+            tr("Everything done in %1 since it was created will be erased, and its snapshots too. This cannot be undone.").arg(name),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes)
         run(name, tr("Erasing changes..."), [name](mcf_vm_manager &m) {
             return mcf_vm_reset(&m, name.toUtf8().constData()) != 0;

@@ -2455,6 +2455,92 @@ private slots:
         QTRY_VERIFY(!page->selected());
     }
 
+    void snapshots()
+    {
+        mcf_vm vm{};
+        mcf_snapshot all[MCF_MAX_SNAPSHOTS];
+        qstrcpy(vm.name, "broken");
+        qstrcpy(vm.iso, iso.toUtf8().constData());
+        vm.memory = 128;
+        const bool real = qEnvironmentVariableIsSet("MCF_VM_TEST"); /* opens a window of QEMU */
+        QVERIFY2(mcf_vm_create(&manager, &vm, 1, nullptr), manager.message);
+        QCOMPARE(mcf_vm_snapshots(&manager, "broken", all), 0);
+        for (const char *bad : {"", " a", "a ", "-a", "12", "a\"b", "a\nb", "\u00e9", "1234567890123456789012345678901234567890123456789012345678901a"})
+            QVERIFY2(!mcf_vm_snapshot_take(&manager, "broken", bad) && QString(manager.message).contains("not a valid name"), bad);
+        QVERIFY(!mcf_vm_snapshot_take(&manager, "nobody", "a") && !mcf_vm_snapshot_restore(&manager, "broken", "a") && !mcf_vm_snapshot_delete(&manager, "broken", "a"));
+        QVERIFY(mcf_vm_snapshots(&manager, "nobody", all) < 0);
+
+        MainWindow w(manager);
+        w.show();
+        find<QTabWidget>(w, "tabs")->setCurrentIndex(0);
+        w.selectVm("broken");
+        QTRY_VERIFY(find<QAction>(w, "snapshots")->isEnabled() && find<QAction>(w, "start")->isEnabled());
+        find<QAction>(w, "snapshots")->trigger();
+        QPointer<QDialog> dialog = w.findChild<QDialog *>("snapshots");
+        QVERIFY(dialog);
+        auto *name = find<QLineEdit>(*dialog, "snapshotName");
+        auto *take = find<QPushButton>(*dialog, "snapshotTake"), *back = find<QPushButton>(*dialog, "snapshotRestore"), *drop = find<QPushButton>(*dialog, "snapshotDrop");
+        auto *list = find<QTableWidget>(*dialog, "snapshotList");
+        auto *state = find<QLabel>(*dialog, "snapshotState");
+        QTRY_COMPARE(state->text(), "There are no snapshots yet.");
+        QVERIFY(!take->isEnabled() && !back->isEnabled() && !drop->isEnabled());
+        QTest::keyClicks(name, "12");
+        QVERIFY(!take->isEnabled() && state->text().contains("letter"));
+        name->clear();
+        QTest::keyClicks(name, "Before the \"firewall lab"); /* the quote is not accepted */
+        QCOMPARE(name->text(), "Before the firewall lab");
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        QTest::mouseClick(take, Qt::LeftButton);
+        QTRY_COMPARE(list->rowCount(), 1);
+        QVERIFY(name->text().isEmpty());
+        QTest::keyClicks(name, "Before the firewall lab");
+        QTRY_VERIFY(!take->isEnabled() && state->text().contains("already"));
+        name->clear();
+        QTRY_VERIFY(name->isEnabled());
+        QTest::keyClicks(name, "Second");
+        QTRY_VERIFY(take->isEnabled());
+        QTest::mouseClick(take, Qt::LeftButton);
+        QTRY_COMPARE(list->rowCount(), 2);
+        QCOMPARE(list->item(0, 0)->text(), "Second"); /* the newest first */
+        QCOMPARE(mcf_vm_snapshots(&manager, "broken", all), 2);
+        QVERIFY(QString(all[0].name) == "Before the firewall lab" && qAbs(all[0].when - now) < 60);
+        QVERIFY(!mcf_vm_snapshot_take(&manager, "broken", "Second") && QString(manager.message).contains("already"));
+
+        QString said;
+        list->selectRow(1);
+        QTRY_VERIFY(back->isEnabled() && drop->isEnabled());
+        picture(*dialog, "snapshots");
+        answer(QMessageBox::Cancel, &said);
+        QTest::mouseClick(back, Qt::LeftButton);
+        QVERIFY(said.contains("\"Before the firewall lab\" will be erased") && !said.contains("is on"));
+        answer(QMessageBox::Yes, &said);
+        QTest::mouseClick(back, Qt::LeftButton);
+        QTRY_VERIFY(!back->isEnabled());
+        QTRY_VERIFY(back->isEnabled() && list->rowCount() == 2); /* newer ones stay */
+        list->selectRow(0);
+        answer(QMessageBox::Yes, &said);
+        QTest::mouseClick(drop, Qt::LeftButton);
+        QTRY_COMPARE(list->rowCount(), 1);
+        QCOMPARE(list->item(0, 0)->text(), "Before the firewall lab");
+
+        if (real) {
+            QVERIFY2(mcf_vm_start(&manager, "broken", 0), manager.message);
+            QTRY_VERIFY_WITH_TIMEOUT(state->text().contains("is on"), 5000);
+            list->selectRow(0);
+            QVERIFY(!name->isEnabled() && !drop->isEnabled() && back->isEnabled());
+            QVERIFY(mcf_vm_snapshots(&manager, "broken", all) == 1 && !mcf_vm_snapshot_take(&manager, "broken", "x"));
+            answer(QMessageBox::Yes, &said);
+            QTest::mouseClick(back, Qt::LeftButton);
+            QVERIFY(said.contains("started again"));
+            QTRY_VERIFY(!back->isEnabled());
+            QTRY_VERIFY_WITH_TIMEOUT(back->isEnabled(), 20000);
+            QCOMPARE(mcf_vm_get_state(&manager, "broken"), MCF_VM_RUNNING);
+            QVERIFY(mcf_vm_stop(&manager, "broken"));
+        }
+        QVERIFY(mcf_vm_delete(&manager, "broken"));
+        QTRY_VERIFY(!dialog); /* it goes with its VM */
+    }
+
     void vlans()
     {
         auto t = QSharedPointer<mcf_topology>::create();

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "core/lab.h"
 #include "platform/net.h"
@@ -31,7 +32,7 @@ static const char usage[] =
     "  vm start NAME [--headless]\n"
     "  vm shutdown NAME            ask the VM to shut down, and wait\n"
     "  vm stop NAME                cut the power; unsaved work is lost\n"
-    "  vm reset NAME [--yes]       erase its changes and go back to its image\n"
+    "  vm reset NAME [--yes]       erase its changes and snapshots, and go back to its image\n"
     "  vm eject NAME               remove the installer after installing\n"
     "  vm delete NAME [--yes]\n"
     "  vm screenshot NAME FILE.png\n"
@@ -77,6 +78,13 @@ static const char usage[] =
     "                              the same between two regions of a cloud, both ways\n"
     "  path oneway NETWORK REGION REGION CHANGE...\n"
     "                              the same, only from the first to the second\n";
+static const char snapshot_usage[] =
+    "\n"
+    "  snapshot list VM            show what can be gone back to\n"
+    "  snapshot take VM NAME       remember what is on the disk of a stopped VM\n"
+    "  snapshot restore VM NAME [--yes]\n"
+    "                              go back to that; everything changed since is lost\n"
+    "  snapshot delete VM NAME [--yes]\n";
 static const char route_usage[] =
     "  route add NETWORK ROUTER TO NEXT\n"
     "                              set a route by hand, where the network has manual routing:\n"
@@ -375,6 +383,43 @@ static int image_command(int argc, char **argv)
     return usage_error("unknown or incomplete 'image' command", "");
 }
 
+static int list_snapshots(const char *vm)
+{
+    static mcf_snapshot all[MCF_MAX_SNAPSHOTS];
+    const int count = mcf_vm_snapshots(&manager, vm, all);
+    if (count < 0)
+        return finish(0, "", "");
+    if (!count)
+        printf("%s has no snapshots yet. Take one with 'mcfabric-cli snapshot take %s NAME'.\n", vm, vm);
+    for (int i = 0; i < count; i++) {
+        char when[32] = "";
+        const time_t t = (time_t)all[i].when;
+        const struct tm *local = localtime(&t);
+        if (local)
+            strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", local);
+        printf("%-20s %s\n", when, all[i].name);
+    }
+    return 0;
+}
+
+static int snapshot_command(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[0], "list"))
+        return list_snapshots(argv[1]);
+    if (argc == 3 && !strcmp(argv[0], "take"))
+        return finish(mcf_vm_snapshot_take(&manager, argv[1], argv[2]), "Took the snapshot '%s'.\n", argv[2]);
+    const int yes = argc == 4 && !strcmp(argv[3], "--yes");
+    if (argc == 3 || yes) {
+        if (!strcmp(argv[0], "restore"))
+            return !yes && !confirm("Erase everything changed in %s since that snapshot?", argv[1]) ? 1 :
+                   finish(mcf_vm_snapshot_restore(&manager, argv[1], argv[2]), "%s is back to its snapshot.\n", argv[1]);
+        if (!strcmp(argv[0], "delete"))
+            return !yes && !confirm("Delete the snapshot '%s'?", argv[2]) ? 1 :
+                   finish(mcf_vm_snapshot_delete(&manager, argv[1], argv[2]), "Deleted the snapshot '%s'.\n", argv[2]);
+    }
+    return usage_error("unknown or incomplete 'snapshot' command: ", argc ? argv[0] : "");
+}
+
 static int vm_command(int argc, char **argv)
 {
     if (argc == 1 && !strcmp(argv[0], "list"))
@@ -391,7 +436,7 @@ static int vm_command(int argc, char **argv)
     int yes = argc == 3 && !strcmp(argv[2], "--yes");
     if (argc == 2 || yes) {
         if (!strcmp(command, "reset"))
-            return !yes && !confirm("Erase everything changed in %s?", name) ? 1 :
+            return !yes && !confirm("Erase everything changed in %s, and its snapshots?", name) ? 1 :
                    finish(mcf_vm_reset(&manager, name), "%s is back to its image.\n", name);
         if (!strcmp(command, "delete"))
             return !yes && !confirm("Delete %s and its disk?", name) ? 1 :
@@ -992,6 +1037,7 @@ int main(int argc, char **argv)
         fputs(usage, first >= argc ? stderr : stdout);
         fputs(route_usage, first >= argc ? stderr : stdout);
         fputs(more_usage, first >= argc ? stderr : stdout);
+        fputs(snapshot_usage, first >= argc ? stderr : stdout);
         return first >= argc ? 2 : 0;
     }
     if (!mcf_net_start()) {
@@ -1005,6 +1051,8 @@ int main(int argc, char **argv)
         result = check();
     else if (!strcmp(argv[first], "image"))
         result = image_command(argc - first - 1, argv + first + 1);
+    else if (!strcmp(argv[first], "snapshot"))
+        result = snapshot_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "vm"))
         result = vm_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "net"))
