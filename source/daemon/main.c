@@ -18,6 +18,7 @@
 #include "network/fabric.h"
 #include "network/nat.h"
 #include "network/packet.h"
+#include "network/schedule.h"
 #include "network/transport/frame_stream.h"
 #include "platform/net.h"
 #include "platform/system.h"
@@ -41,6 +42,7 @@ typedef struct {
 
 static mcf_topology *topology;
 static mcf_fabric *fabric;
+static mcf_schedule *schedule;
 static mcf_nat *nats[MCF_MAX_DEVICES];
 static host_port ports[MCF_MAX_IFACES];
 static int port_count, port_of[MCF_MAX_IFACES];
@@ -804,6 +806,44 @@ static const char *power(const char *name, const char *how)
     return NULL;
 }
 
+/* --- Timed events ----------------------------------------------------------- */
+
+/* events, events|start, events|stop, events|add|10s|link|r1.int2|down, or events|remove|3. */
+static const char *events_request(char **word, int count)
+{
+    static const char *const states[] = {"off", "running", "done"}, *const progress[] = {"waiting", "done", "failed", "late"};
+    const int64_t now = mcf_clock_ns();
+    if (count == 0) {
+        char line[512];
+        int64_t elapsed, when;
+        const mcf_schedule_state state = mcf_schedule_now(schedule, now, &elapsed);
+        const int reroutes = mcf_fabric_rerouted(fabric, &when);
+        snprintf(line, sizeof line, "events|%s|%" PRId64 "|%d|%" PRId64 "\n", states[state], elapsed / 1000000, reroutes,
+                 reroutes ? (now - when) / 1000000 : -1);
+        say(line);
+        mcf_event_status e;
+        for (int i = 0; mcf_schedule_event(schedule, i, &e); i++) {
+            snprintf(line, sizeof line, "event|%d|%" PRId64 "|%s|%s|%s\n", e.id, e.set.at_ms, progress[e.state], e.note, e.set.what);
+            say(line);
+        }
+        return NULL;
+    }
+    if (count == 1 && !strcmp(word[0], "start"))
+        return mcf_schedule_start(schedule, now);
+    if (count == 1 && !strcmp(word[0], "stop")) {
+        mcf_schedule_stop(schedule, now);
+        return NULL;
+    }
+    if (count >= 3 && !strcmp(word[0], "add")) {
+        mcf_event e;
+        const char *wrong = mcf_event_read(topology, &e, word + 1, count - 1);
+        return wrong ? wrong : mcf_schedule_add(schedule, &e, now);
+    }
+    if (count == 2 && !strcmp(word[0], "remove"))
+        return mcf_schedule_remove(schedule, atoi(word[1]));
+    return "unknown request";
+}
+
 /* Carries out a request, returning what was wrong with it or NULL. */
 static const char *obey(char **word, int count)
 {
@@ -840,6 +880,8 @@ static const char *obey(char **word, int count)
         return change(pipes, original, word + 3, count - 3);
     } else if (count == 3 && !strcmp(word[0], "power")) {
         return power(word[1], word[2]);
+    } else if (!strcmp(word[0], "events")) {
+        return events_request(word + 1, count - 1);
     } else if (!strcmp(word[0], "egress")) {
         return egress_request(word + 1, count - 1);
     } else if (!strcmp(word[0], "traffic")) {
@@ -878,6 +920,21 @@ static const char *obey(char **word, int count)
         return "unknown request";
     }
     return NULL;
+}
+
+/* Does what an event says. */
+static const char *act(void *context, const char *what)
+{
+    char text[sizeof ((mcf_event *)0)->what], *word[MAX_WORDS], *s = text;
+    int count = 0;
+    (void)context;
+    snprintf(text, sizeof text, "%s", what);
+    while (s && count < MAX_WORDS) {
+        word[count++] = s;
+        if ((s = strchr(s, '|')) != NULL)
+            *s++ = '\0';
+    }
+    return s ? "the event is too long" : obey(word, count);
 }
 
 static void end_visit(void)
@@ -922,7 +979,9 @@ static void serve_visitor(void)
 static int wait_ms(int most)
 {
     static int precise;
-    int64_t next = mcf_fabric_next(fabric);
+    int64_t next = mcf_fabric_next(fabric), event = mcf_schedule_next(schedule);
+    if (event < next)
+        next = event;
     if (next == INT64_MAX)
         return most;
     if (!precise) {
@@ -1022,6 +1081,10 @@ static void run(void)
             flush_captures();
             next_tick = now + TICK_MS;
         }
+        for (int64_t due; (due = mcf_schedule_next(schedule)) <= mcf_clock_ns();) {
+            mcf_fabric_run(fabric, due); /* what came before it is still as before */
+            mcf_schedule_run(schedule, mcf_clock_ns());
+        }
         mcf_fabric_run(fabric, mcf_clock_ns());
         for (int i = 0; i < port_count; i++)
             transmit(&ports[i]);
@@ -1061,7 +1124,8 @@ int main(void)
     uint64_t seed = 0;
     mcf_random(&seed, sizeof seed);
     fabric = mcf_fabric_new(topology, &callbacks, NULL, mcf_nat_dns(nat_network), seed);
-    int ok = fabric != NULL;
+    schedule = fabric ? mcf_schedule_new(topology, fabric, act, NULL) : NULL;
+    int ok = schedule != NULL;
     for (int i = 0; ok && i < topology->iface_count; i++) {
         int device = topology->ifaces[i].device;
         if (topology->ifaces[i].nat && !nats[device] &&
@@ -1071,6 +1135,8 @@ int main(void)
         }
     }
     if (ok && open_sockets()) {
+        if (topology->events_at_start)
+            mcf_schedule_start(schedule, mcf_clock_ns());
         run();
         result = 0;
     }
@@ -1088,6 +1154,7 @@ int main(void)
     }
     for (int d = 0; d < topology->device_count; d++)
         mcf_nat_free(nats[d]);
+    mcf_schedule_free(schedule);
     mcf_fabric_free(fabric);
     free(topology);
     /* Last, because the network may be started again as soon as this is gone. */

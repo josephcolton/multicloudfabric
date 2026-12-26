@@ -122,6 +122,28 @@ int main(int argc, char **argv)
     CHECK(mcf_topology_parse(t, G "reroute=2.5s\n") && t->reroute_ms == 2500);
     CHECK(mcf_topology_parse(t, G "reroute=0ms\n") && t->reroute_ms == 0);
     CHECK(mcf_topology_parse(t, G "reroute=off\n") && t->reroute_ms == -1);
+#define TIMED G "[routers]\nr|R\n-iface|a|address=10.0.0.1/24\n[test-hosts]\ne|E\n-iface|i|address=10.0.0.2/24\n-listen|udp|7\n" \
+          "[hosts]\nh|H\n-iface|i\n[links]\nr.a|e.i\n[events]\n"
+    CHECK(mcf_topology_parse(t, TIMED "2min|link|r.a|down\n0.5s|power|r|off\n10s|traffic|stop\n1s|traffic|start|e|udp/7\n9s|link|e.i|rtt=20ms|loss=2%\n"));
+    CHECK(t->event_count == 5 && t->events[0].at_ms == 120000 && t->events[1].at_ms == 500 && !strcmp(t->events[4].what, "link|e.i|rtt=20ms|loss=2%"));
+    char at[24];
+    mcf_event_time(at, 2500);
+    CHECK(!strcmp(at, "2.5s") && !t->events_at_start && mcf_topology_parse(t, G "events=auto\n") && t->events_at_start);
+    bad(TIMED "10|link|r.a|down\n", "line 16: an event begins with a time");
+    bad(TIMED "10s\n", "an event begins with a time");
+    bad(TIMED "10s|link|r.b|down\n", "no link at that interface");
+    bad(TIMED "10s|link|h.i|down\n", "no link at that interface");
+    bad(TIMED "10s|link|r.a\n", "write what changes");
+    bad(TIMED "10s|link|r.a|sideways\n", "a link or path is changed with");
+    bad(TIMED "10s|link|r.a|delay=5ms|rtt=5ms\n", "use only one");
+    bad(TIMED "10s|power|h|off\n", "its own power");
+    bad(TIMED "10s|power|x|off\n", "no device");
+    bad(TIMED "10s|power|r|maybe\n", "'on' or 'off'");
+    bad(TIMED "10s|path|a|b|down\n", "not two regions");
+    bad(TIMED "10s|traffic|start|r\n", "no test host");
+    bad(TIMED "10s|traffic|start|e|web\n", "no stream, listener");
+    bad(TIMED "10s|dance\n", "write an event like");
+#undef TIMED
     bad(G "reroute=5\n", "line 3: 'reroute=5' is not valid");
     bad(G "reroute=601s\n", "is not valid");
     bad(G "routing=fast\n", "line 3: 'fast' is not a way");

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* mcfabric-cli: manages virtual machines and networks from the command line. */
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -107,6 +108,17 @@ static const char more_usage[] = /* a compiler need not take longer strings */
     "                              packets, and round trip in ms\n"
     "  traffic remove NETWORK HOST NAME\n"
     "                              forget a stream or listener\n"
+    "  events show NETWORK         show the timed events, and what was done\n"
+    "  events start NETWORK [--wait]\n"
+    "                              put back what the events changed before, and start from the\n"
+    "                              beginning; --wait prints each event, and ends after the last\n"
+    "  events stop NETWORK         stop, and put back what they changed\n"
+    "  events add NETWORK TIME CHANGE...\n"
+    "                              add an event, such as 10s link r1.int2 down,\n"
+    "                              20s link r1.int2 delay=50ms loss=1%, 30s power r2 off,\n"
+    "                              40s path aws.us-east-1 gcp.us-east1 down, or\n"
+    "                              50s traffic start client web\n"
+    "  events remove NETWORK ID    forget one, by its number in 'events show'\n"
     "  capture start NETWORK HOST FILE\n"
     "                              record a link's traffic in a file for Wireshark\n"
     "  capture stop NETWORK HOST\n"
@@ -609,6 +621,82 @@ static int path_command(int argc, char **argv)
     return usage_error("unknown or incomplete 'path' command: ", argc ? argv[0] : "");
 }
 
+typedef struct { int wait, titled, running, seen[MCF_MAX_EVENTS]; } event_visit;
+
+static void print_event(void *context, char *line)
+{
+    event_visit *v = context;
+    char state[16], note[200] = "", when[24];
+    int id, reroutes, at = 0;
+    int64_t ms, ago;
+    if (sscanf(line, "events|%15[a-z]|%" SCNd64 "|%d|%" SCNd64, state, &ms, &reroutes, &ago) == 4) {
+        v->running = !strcmp(state, "running");
+        if (v->wait)
+            return;
+        printf("The events are %s", state);
+        if (strcmp(state, "off") != 0)
+            printf(": %.1f s", (double)ms / 1000);
+        printf("\n");
+        if (reroutes)
+            printf("Routers found new ways %d times, last %.1f s ago\n", reroutes, (double)ago / 1000);
+        return;
+    }
+    if (sscanf(line, "event|%d|%" SCNd64 "|%15[a-z]|%n", &id, &ms, state, &at) != 3 || !at)
+        return;
+    char *what = strchr(line + at, '|');
+    if (!what)
+        return;
+    *what++ = '\0';
+    if (line[at])
+        snprintf(note, sizeof note, "  Failed: %s", line + at);
+    for (char *s = what; *s; s++)
+        if (*s == '|')
+            *s = ' ';
+    if (v->wait) { /* each one once, when it is done */
+        int k = 0;
+        while (k < MCF_MAX_EVENTS - 1 && v->seen[k] && v->seen[k] != id)
+            k++;
+        if (v->seen[k] == id || !strcmp(state, "waiting"))
+            return;
+        v->seen[k] = id;
+    } else if (!v->titled++)
+        printf("\n%4s %10s  %-8s %s\n", "ID", "TIME", "STATE", "EVENT");
+    mcf_event_time(when, ms);
+    if (v->wait)
+        printf("%10s  %s%s\n", when, what, note);
+    else
+        printf("%4d %10s  %-8s %s%s\n", id, when, state, what, note);
+    fflush(stdout);
+}
+
+static int events_command(int argc, char **argv)
+{
+    static event_visit v;
+    if (argc == 2 && !strcmp(argv[0], "show")) {
+        if (!mcf_lab_request(&manager, argv[1], "events", print_event, &v))
+            return finish(0, "", "");
+        if (!v.titled)
+            printf("There are none yet. Add one with 'events add', or in the topology file.\n");
+        return 0;
+    }
+    if ((argc == 2 || (argc == 3 && !strcmp(argv[2], "--wait"))) && !strcmp(argv[0], "start")) {
+        int ok = mcf_lab_request(&manager, argv[1], "events|start", NULL, NULL);
+        v.wait = v.running = argc == 3;
+        while (ok && v.running) {
+            mcf_sleep(200);
+            ok = mcf_lab_request(&manager, argv[1], "events", print_event, &v);
+        }
+        return finish(ok, "", "");
+    }
+    if (argc == 2 && !strcmp(argv[0], "stop"))
+        return finish(request(argv[1], "events|stop", NULL, 0, NULL), "", "");
+    if (argc >= 4 && !strcmp(argv[0], "add"))
+        return finish(request(argv[1], "events|add", argv + 2, argc - 2, NULL), "", "");
+    if (argc == 3 && !strcmp(argv[0], "remove"))
+        return finish(request(argv[1], "events|remove", argv + 2, 1, NULL), "", "");
+    return usage_error("unknown or incomplete 'events' command: ", argc ? argv[0] : "");
+}
+
 static int capture_command(int argc, char **argv)
 {
     char path[MCF_PATH];
@@ -860,6 +948,8 @@ int main(int argc, char **argv)
         result = egress_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "traffic"))
         result = traffic_command(argc - first - 1, argv + first + 1);
+    else if (!strcmp(argv[first], "events"))
+        result = events_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "capture"))
         result = capture_command(argc - first - 1, argv + first + 1);
     else

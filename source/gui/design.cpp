@@ -33,11 +33,12 @@ Design Design::read(const QString &text, const mcf_topology &t)
     d.routing = t.routing;
     d.mtu = t.mtu;
     d.reroute = t.reroute_ms;
+    d.eventsAtStart = t.events_at_start;
     const QList<QPointF> places = placeDevices(t);
     QString section;
     struct Late { QString host, address; };
     QList<Late> reserved;
-    QList<QStringList> links, costs;
+    QList<QStringList> links, costs, timed;
     struct Send { int from; QStringList words; };
     QList<Send> sends, forwards;
     for (QString line : text.split('\n')) {
@@ -58,6 +59,8 @@ Design Design::read(const QString &text, const mcf_topology &t)
             links.append(field);
         } else if (section == "egress") {
             costs.append(field);
+        } else if (section == "events") {
+            timed.append(field);
         } else if (section == "layout") {
             continue; /* placeDevices has read it */
         } else if (!line.startsWith('-')) {
@@ -133,6 +136,8 @@ Design Design::read(const QString &text, const mcf_topology &t)
             d.egress.append({end(field[0]), d.flow({QString(), field[1]}), field[2]});
     for (const QStringList &field : std::as_const(links))
         d.links.append({d.next++, {end(field[0]), end(field[1])}, field.mid(2)});
+    for (const QStringList &words : std::as_const(timed))
+        d.events.append(d.event(words, t));
     for (Device &x : d.devices)
         for (const Iface &a : x.type == MCF_BACKBONE ? x.ifaces : QList<Iface>()) {
             QStringList to{"internet"};
@@ -157,6 +162,8 @@ QByteArray Design::text() const
         out += QString("mtu=%1\n").arg(mtu);
     if (reroute != MCF_REROUTE_MS)
         out += reroute < 0 ? QString("reroute=off\n") : QString("reroute=%1ms\n").arg(reroute);
+    if (eventsAtStart)
+        out += "events=auto\n";
     if (currency != "USD")
         out += "currency=" + currency + "\n";
     QString layout = "\n[layout]                   # Where devices are drawn\n";
@@ -221,7 +228,87 @@ QByteArray Design::text() const
     for (const Egress &e : egress)
         out += QString("%1.%2|%3|%4\n").arg(find(e.from.device)->name, e.from.iface, egressTo(e), e.price);
     out += costs;
+    if (!events.isEmpty())
+        out += "\n[events]                   # Times after the events are started\n";
+    for (const Event &e : events)
+        out += eventWords(e).join('|') + "\n";
     return (out + layout).toUtf8();
+}
+
+Design::Event Design::event(const QStringList &words, const mcf_topology &t) const
+{
+    const QString kind = words.value(1), name = words.value(kind == "traffic" ? 3 : 2);
+    if (kind == "link") {
+        /* The topology has the links of regions to their clouds first, and then these. */
+        const int i = mcf_topology_find(&t, name.toUtf8().constData());
+        const int at = i < 0 ? -1 : t.ifaces[i].link - t.region_count;
+        return {words, at >= 0 && at < links.size() ? links[at].id : 0};
+    }
+    for (const Device &d : devices)
+        if (d.name == name && (kind == "power" || kind == "traffic"))
+            return {words, d.id};
+    return {words, 0};
+}
+
+QString Design::endName(const Link &link) const
+{
+    const auto shared = [this](const End &e) { const mcf_device_type type = find(e.device)->type; return type == MCF_SWITCH || type == MCF_BACKBONE; };
+    for (const End &e : link.end)
+        if (!shared(e))
+            return find(e.device)->name + "." + e.iface;
+    int port = 0; /* ports are numbered as they are used */
+    for (const Link &other : links) {
+        for (const End &e : other.end) {
+            port += e == link.end[0];
+            if (other.id == link.id)
+                break;
+        }
+        if (other.id == link.id)
+            break;
+    }
+    const Device *d = find(link.end[0].device);
+    return QString("%1.int%2").arg(d->type == MCF_SWITCH ? d->name : link.end[0].iface).arg(port);
+}
+
+QStringList Design::eventWords(const Event &e) const
+{
+    QStringList words = e.words;
+    if (const Link *link = findLink(e.about))
+        words[2] = endName(*link);
+    else if (const Device *d = find(e.about))
+        words[words[1] == "traffic" ? 3 : 2] = d->name;
+    return words;
+}
+
+void Design::tidyEvents()
+{
+    QStringList regions;
+    for (const Device &d : std::as_const(devices))
+        for (const Iface &i : d.type == MCF_BACKBONE ? d.ifaces : QList<Iface>())
+            regions.append(i.name);
+    events.removeIf([&](const Event &e) {
+        const QString kind = e.words.value(1);
+        if (e.about && kind == "link")
+            return !findLink(e.about);
+        const Device *d = find(e.about);
+        if (e.about && (!d || (kind == "power" && d->type == MCF_HOST)))
+            return true;
+        if (kind == "path" || kind == "oneway")
+            return !regions.contains(e.words.value(2)) || !regions.contains(e.words.value(3));
+        if (kind == "power" && !e.about)
+            return !regions.contains(e.words.value(2));
+        const QString name = e.words.value(4);
+        if (kind != "traffic" || name.isEmpty() || !d)
+            return false;
+        bool there = false;
+        for (const Flow &f : d->flows)
+            there = there || f.words.value(0) == name;
+        for (const QStringList &l : d->listeners)
+            there = there || l.value(0) + "/" + l.value(1) == name;
+        for (const Flow &f : d->forwards)
+            there = there || forwardWords(f).mid(0, 2).join('/') == name;
+        return !there;
+    });
 }
 
 Design::Flow Design::flow(const QStringList &words) const

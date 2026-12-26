@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #pragma once
 
+#include <QDoubleSpinBox>
 #include <QList>
 #include <QStringList>
 #include <QWidget>
@@ -9,7 +10,11 @@ extern "C" {
 #include "topology/topology.h"
 }
 
-class QDoubleSpinBox;
+/* Shows 50 rather than 50.000, and 1300 rather than 1,300. */
+class NumberField : public QDoubleSpinBox {
+public:
+    QString textFromValue(double value) const override;
+};
 
 /* The delay, jitter, loss, bandwidth and MTU of a link. */
 class LinkForm : public QWidget {

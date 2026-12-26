@@ -1097,6 +1097,18 @@ void mcf_fabric_cut(mcf_fabric *f, int64_t now)
         f->reroute_at = now + (int64_t)f->t->reroute_ms * 1000000;
 }
 
+void mcf_fabric_settle(mcf_fabric *f, int64_t now)
+{
+    set_time(f, now);
+    if (f->reroute_at == INT64_MAX)
+        return;
+    f->reroute_at = now;
+    f->changed_at = now - (int64_t)f->t->reroute_ms * 1000000;
+    reroute(f);
+}
+
+int mcf_fabric_switched_on(const mcf_fabric *f, int device) { return !f->off[device]; }
+
 /* A region is off together with its cloud. */
 int mcf_fabric_is_on(const mcf_fabric *f, int device)
 {

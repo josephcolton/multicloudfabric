@@ -1115,6 +1115,7 @@ static int parse_layout(parser *p, char **field, int count)
  * the first pass reads devices, the second links and metrics, and the third
  * reservations and paths. */
 static int parse_egress(parser *p, char **field, int count);
+static int parse_event(parser *p, char **field, int count);
 
 static int parse_line(parser *p, int pass, char *section, int *device, char *line)
 {
@@ -1140,7 +1141,7 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
             if (!strcmp(section, kinds[i]))
                 return 1;
         if (strcmp(section, "global") != 0 && strcmp(section, "links") != 0 &&
-            strcmp(section, "layout") != 0 && strcmp(section, "egress") != 0)
+            strcmp(section, "layout") != 0 && strcmp(section, "egress") != 0 && strcmp(section, "events") != 0)
             return fail(p, "there is no section called '%s'", section);
         return 1;
     }
@@ -1169,6 +1170,8 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
             return fail(p, "'%s' is not a way to choose routes; write routing=hops, routing=latency "
                         "or routing=throughput", field[0] + 8);
         }
+        if (count == 1 && !strcmp(field[0], "events=auto"))
+            return t->events_at_start = 1;
         if (count == 1 && !strncmp(field[0], "reroute=", 8)) {
             double ms = -1;
             if (strcmp(field[0] + 8, "off") != 0 &&
@@ -1200,6 +1203,8 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
         return pass != 1 || parse_layout(p, field, count);
     if (!strcmp(section, "egress"))
         return pass != 2 || parse_egress(p, field, count);
+    if (!strcmp(section, "events"))
+        return pass != 2 || parse_event(p, field, count);
 
     for (int i = 0; i < KINDS; i++)
         if (!strcmp(section, kinds[i]))
@@ -1392,6 +1397,92 @@ static int parse_egress(parser *p, char **field, int count)
             return fail(p, "the default must be the last egress cost of '%s', because the first that fits counts", field[0]);
     }
     t->egress_count++;
+    return 1;
+}
+
+/* --- Events ---------------------------------------------------------------- */
+
+/* Whether words such as "delay=50ms" or "down" can change a link. */
+static const char *change_problem(char **word, int count)
+{
+    mcf_link_settings s = {0};
+    int delays = 0;
+    for (int i = 0; i < count; i++) {
+        delays += !strncmp(word[i], "delay=", 6) || !strncmp(word[i], "rtt=", 4);
+        if (strcmp(word[i], "up") != 0 && strcmp(word[i], "down") != 0 && strcmp(word[i], "reset") != 0 && !mcf_settings_apply(&s, word[i]))
+            return "a link or path is changed with down, up, reset, or settings such as delay=50ms or loss=1%";
+    }
+    return count < 1 ? "write what changes, such as down, up or delay=50ms" : delays > 1 ? "use only one of 'delay' and 'rtt'" : NULL;
+}
+
+static const char *event_problem(const mcf_topology *t, char **word, int count)
+{
+    if (count >= 2 && !strcmp(word[0], "link")) {
+        const int i = mcf_topology_find(t, word[1]);
+        return i < 0 || t->ifaces[i].link < 0 ? "there is no link at that interface" : change_problem(word + 2, count - 2);
+    }
+    if (count >= 3 && (!strcmp(word[0], "path") || !strcmp(word[0], "oneway"))) {
+        const int a = mcf_topology_region(t, word[1]), b = mcf_topology_region(t, word[2]);
+        return a < 0 || b < 0 || a == b || t->ifaces[a].device != t->ifaces[b].device ?
+               "those are not two regions of one cloud" : change_problem(word + 3, count - 3);
+    }
+    if (count == 3 && !strcmp(word[0], "power")) {
+        const int d = find_device(t, word[1]);
+        return d < 0 ? "there is no device of that name" :
+               t->devices[d].type == MCF_HOST ? "a host is its virtual machine, which has its own power; take its link down instead" :
+               strcmp(word[2], "on") != 0 && strcmp(word[2], "off") != 0 ? "a device can only be turned 'on' or 'off'" : NULL;
+    }
+    if (count >= 2 && count <= 4 && !strcmp(word[0], "traffic") && (!strcmp(word[1], "start") || !strcmp(word[1], "stop"))) {
+        const int d = count > 2 ? find_device(t, word[2]) : -1;
+        return count > 2 && (d < 0 || t->devices[d].type != MCF_TEST) ? "there is no test host of that name" : NULL;
+    }
+    return "write an event like 10s|link|r1.int2|down, 20s|power|r2|off, 30s|path|aws.us-east-1|gcp.us-east1|delay=80ms "
+           "or 40s|traffic|start|client|web";
+}
+
+const char *mcf_event_read(const mcf_topology *t, mcf_event *e, char **field, int count)
+{
+    double ms;
+    size_t n = 0;
+    if (count < 2 || !with_unit(field[0], (const char *const[]){"ms", "s", "min", NULL}, (const double[]){1, 1000, 60000}, &ms) || ms > 86400000)
+        return "an event begins with a time after the start, such as 10s, 500ms or 2min, and at most 1440min";
+    e->at_ms = (int64_t)(ms + 0.5);
+    const char *wrong = event_problem(t, field + 1, count - 1);
+    for (int i = 1; !wrong && i < count; i++) {
+        n += (size_t)snprintf(e->what + n, sizeof e->what - n, "%s%s", i > 1 ? "|" : "", field[i]);
+        if (n >= sizeof e->what)
+            wrong = "the event is too long";
+    }
+    return wrong;
+}
+
+void mcf_event_time(char out[24], int64_t at_ms) { snprintf(out, 24, "%.12gs", (double)at_ms / 1000); }
+
+static int parse_event(parser *p, char **field, int count)
+{
+    mcf_topology *t = p->t;
+    if (t->event_count == MCF_MAX_EVENTS)
+        return fail(p, "there are more than %d events", MCF_MAX_EVENTS);
+    const char *wrong = mcf_event_read(t, &t->events[t->event_count], field, count);
+    if (wrong)
+        return fail(p, "%s", wrong);
+    if (!strcmp(field[1], "traffic") && count == 5) { /* in a running network, others can be added */
+        const int d = find_device(t, field[3]);
+        int found = 0;
+        unsigned port = 0;
+        const int tcp = !strncmp(field[4], "tcp/", 4), named = tcp || !strncmp(field[4], "udp/", 4);
+        if (named)
+            read_port(field[4] + 4, &port);
+        for (int i = 0; i < t->stream_count; i++)
+            found |= t->streams[i].device == d && !strcmp(t->streams[i].name, field[4]);
+        for (int i = 0; named && i < t->listener_count; i++)
+            found |= t->listeners[i].device == d && t->listeners[i].tcp == tcp && t->listeners[i].port == port;
+        for (int i = 0; named && i < t->forward_count; i++)
+            found |= t->forwards[i].device == d && t->forwards[i].tcp == tcp && t->forwards[i].port == port;
+        if (!found)
+            return fail(p, "'%s' has no stream, listener or forwarded port named '%s'", field[3], field[4]);
+    }
+    t->event_count++;
     return 1;
 }
 

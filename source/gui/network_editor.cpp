@@ -6,6 +6,7 @@
 #include <QContextMenuEvent>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QDialogButtonBox>
 #include <QDrag>
 #include <QCompleter>
 #include <QFormLayout>
@@ -31,6 +32,7 @@
 #include "gui/cloud_catalog.h"
 #include "gui/drawing.h"
 #include "gui/egress_panel.h"
+#include "gui/events_panel.h"
 #include "gui/link_form.h"
 #include "gui/networks.h"
 #include "gui/region_table.h"
@@ -460,6 +462,7 @@ void NetworkEditor::change(const std::function<void(Design &)> &how)
 {
     Design before = design;
     how(design);
+    design.tidyEvents();
     if (design.text() == before.text())
         return;
     done.append(before);
@@ -764,6 +767,12 @@ QWidget *NetworkEditor::networkPanel()
     });
     currency->setToolTip(tr("For egress costs, which can be set for each link"));
     form->addRow(tr("Currency:"), currency);
+    auto *events = new QPushButton(design.events.isEmpty() ? tr("&Timed events...") : tr("&Timed events (%1)...").arg(design.events.size()));
+    events->setObjectName("editEvents");
+    events->setAutoDefault(false);
+    events->setToolTip(tr("Let links and devices fail, links change, or traffic start at set times"));
+    connect(events, &QPushButton::clicked, this, &NetworkEditor::editEvents, Qt::QueuedConnection); /* it may replace the button */
+    layout->addWidget(events, 0, Qt::AlignLeft);
     layout->addWidget(hint(tr("Choose a device or link in the drawing to see its settings.\n\nTo connect devices, press "
                               "Link and drag from one to another. They get addresses by themselves.\n\nTo remove a link, right-click it, or click it "
                               "and press Delete.")));
@@ -1113,6 +1122,62 @@ EgressPanel *NetworkEditor::egressPanel(const QList<Design::End> &ends)
         change([&](Design &d) { d.removeEgress(byName[from], to); });
     }, Qt::QueuedConnection);
     return p;
+}
+
+void NetworkEditor::editEvents()
+{
+    QDialog d(this);
+    d.setObjectName("editorEvents");
+    d.setWindowTitle(tr("Timed events"));
+    auto *about = new QLabel;
+    about->setObjectName("editorEventsAbout");
+    about->setWordWrap(true);
+    auto *list = new EventsPanel(false);
+    auto *early = new QCheckBox(tr("Start together with the network"));
+    early->setObjectName("eventsAuto");
+    early->setChecked(design.eventsAtStart);
+    connect(early, &QCheckBox::toggled, this, [this](bool on) { change([on](Design &x) { x.eventsAtStart = on; }); });
+    auto t = QSharedPointer<mcf_topology>::create();
+    const auto show = [&] {
+        /* Names can be looked up only while the drawing has no mistakes. */
+        const bool good = mcf_topology_parse(t.data(), design.text().constData());
+        QList<QPair<qint64, TimedEvent>> all;
+        for (int i = 0; good && i < design.events.size(); i++)
+            all.append({t->events[i].at_ms, {i + 1, design.eventWords(design.events[i]), {}, {}}});
+        std::stable_sort(all.begin(), all.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+        QList<TimedEvent> events;
+        for (const auto &e : std::as_const(all))
+            events.append(e.second);
+        list->setUsable(good);
+        list->display(t, events);
+        about->setText(good ? tr("These happen at set times after you press <b>Timed events</b> and <b>Start</b> in the running network. "
+                                 "They can repeat a test in exactly the same way.") : tr("First correct the mistake: %1").arg(design.problem()));
+    };
+    connect(list, &EventsPanel::changed, &d, [&](int id, const QStringList &words) {
+        change([&](Design &x) {
+            const Design::Event e = x.event(words, *t);
+            if (id > 0 && id <= x.events.size())
+                x.events[id - 1] = e;
+            else
+                x.events.append(e);
+        });
+        show();
+    });
+    connect(list, &EventsPanel::removed, &d, [&](int id) {
+        change([id](Design &x) { x.events.removeAt(id - 1); });
+        show();
+    });
+    auto *close = new QDialogButtonBox(QDialogButtonBox::Close);
+    close->button(QDialogButtonBox::Close)->setAutoDefault(false);
+    connect(close, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    auto *layout = new QVBoxLayout(&d);
+    layout->addWidget(about);
+    layout->addWidget(list, 1);
+    layout->addWidget(early);
+    layout->addWidget(close);
+    d.resize(600, 420);
+    show();
+    d.exec();
 }
 
 void NetworkEditor::editFlow(int device, int at)

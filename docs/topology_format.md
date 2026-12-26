@@ -243,6 +243,27 @@ app.int1|default|0.09
 
 `mcfabric-cli egress show` prints the costs so far. The prices can be changed while the network runs, for what is sent from then on.
 
+### `[events]`
+
+What happens at set times, to repeat a test in the same way:
+
+```
+[events]
+0s|traffic|start|client
+10s|link|r1.int2|down
+20s|link|r1.int2|up
+35s|link|r1.int2|delay=100ms|loss=1%
+40s|power|r3|off
+50s|path|aws.us-east-1|gcp.us-east1|delay=80ms
+```
+
+- The time is in `ms`, `s` or `min`, counted from when the events are started: with **Timed events** in the graphical program, or `mcfabric-cli events start`. With `events=auto` in `[global]`, they start together with the network, when virtual machines are not running yet.
+- `link` names either end of a link, and `path` two regions of a cloud; `oneway` is the same only from the first to the second. After that come `down`, `up`, `reset`, or settings as in `[links]`. Settings that are not named stay as they are.
+- `power` turns a device `off` or `on`. See [Failures](#failures).
+- `traffic` starts or stops all traffic of the network, that of one test host, or one stream or listener, such as `traffic|start|client|web` or `traffic|stop|server|udp/5001`.
+- Lines can be in any order. Events of the same time happen in the order of the file. There can be 256.
+- The network stays as it is after the last event. Stopping the events, or starting them again, first puts back every link, path and device that they changed, and stops the streams that they started. Starting them twice gives the same conditions, but not exactly the same packets: which ones are lost is random.
+
 ### `[layout]`
 
 Where the graphical program draws each device, as `name|x|y`: the middle of the device, in pixels from the top left. The editor writes this section, and it has no effect on the network. If any device is missing from it, all of them are arranged automatically.

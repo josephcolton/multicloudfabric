@@ -70,6 +70,26 @@ The map shows in red what has failed. After one second, routers notice it and se
 
 In the editor, **Failures noticed after** sets how long routers take. See [Failures](docs/topology_format.md#failures). From scripts, use `mcfabric-cli link set three-routers r1.int2 down` and `mcfabric-cli net power three-routers r2 off`.
 
+### Let things happen at set times
+
+**Timed events** can unplug cables, turn devices off, change links, and start traffic, each at its own second. This repeats a test in the same way every time, so that you can compare results.
+
+1. Click an empty place in the editor, and press **Timed events**. Add what should happen, and when. You can also add events while the network is on. Those last until it is turned off.
+2. Start the network. On the **Networks** tab, press **Timed events**, and then **Start**.
+3. Look at the map, or at the graphs on the **Statistics** tab.
+
+**Start again** first puts everything back that the events changed. In [failures.topology](docs/examples/failures.topology), a download and a video lose their link, move to another way, and return.
+
+From scripts:
+
+```text
+mcfabric-cli net start failures.topology
+mcfabric-cli events start failures --wait             # prints each event, and ends after the last
+mcfabric-cli traffic show failures
+mcfabric-cli events add failures 25s link r2.int3 down
+mcfabric-cli events stop failures                     # and puts everything back
+```
+
 ### Use clouds
 
 A **Cloud** is one device with regions of AWS, Azure, Google, or your own. Hosts, test hosts and switches are linked to a region, and traffic between regions meets a measured delay and bandwidth, and costs what the cloud charges. [three-clouds.topology](docs/examples/three-clouds.topology) has one region of each.
@@ -247,7 +267,7 @@ The network runs in the background until you stop it. Stopping it is like unplug
 
 VMs can reach the internet through a router with a `nat` interface, but not this computer or the network it is on.
 
-Test it with `python tests/vm/test_net.py`, which needs the cloud image described below, about 5 GB of free memory and about five minutes.
+Test it with `python tests/vm/test_net.py`, which needs the cloud image described below, about 5 GB of free memory and about seven minutes.
 
 ## Change links and emulate clouds
 
