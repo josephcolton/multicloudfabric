@@ -118,6 +118,12 @@ int main(int argc, char **argv)
     bad(G "mtu=9001\n", "line 3: '9001' is not a valid MTU");
     bad(G "mtu=1400x\n", "not a valid MTU");
     bad(G H "[links]\na.int1|b.int1|mtu=575\n", "from 576 to 9000");
+    CHECK(mcf_topology_parse(t, G) && t->reroute_ms == MCF_REROUTE_MS);
+    CHECK(mcf_topology_parse(t, G "reroute=2.5s\n") && t->reroute_ms == 2500);
+    CHECK(mcf_topology_parse(t, G "reroute=0ms\n") && t->reroute_ms == 0);
+    CHECK(mcf_topology_parse(t, G "reroute=off\n") && t->reroute_ms == -1);
+    bad(G "reroute=5\n", "line 3: 'reroute=5' is not valid");
+    bad(G "reroute=601s\n", "is not valid");
     bad(G "routing=fast\n", "line 3: 'fast' is not a way");
     bad(E(""), "needs an address");
     bad(E("|dhcp=server"), "not a setting for a test host");

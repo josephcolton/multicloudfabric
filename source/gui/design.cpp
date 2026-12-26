@@ -32,6 +32,7 @@ Design Design::read(const QString &text, const mcf_topology &t)
     Design d;
     d.routing = t.routing;
     d.mtu = t.mtu;
+    d.reroute = t.reroute_ms;
     const QList<QPointF> places = placeDevices(t);
     QString section;
     struct Late { QString host, address; };
@@ -154,6 +155,8 @@ QByteArray Design::text() const
     QString out = "[global]\nversion=1\nname=" + title + "\nrouting=" + mcf_routing_names[routing] + "\n";
     if (mtu != MCF_MTU)
         out += QString("mtu=%1\n").arg(mtu);
+    if (reroute != MCF_REROUTE_MS)
+        out += reroute < 0 ? QString("reroute=off\n") : QString("reroute=%1ms\n").arg(reroute);
     if (currency != "USD")
         out += "currency=" + currency + "\n";
     QString layout = "\n[layout]                   # Where devices are drawn\n";

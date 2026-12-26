@@ -1743,6 +1743,13 @@ private slots:
         QCOMPARE(check(d, t.data()), QString());
         QVERIFY(d.text().contains("-oneway|aws.us-east-1|gcp.us-central1|delay=20ms|loss=1%\n") && d.text().contains("aws.us-east-1|gcp.us-central1|0.05\n"));
         QCOMPARE(Design::read(d.text(), *t).text(), d.text());
+        for (int wait : {0, 2500, -1}) {
+            Design other = d;
+            other.reroute = wait;
+            QCOMPARE(check(other, t.data()), QString());
+            QVERIFY(t->reroute_ms == wait && Design::read(other.text(), *t).reroute == wait);
+        }
+        QCOMPARE(check(d, t.data()), QString());
         d.setAddress({c, "gcp.us-central1"}, "10.9.0.1/24"); /* and its hosts move along */
         QVERIFY(d.find(b)->ifaces[0].address.startsWith("10.9.0."));
         d.removeRegion(c, "gcp.us-central1");
@@ -1873,6 +1880,73 @@ private slots:
         answer(QMessageBox::Yes, &said);
         find<QAction>(w, "deleteNet")->trigger();
         QTRY_VERIFY(!w.findChild<NetworkPage *>()->selected());
+    }
+
+    /* A device is turned off and a cable unplugged, from the map and from their windows. */
+    void failures()
+    {
+        QString said;
+        MainWindow w(manager);
+        w.show();
+        w.openNetwork(EXAMPLES "/three-routers.topology");
+        auto *page = w.findChild<NetworkPage *>();
+        QTRY_VERIFY(page->selected() && find<QAction>(w, "startNet")->isEnabled());
+        find<QAction>(w, "startNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(page->selected()->running && find<QAction>(w, "stopNet")->isEnabled(), 15000);
+        const auto press = [&](const char *menu, const QString &item) {
+            auto *m = find<QMenu>(w, menu);
+            for (QAction *action : m->actions())
+                if (action->text() == item) {
+                    action->trigger();
+                    m->close();
+                    return true;
+                }
+            return false;
+        };
+        const auto routes = [this](const char *device) {
+            QStringList lines;
+            mcf_lab_request(&manager, "three-routers", QByteArray("routes|").append(device).constData(), [](void *context, char *line) {
+                static_cast<QStringList *>(context)->append(line); }, &lines);
+            return lines.join('\n');
+        };
+        QVERIFY(routes("r1").contains("route|10.0.2.0/24|10.0.12.2|"));
+        emit page->linkMenuWanted("r1.int2", {200, 200});
+        QVERIFY(press("linkMenu", "Unplug the cable"));
+        QTRY_VERIFY(page->selected()->cut.contains("r1.int2"));
+        QTRY_VERIFY(routes("r1").contains("route|10.0.2.0/24|10.0.13.2|")); /* the other way */
+        QTRY_VERIFY(!w.findChild<QMenu *>("linkMenu"));
+        picture(w, "map-unplugged");
+        emit page->linkMenuWanted("r1.int2", {200, 200});
+        QVERIFY(press("linkMenu", "Plug the cable in"));
+        QTRY_VERIFY(page->selected()->cut.isEmpty() && routes("r1").contains("route|10.0.2.0/24|10.0.12.2|"));
+
+        emit page->deviceClicked("r2");
+        auto *d = w.findChild<DeviceDialog *>();
+        QVERIFY(d);
+        auto *power = find<QPushButton>(*d, "power");
+        auto *failed = find<QLabel>(*d, "failed");
+        QVERIFY(power->isVisible() && power->text() == "Turn off" && !failed->isVisible());
+        QTest::mouseClick(power, Qt::LeftButton);
+        QTRY_VERIFY(failed->isVisible() && failed->text().contains("Router 2 is turned off") && power->text() == "Turn on");
+        QTRY_VERIFY(!routes("r1").contains("10.0.2.0/24"));
+        picture(*d, "device-off");
+        picture(w, "map-off");
+        d->choose("r1"); /* the others are on */
+        QVERIFY(!failed->isVisible() && power->text() == "Turn off");
+        emit page->linkClicked("r1.int2"); /* nothing passes, but its cable is in */
+        auto *link = w.findChild<LinkDialog *>();
+        QVERIFY(link);
+        QTRY_VERIFY(find<QLabel>(*link, "linkState")->text().contains("turned off"));
+        QVERIFY(find<QPushButton>(*link, "cable")->text().contains("Un"));
+        emit page->menuWanted("r2", {200, 200});
+        QVERIFY(press("mapMenu", "Turn Router 2 on"));
+        QTRY_VERIFY(page->selected()->off.isEmpty() && routes("r1").contains("route|10.0.2.0/24|10.0.12.2|"));
+
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "deleteNet")->isEnabled(), 15000);
+        answer(QMessageBox::Yes, &said);
+        find<QAction>(w, "deleteNet")->trigger();
+        QTRY_VERIFY(!page->selected());
     }
 
     /* The program opens on the page where it was closed. */

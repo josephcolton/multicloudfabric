@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QList>
 #include <QMap>
+#include <QSet>
 #include <QSharedPointer>
 #include <QString>
 
@@ -23,6 +24,7 @@ struct NetInfo {
     QDateTime modified; /* when that was last replaced */
     bool running = false, answering = true;
     QMap<QString, HostStatus> hosts; /* by interface, such as "client.int1" */
+    QSet<QString> off, cut; /* devices that are turned off, and links with their cable out, by one end */
 };
 
 /* Reads the networks. Those that have not changed since 'before' share its

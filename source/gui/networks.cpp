@@ -14,6 +14,10 @@ static void addName(const char *name, void *context)
 static void readHost(void *context, char *line)
 {
     const QStringList field = QString::fromUtf8(line).split('|');
+    if (field.size() == 2 && field[0] == "off")
+        static_cast<NetInfo *>(context)->off.insert(field[1]);
+    if (field.size() == 2 && field[0] == "cut")
+        static_cast<NetInfo *>(context)->cut.insert(field[1]);
     if (field.size() < 5 || field[0] != "host")
         return;
     HostStatus status;

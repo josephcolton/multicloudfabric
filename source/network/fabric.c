@@ -76,6 +76,9 @@ struct mcf_fabric {
     uint32_t probe_to;
     uint16_t probe_number;
     int64_t probe_sent;
+    uint8_t off[MCF_MAX_DEVICES], cut[MCF_MAX_LINKS]; /* cut: also those of a device that is off */
+    int64_t reroute_at, changed_at, rerouted_at;      /* reroute_at: INT64_MAX if there is no need */
+    int reroutes;
 };
 
 static const uint8_t broadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
@@ -750,7 +753,8 @@ static void route(mcf_fabric *f, int device, int from, uint8_t *p, size_t n)
     mcf_route way = mcf_routing_find(f->routing, device, dest);
     int out = way.iface, away = -1;
     if (out < 0) {
-        away = from < 0 ? -1 : find_exit(f, device, source, &way);
+        /* What is in the lab stays there, also while there is no way to it. */
+        away = from < 0 || mcf_routing_known(f->routing, dest) ? -1 : find_exit(f, device, source, &way);
         if (away < 0)
             send_error(f, device, from, 3, 0, p, n);
         else if (is_private(dest))
@@ -926,7 +930,8 @@ mcf_fabric *mcf_fabric_new(const mcf_topology *t, const mcf_fabric_callbacks *ca
     f->callbacks = *callbacks;
     f->context = context;
     f->internet_dns = internet_dns;
-    f->routing = mcf_routing_new(t);
+    f->routing = mcf_routing_new(t, NULL);
+    f->reroute_at = INT64_MAX;
     size_t regions = (size_t)t->region_count;
     f->paths = calloc(regions * regions + 1, sizeof *f->paths);
     f->traffic = mcf_traffic_new(t, &(mcf_traffic_callbacks){send_traffic, find_for_traffic, f}, 0);
@@ -1055,13 +1060,83 @@ void mcf_fabric_from_internet(mcf_fabric *f, int device, const uint8_t *frame, s
 int64_t mcf_fabric_next(const mcf_fabric *f)
 {
     int64_t frame = mcf_shaper_next(&f->shaper), traffic = mcf_traffic_next(f->traffic);
+    if (f->reroute_at < frame)
+        frame = f->reroute_at;
     return frame < traffic ? frame : traffic;
+}
+
+/* --- Failures --------------------------------------------------------------- */
+
+/* Each change is noticed as long after it as reroute= says. */
+static void reroute(mcf_fabric *f)
+{
+    const int64_t wait = (int64_t)f->t->reroute_ms * 1000000, at = f->reroute_at;
+    f->reroute_at = f->changed_at + wait > at ? f->changed_at + wait : INT64_MAX;
+    mcf_routing *now = mcf_routing_new(f->t, f->cut);
+    if (!now)
+        return; /* no memory: the ways stay as they are */
+    mcf_routing_free(f->routing);
+    f->routing = now;
+    f->rerouted_at = at;
+    f->reroutes++;
+}
+
+void mcf_fabric_cut(mcf_fabric *f, int64_t now)
+{
+    int changed = 0;
+    set_time(f, now);
+    for (int i = 0; i < f->t->link_count; i++) {
+        const uint8_t cut = f->links[i][0].down || f->links[i][1].down;
+        changed |= cut != f->cut[i];
+        f->cut[i] = cut;
+    }
+    if (!changed || f->t->reroute_ms < 0)
+        return;
+    f->changed_at = now;
+    if (f->reroute_at == INT64_MAX)
+        f->reroute_at = now + (int64_t)f->t->reroute_ms * 1000000;
+}
+
+/* A region is off together with its cloud. */
+int mcf_fabric_is_on(const mcf_fabric *f, int device)
+{
+    if (f->off[device])
+        return 0;
+    for (int i = 0; f->t->devices[device].type == MCF_REGION && i < f->t->iface_count; i++)
+        if (f->t->ifaces[i].device == device && is_gateway(f, i))
+            return !f->off[f->t->ifaces[mcf_topology_peer(f->t, i)].device];
+    return 1;
+}
+
+void mcf_fabric_power(mcf_fabric *f, int device, int on, int64_t now)
+{
+    f->off[device] = !on;
+    for (int d = 0; d < f->t->device_count; d++)
+        if (!mcf_fabric_is_on(f, d))
+            mcf_fabric_forget(f, d);
+    for (int i = 0; i < f->t->link_count; i++) {
+        const int off = !mcf_fabric_is_on(f, f->t->ifaces[f->t->links[i].a].device) ||
+                        !mcf_fabric_is_on(f, f->t->ifaces[f->t->links[i].b].device);
+        for (int k = 0; k < 2; k++)
+            f->links[i][k].down = (f->links[i][k].down & ~MCF_OFF) | (off ? MCF_OFF : 0);
+    }
+    mcf_fabric_cut(f, now);
+}
+
+int mcf_fabric_rerouted(const mcf_fabric *f, int64_t *when)
+{
+    *when = f->rerouted_at;
+    return f->reroutes;
 }
 
 void mcf_fabric_run(mcf_fabric *f, int64_t now)
 {
     while (mcf_fabric_next(f) <= now) {
         int64_t next = mcf_traffic_next(f->traffic);
+        if (f->reroute_at <= now && f->reroute_at <= next && f->reroute_at <= mcf_shaper_next(&f->shaper)) {
+            reroute(f);
+            continue;
+        }
         if (next < mcf_shaper_next(&f->shaper)) {
             set_time(f, mcf_traffic_time(f->traffic, now));
             mcf_traffic_run(f->traffic, f->now_ns);

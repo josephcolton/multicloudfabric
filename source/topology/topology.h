@@ -10,6 +10,7 @@ enum {
     MCF_MAX_DEVICES = 256, MCF_MAX_IFACES = 2048, MCF_MAX_LINKS = 1024,
     MCF_MAX_REGIONS = 128, MCF_MAX_METRICS = 8, MCF_MAX_PRICES = 16,
     MCF_LOWEST_MTU = 576, MCF_MTU = 1500 /* the default, and the internet's */, MCF_HIGHEST_MTU = 9000,
+    MCF_REROUTE_MS = 1000 /* the default */, MCF_MOST_REROUTE_MS = 600000,
     MCF_MAX_RESERVATIONS = 256, MCF_MAX_STREAMS = 256, MCF_MAX_LISTENERS = 256, MCF_MAX_FORWARDS = 256, MCF_MAX_EGRESS = 1024,
     MCF_LOWEST_SIZE = 64, MCF_TRAFFIC_PORT = 5001 /* unless another is given */, MCF_DEVICE_NAME = 41, MCF_IFACE_NAME = 16
 };
@@ -90,6 +91,7 @@ typedef struct {
     char name[81];
     mcf_routing_mode routing;
     unsigned mtu; /* of links and paths that do not say */
+    int reroute_ms; /* how long routers take to notice a failure, or -1 if they never do */
     int device_count, iface_count, link_count, reservation_count, region_count, metrics_count, prices_count;
     int stream_count, listener_count, forward_count, egress_count;
     char currency[8]; /* of egress costs, such as "USD" */

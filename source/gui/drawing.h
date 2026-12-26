@@ -21,12 +21,12 @@ struct Drawing {
         QPointF middle;
         mcf_device_type type = MCF_HOST;
         QStringList lines; /* the first is its name */
-        bool on = false, chosen = false;
+        bool on = false, chosen = false, failed = false; /* failed: turned off by somebody */
     };
     struct Line {
         QPointF from, to;
         QString note;
-        bool on = false, dashed = false, chosen = false; /* on: frames can pass */
+        bool on = false, dashed = false, chosen = false, cut = false; /* on: frames can pass */
     };
     QList<Box> boxes;
     QList<Line> lines;

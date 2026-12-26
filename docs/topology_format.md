@@ -24,6 +24,7 @@ A topology file describes devices and how they are connected. It is plain text, 
 | `version=1` | Format version. Required. |
 | `name=` | Display name. |
 | `routing=hops`, `routing=latency` or `routing=throughput` | How connected routers choose the way, for the whole network. Default: `hops`. See [Routing](#routing). |
+| `reroute=5s` or `reroute=off` | How long routers take to notice that a link or device failed, or works again. Default: `1s`. At most 600 seconds. See [Failures](#failures). |
 | `mtu=1400` | The MTU of every link and backbone path that does not set its own, from 576 to 9000. Default: 1500. See [MTU](#mtu). |
 
 ### `[routers]`, `[switches]`, `[hosts]`
@@ -254,7 +255,7 @@ Routers can be linked to each other, directly or through a switch. Each end need
 - With `routing=latency`, they take the way with the least total `delay`. Jitter, bandwidth and loss do not count. Between ways with equal delay, the one with the fewest routers is used.
 - With `routing=throughput`, they take the way whose slowest link has the most `bandwidth`. A link without a bandwidth limit is faster than any with one. Delay, jitter and loss do not count, and neither does how busy a link is. Between equals, the one with the fewest routers is used.
 - If ways are equal in every respect, one is chosen, and always the same one.
-- The routes are worked out when the network starts. Changing a link's delay or bandwidth while it runs, or taking the link down, does not change them. To try a network without a link, stop it, remove the link from the file, and start it again.
+- The routes are worked out when the network starts, and again when something [fails](#failures) or is repaired. Changing a link's delay or bandwidth while the network runs does not change them.
 - If several routers have `nat`, each uses its own, and other routers use the nearest one, by the same rule.
 - A router that can reach the internet through another one also gives out its own address as the DNS server. The queries it forwards do not cross the lab's links, so their delays do not apply to DNS.
 
@@ -265,6 +266,24 @@ Version 1 has these limits, and reports an error when a file breaks one:
 - Links must not form a loop.
 - Subnets of different networks must not overlap.
 - A router has at most one `nat` interface.
+
+### Failures
+
+While a network runs, a link can be taken down, and a router, switch, test host, cloud or region can be turned off:
+
+```
+mcfabric-cli link set three-routers r1.int2 down
+mcfabric-cli net power three-routers r2 off
+```
+
+- Until the time in `reroute=` has passed, routers do not know about it, and packets that go there are lost. Then all of them change to the best ways that are left. A repair takes as long to be noticed. Real routers need from much less than a second to a minute, depending on their routing protocol and its settings. This one time stands for all of that.
+- With `reroute=off`, routers never change their ways, like routers that only have static routes.
+- If no way is left, routers answer that the network cannot be reached.
+- The network between two routers whose link is down cannot be reached at all, and neither can the addresses that they have there.
+- A device that was turned off has forgotten its ARP or MAC address table when it is turned on again.
+- If a region is turned off, everything linked to it is cut off, also from each other. Other regions go on. A cloud does not send traffic between two regions through a third one.
+- A host cannot be turned off here, because it is a virtual machine. Take its link down, or stop the virtual machine.
+- Failures last until they are repaired or the network stops. They are not kept in the file.
 
 ## MAC addresses
 
