@@ -33,6 +33,7 @@
 #include "gui/drawing.h"
 #include "gui/egress_panel.h"
 #include "gui/events_panel.h"
+#include "gui/firewall_panel.h"
 #include "gui/link_form.h"
 #include "gui/networks.h"
 #include "gui/region_table.h"
@@ -465,6 +466,7 @@ void NetworkEditor::change(const std::function<void(Design &)> &how)
     how(design);
     design.tidyEvents();
     design.tidyRoutes();
+    design.tidyRules();
     if (design.text() == before.text())
         return;
     done.append(before);
@@ -920,6 +922,8 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
         trafficBoxes(d, layout);
     if (d.type == MCF_ROUTER && design.routing == MCF_MANUAL)
         routeBoxes(d, layout);
+    if (d.type == MCF_ROUTER)
+        firewallBox(d, layout);
 
     for (const Design::Iface &i : d.ifaces)
         if (i.nat) {
@@ -1051,6 +1055,37 @@ QWidget *NetworkEditor::cloudPanel(const Design::Device &d)
     layout->addWidget(table);
     layout->addStretch();
     return w;
+}
+
+void NetworkEditor::firewallBox(const Design::Device &d, QVBoxLayout *layout)
+{
+    const int router = d.id;
+    const QList<int> places = design.rulesOf(router);
+    const QString key = QString("%1/firewall").arg(router);
+    auto *box = new Section(places.isEmpty() && d.otherwise == "allow" ? tr("Firewall") : tr("Firewall: %n rule(s)", nullptr, int(places.size())),
+                            "firewall", opened.value(key, false));
+    connect(box->header, &QToolButton::toggled, this, [=, this](bool on) { opened[key] = on; });
+    auto *p = new FirewallPanel(false);
+    QList<FirewallRule> rules;
+    for (const int i : places)
+        rules.append({design.ruleWords(design.rules[i])});
+    auto t = QSharedPointer<mcf_topology>::create();
+    if (!mcf_topology_parse(t.data(), design.text().constData()))
+        t.reset(); /* names can be looked up only while the drawing has no mistakes */
+    p->display(t, rules, {{d.otherwise}});
+    /* Later, because these replace the panel. */
+    connect(p, &FirewallPanel::added, this, [=, this](const QStringList &words) {
+        change([&](Design &x) { x.rules.append(x.rule(router, words)); }); }, Qt::QueuedConnection);
+    connect(p, &FirewallPanel::changed, this, [=, this](int at, const QStringList &words) {
+        change([&](Design &x) { x.rules[places[at - 1]] = x.rule(router, words); }); }, Qt::QueuedConnection);
+    connect(p, &FirewallPanel::removed, this, [=, this](int at) {
+        change([&](Design &x) { x.rules.removeAt(places[at - 1]); }); }, Qt::QueuedConnection);
+    connect(p, &FirewallPanel::moved, this, [=, this](int from, int to) {
+        change([&](Design &x) { x.rules.move(places[from - 1], places[to - 1]); }); }, Qt::QueuedConnection);
+    connect(p, &FirewallPanel::restChanged, this, [=, this](const QString &verdict) {
+        change([&](Design &x) { x.find(router)->otherwise = verdict; }); }, Qt::QueuedConnection);
+    box->form->addRow(p);
+    layout->addWidget(box);
 }
 
 /* The routes that were set for a router, each in a box. */

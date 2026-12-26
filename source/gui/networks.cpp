@@ -5,14 +5,15 @@
 
 #include <QFileInfo>
 
-/* The text of a topology file without the routes that were set by hand. */
+/* The text of a topology file without what can be changed and kept while the network runs. */
 static QByteArray shapeOf(const QString &path)
 {
     QFile file(path);
     QByteArray shape;
     if (file.open(QIODevice::ReadOnly))
         while (!file.atEnd())
-            if (const QByteArray line = file.readLine(); !line.trimmed().startsWith("-route"))
+            if (const QByteArray line = file.readLine(), what = line.trimmed();
+                !what.startsWith("-route") && !what.startsWith("-rule") && !what.startsWith("-otherwise"))
                 shape += line;
     return shape;
 }
@@ -64,7 +65,7 @@ QList<NetInfo> readNetworks(mcf_vm_manager manager, const QList<NetInfo> &before
                 continue;
             const bool same = old.modified == net.modified;
             net.shape = same ? old.shape : shapeOf(file.filePath());
-            if (same || (net.running && old.topology && old.shape == net.shape)) {
+            if (same || ((net.running || old.running) && old.topology && old.shape == net.shape)) {
                 net.topology = old.topology;
                 net.error = old.error;
             }

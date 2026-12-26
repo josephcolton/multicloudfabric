@@ -22,7 +22,7 @@ struct NetInfo {
     QString id, error; /* error: why its topology cannot be read */
     QSharedPointer<const mcf_topology> topology;
     QDateTime modified; /* when that was last replaced */
-    QByteArray shape; /* its text without manual routes. While it runs, only those can change, and 'topology' has the old ones. */
+    QByteArray shape; /* its text without manual routes and firewall rules. While it runs, only those can change, and 'topology' has the old ones. */
     bool running = false, answering = true;
     QMap<QString, HostStatus> hosts; /* by interface, such as "client.int1" */
     QSet<QString> off, cut; /* devices that are turned off, and links with their cable out, by one end */

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "gui/route_form.h"
 
+#include <algorithm>
+
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -25,6 +27,20 @@ static QString whoIsAt(const mcf_topology &t, int iface)
     }
     const QStringList who = machines.isEmpty() ? routers : machines;
     return who.mid(0, 2).join(", ") + (who.size() > 2 ? ", ..." : "");
+}
+
+QList<FlowTarget> networkChoices(const mcf_topology &t)
+{
+    QList<FlowTarget> all;
+    for (int i = 0; i < t.iface_count; i++) {
+        const mcf_iface &x = t.ifaces[i];
+        char subnet[24];
+        mcf_format_subnet(subnet, x.address & x.mask, x.mask);
+        if (x.address && x.link >= 0 && t.devices[x.device].type == MCF_ROUTER &&
+            std::none_of(all.cbegin(), all.cend(), [&](const FlowTarget &n) { return n.name == text(subnet); }))
+            all.append({QString("%1 (%2)").arg(text(subnet), whoIsAt(t, i)), text(subnet), {}});
+    }
+    return all;
 }
 
 static void fill(QComboBox *box, const char *name, const QString &chosen)
@@ -69,14 +85,9 @@ bool askRoute(QWidget *parent, const mcf_topology &t, const QString &router, con
                 if (const mcf_iface &y = t.ifaces[k]; y.lan == x.lan && y.address && y.device != device && t.devices[y.device].type == MCF_ROUTER)
                     via->addItem(deviceIcon(MCF_ROUTER), QString("%1 (%2)").arg(text(t.devices[y.device].label), addressText(y.address)), addressText(y.address));
         }
-    for (int i = 0; i < t.iface_count; i++) {
-        const mcf_iface &x = t.ifaces[i];
-        char subnet[24];
-        mcf_format_subnet(subnet, x.address & x.mask, x.mask);
-        if (x.address && x.link >= 0 && t.devices[x.device].type == MCF_ROUTER && !own.contains(text(subnet)) && !taken.contains(text(subnet)) &&
-            to->findData(text(subnet)) < 0)
-            to->addItem(QString("%1 (%2)").arg(text(subnet), whoIsAt(t, i)), text(subnet));
-    }
+    for (const FlowTarget &n : networkChoices(t))
+        if (!own.contains(n.name) && !taken.contains(n.name))
+            to->addItem(n.text, n.name);
     if (!taken.contains("default"))
         to->addItem(QObject::tr("Everything else (default route)"), "default");
     fill(to, "routeTo", words->value(0));

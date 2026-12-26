@@ -21,8 +21,8 @@ int mcf_lab_open(mcf_vm_manager *m, const char *file, char id[MCF_NAME]);
 /* Keeps a topology given as text, replacing a stopped network of that name. It
  * cannot use metrics files. */
 int mcf_lab_save(mcf_vm_manager *m, const char *id, const char *text);
-/* Keeps the routes of a running network that were set by hand, for the next time it starts. */
-int mcf_lab_keep_routes(mcf_vm_manager *m, const char *id);
+/* Keeps the manual routes and firewall rules of a running network for the next time it starts. */
+int mcf_lab_keep(mcf_vm_manager *m, const char *id);
 int mcf_lab_run(mcf_vm_manager *m, const char *id); /* starts an opened network */
 int mcf_lab_start(mcf_vm_manager *m, const char *file, char id[MCF_NAME]); /* both */
 int mcf_lab_stop(mcf_vm_manager *m, const char *id);

@@ -12,6 +12,7 @@
 const char *const mcf_flow_names[MCF_FLOW_TYPES] = {"udp", "icmp", "tcp"};
 const char *const mcf_tcp_names[MCF_TCP_KINDS] = {"cubic", "reno", "tahoe"};
 const char *const mcf_routing_names[MCF_ROUTINGS] = {"hops", "latency", "throughput", "manual"};
+const char *const mcf_verdict_names[MCF_VERDICTS] = {"allow", "block", "reject"};
 
 enum { MAX_FIELDS = 16, MAX_DELAY_US = 60000000 };
 
@@ -1127,6 +1128,7 @@ static int parse_layout(parser *p, char **field, int count)
 static int parse_egress(parser *p, char **field, int count);
 static int parse_event(parser *p, char **field, int count);
 static int parse_route(parser *p, int router, char **field, int count);
+static int parse_rule(parser *p, int router, char **field, int count);
 
 static int parse_line(parser *p, int pass, char *section, int *device, char *line)
 {
@@ -1249,6 +1251,8 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
         return pass != 2 || parse_reservation(p, *device, field, count);
     if (!strcmp(field[0], "-route") && type == MCF_ROUTER)
         return pass != 2 || parse_route(p, *device, field, count);
+    if ((!strcmp(field[0], "-rule") || !strcmp(field[0], "-otherwise")) && type == MCF_ROUTER)
+        return pass != 2 || parse_rule(p, *device, field, count);
     if (type == MCF_TEST && !strcmp(field[0], "-send"))
         return pass != 0 || parse_stream(p, *device, field, count);
     if (type == MCF_TEST && !strcmp(field[0], "-forward")) /* once all devices and listeners are known */
@@ -1404,6 +1408,85 @@ static int parse_route(parser *p, int router, char **field, int count)
         if (t->routes.list[i].device == router && t->routes.list[i].network == r->network && t->routes.list[i].mask == r->mask)
             return fail(p, "'%s' already has a route to '%s'", t->devices[router].name, field[1]);
     t->routes.count++;
+    return 1;
+}
+
+/* --- Firewalls -------------------------------------------------------------- */
+
+int mcf_read_verdict(const char *s, mcf_verdict *out)
+{
+    for (int i = 0; i < MCF_VERDICTS; i++)
+        if (!strcmp(s, mcf_verdict_names[i])) {
+            *out = (mcf_verdict)i;
+            return 1;
+        }
+    return 0;
+}
+
+static const char *read_side(const mcf_topology *t, char *out, size_t size, const char *s)
+{
+    uint32_t network, mask;
+    if (strlen(s) >= size)
+        return "there is no such device";
+    strcpy(out, s);
+    return !strcmp(s, "any") || !strcmp(s, "internet") || mcf_read_subnet(s, &network, &mask) ? NULL : target_problem(t, -1, s);
+}
+
+/* Reads "any", "icmp", "tcp", "udp/53" or "tcp/5000-5010". */
+static int read_service(const char *s, mcf_rule *r)
+{
+    char rest;
+    r->protocol = !strncmp(s, "tcp", 3) ? 6 : !strncmp(s, "udp", 3) ? 17 : !strcmp(s, "icmp") ? 1 : 0;
+    r->first = r->last = 0;
+    if (!strcmp(s, "any") || r->protocol == 1 || (r->protocol && !s[3]))
+        return 1;
+    if (!r->protocol || s[3] != '/' || !isdigit((unsigned char)s[4]))
+        return 0;
+    const int n = sscanf(s + 4, "%5u-%5u%c", &r->first, &r->last, &rest);
+    if (n == 1 && !strchr(s, '-') && strspn(s + 4, "0123456789") == strlen(s + 4))
+        r->last = r->first;
+    else if (n != 2)
+        return 0;
+    return r->first >= 1 && r->last >= r->first && r->last <= 65535;
+}
+
+void mcf_rule_service(char out[24], const mcf_rule *r)
+{
+    const char *name = r->protocol == 6 ? "tcp" : r->protocol == 17 ? "udp" : r->protocol == 1 ? "icmp" : "any";
+    if (!r->first)
+        snprintf(out, 24, "%s", name);
+    else if (r->first == r->last)
+        snprintf(out, 24, "%s/%u", name, r->first);
+    else
+        snprintf(out, 24, "%s/%u-%u", name, r->first, r->last);
+}
+
+const char *mcf_rule_read(const mcf_topology *t, mcf_rule *r, int router, char **field, int count)
+{
+    if (count != 4 || !mcf_read_verdict(field[0], &r->verdict))
+        return "write a rule like -rule|allow|any|server|tcp/80, with allow, block or reject, where packets come from, "
+               "where they go, and what they are";
+    r->router = router;
+    const char *wrong = read_side(t, r->from, sizeof r->from, field[1]);
+    if (!wrong)
+        wrong = read_side(t, r->to, sizeof r->to, field[2]);
+    if (!wrong && !read_service(field[3], r))
+        wrong = "a rule is for 'any', 'icmp', 'tcp', 'udp', a port such as tcp/80, or ports such as udp/5000-5010";
+    return wrong;
+}
+
+static int parse_rule(parser *p, int router, char **field, int count)
+{
+    mcf_topology *t = p->t;
+    if (!strcmp(field[0], "-otherwise"))
+        return (count == 2 && mcf_read_verdict(field[1], &t->rules.otherwise[router])) ||
+               fail(p, "write what happens to packets that fit no rule like -otherwise|block, or with allow or reject");
+    if (t->rules.count == MCF_MAX_RULES)
+        return fail(p, "there are more than %d firewall rules", MCF_MAX_RULES);
+    const char *wrong = mcf_rule_read(t, &t->rules.list[t->rules.count], router, field + 1, count - 1);
+    if (wrong)
+        return fail(p, "%s", wrong);
+    t->rules.count++;
     return 1;
 }
 

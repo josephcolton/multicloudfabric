@@ -8,6 +8,7 @@
  * that folder can reach it. It has no network ports, except those that were asked
  * for to reach VMs by SSH, which only programs on this computer can use.
  */
+#include <ctype.h>
 #include <inttypes.h>
 #include <signal.h>
 #include <stdio.h>
@@ -502,20 +503,84 @@ static const char *say_routes(const char *name)
     return NULL;
 }
 
-/* route, route|add|r1|10.0.2.0/24|10.0.12.2, or route|remove|r1|10.0.2.0/24. */
-static const char *route_request(char **word, int count)
+/* What can change while the network runs and should be kept, as lines of a topology file. */
+static void say_kept(void)
 {
-    char line[160], to[24], via[16];
-    if (count == 0) {
-        const mcf_manual_routes *all = mcf_fabric_manual(fabric);
-        for (int i = 0; i < all->count; i++) {
-            mcf_format_subnet(to, all->list[i].network, all->list[i].mask);
-            mcf_format_ip(via, all->list[i].via);
-            snprintf(line, sizeof line, "manual|%s|%s|%s\n", topology->devices[all->list[i].device].name, to, via);
+    const mcf_manual_routes *all = mcf_fabric_manual(fabric);
+    mcf_firewall *w = mcf_fabric_firewall(fabric);
+    char line[256], to[24], via[16], service[24];
+    for (int i = 0; i < all->count; i++) {
+        mcf_format_subnet(to, all->list[i].network, all->list[i].mask);
+        mcf_format_ip(via, all->list[i].via);
+        snprintf(line, sizeof line, "keep|%s|-route|%s|%s\n", topology->devices[all->list[i].device].name, to, via);
+        say(line);
+    }
+    for (int d = 0; d < topology->device_count; d++) {
+        const char *name = topology->devices[d].name;
+        mcf_rule_status r;
+        uint64_t packets;
+        for (int i = 1; mcf_firewall_rule(w, d, i, &r); i++) {
+            mcf_rule_service(service, &r.set);
+            snprintf(line, sizeof line, "keep|%s|-rule|%s|%s|%s|%s\n", name, mcf_verdict_names[r.set.verdict], r.set.from, r.set.to, service);
             say(line);
         }
+        const mcf_verdict rest = mcf_firewall_rest(w, d, &packets);
+        if (rest != MCF_ALLOW) {
+            snprintf(line, sizeof line, "keep|%s|-otherwise|%s\n", name, mcf_verdict_names[rest]);
+            say(line);
+        }
+    }
+}
+
+/* firewall|show|r1, firewall|add|r1|0|allow|any|server|tcp/80, where 0 is the end, firewall|change with the
+ * same, firewall|remove|r1|2, firewall|move|r1|2|1, or firewall|otherwise|r1|block. */
+static const char *firewall_request(char **word, int count)
+{
+    mcf_firewall *w = mcf_fabric_firewall(fabric);
+    const int router = count >= 2 ? find_device(word[1]) : -1;
+    if (router < 0 || topology->devices[router].type != MCF_ROUTER)
+        return "there is no router of that name";
+    const int at = count >= 3 && isdigit((unsigned char)word[2][0]) ? atoi(word[2]) : -1;
+    mcf_rule rule;
+    mcf_verdict verdict;
+    if (count == 2 && !strcmp(word[0], "show")) {
+        char line[256], service[24];
+        mcf_rule_status r;
+        uint64_t packets;
+        say("firewall\n");
+        for (int i = 1; mcf_firewall_rule(w, router, i, &r); i++) {
+            mcf_rule_service(service, &r.set);
+            snprintf(line, sizeof line, "rule|%d|%s|%s|%s|%s|%" PRIu64 "\n", i, mcf_verdict_names[r.set.verdict], r.set.from, r.set.to,
+                     service, r.packets);
+            say(line);
+        }
+        verdict = mcf_firewall_rest(w, router, &packets);
+        snprintf(line, sizeof line, "otherwise|%s|%" PRIu64 "\n", mcf_verdict_names[verdict], packets);
+        say(line);
         return NULL;
     }
+    if (count == 3 && !strcmp(word[0], "otherwise")) {
+        if (!mcf_read_verdict(word[2], &verdict))
+            return "write allow, block or reject";
+        mcf_firewall_otherwise(w, router, verdict);
+        return NULL;
+    }
+    if (at < 0)
+        return "a rule is named by its number, as in 'firewall show'";
+    if (count == 7 && (!strcmp(word[0], "add") || !strcmp(word[0], "change"))) {
+        const char *wrong = mcf_rule_read(topology, &rule, router, word + 3, 4);
+        return wrong ? wrong : word[0][0] == 'a' ? mcf_firewall_add(w, &rule, at) : mcf_firewall_change(w, &rule, at);
+    }
+    if (count == 3 && !strcmp(word[0], "remove"))
+        return mcf_firewall_remove(w, router, at);
+    if (count == 4 && !strcmp(word[0], "move"))
+        return mcf_firewall_move(w, router, at, atoi(word[3]));
+    return "unknown request";
+}
+
+/* route|add|r1|10.0.2.0/24|10.0.12.2, or route|remove|r1|10.0.2.0/24. */
+static const char *route_request(char **word, int count)
+{
     if (count < 3)
         return "unknown request";
     const int device = find_device(word[1]);
@@ -919,6 +984,10 @@ static const char *obey(char **word, int count)
         return power(word[1], word[2]);
     } else if (!strcmp(word[0], "events")) {
         return events_request(word + 1, count - 1);
+    } else if (count == 1 && !strcmp(word[0], "keep")) {
+        say_kept();
+    } else if (!strcmp(word[0], "firewall")) {
+        return firewall_request(word + 1, count - 1);
     } else if (!strcmp(word[0], "route")) {
         return route_request(word + 1, count - 1);
     } else if (!strcmp(word[0], "egress")) {

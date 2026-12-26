@@ -44,7 +44,7 @@ Design Design::read(const QString &text, const mcf_topology &t)
     QList<Late> reserved;
     QList<QStringList> links, costs, timed;
     struct Send { int from; QStringList words; };
-    QList<Send> sends, forwards, ways;
+    QList<Send> sends, forwards, ways, rules;
     for (QString line : text.split('\n')) {
         line = line.section('#', 0, 0).remove(QChar(0xFEFF)).trimmed();
         QStringList field = line.split('|');
@@ -91,6 +91,10 @@ Design Design::read(const QString &text, const mcf_topology &t)
             forwards.append({d.devices.last().id, field.mid(1)});
         } else if (field[0] == "-route") {
             ways.append({d.devices.last().id, field.mid(1)});
+        } else if (field[0] == "-rule") {
+            rules.append({d.devices.last().id, field.mid(1)});
+        } else if (field[0] == "-otherwise") {
+            d.devices.last().otherwise = field.value(1);
         } else if (field[0] == "-listen") {
             d.devices.last().listeners.append(field.mid(1));
         } else if (field[0] == "-path" || field[0] == "-oneway" || field[0] == "-metrics" || field[0] == "-egress") {
@@ -139,6 +143,8 @@ Design Design::read(const QString &text, const mcf_topology &t)
         d.find(s.from)->forwards.append(d.forward(s.words));
     for (const Send &s : std::as_const(ways))
         d.routes.append(d.route(s.from, s.words));
+    for (const Send &s : std::as_const(rules))
+        d.rules.append(d.rule(s.from, s.words));
     for (const QStringList &field : std::as_const(costs))
         if (mcf_topology_region(&t, field[0].toUtf8().constData()) < 0)
             d.egress.append({end(field[0]), d.flow({QString(), field[1]}), field[2]});
@@ -206,6 +212,10 @@ QByteArray Design::text() const
             for (const Route &r : routes)
                 if (r.router == d.id)
                     section += "-route|" + routeWords(r).join('|') + '\n';
+            for (const int i : rulesOf(d.id))
+                section += "-rule|" + ruleWords(rules[i]).join('|') + '\n';
+            if (d.otherwise != "allow")
+                section += "-otherwise|" + d.otherwise + '\n';
             for (const Flow &flow : d.flows)
                 section += "-send|" + flowWords(flow).join('|') + '\n';
             for (const QStringList &words : d.listeners)
@@ -529,6 +539,12 @@ QStringList Design::routeWords(const Route &r) const
 void Design::tidyRoutes()
 {
     QList<QPair<int, QString>> seen;
+    for (Route &r : routes) {
+        if (r.to.device && !iface(r.to)) /* another router may be on that network, too */
+            if (const End other = route(r.router, r.words).to; other.device)
+                r.to = other;
+        r.words = routeWords(r); /* as they are now, for when its network is gone */
+    }
     routes.removeIf([&](const Route &r) {
         const Device *router = find(r.router);
         if (!router || (r.to.device && !iface(r.to)) || (r.via.device && !iface(r.via)))
@@ -550,6 +566,50 @@ void Design::tidyRoutes()
         seen.append(now);
         return false;
     });
+}
+
+Design::Place Design::place(const QString &name) const
+{
+    Place p{flow({QString(), name}), {}};
+    for (const Device &d : p.device.to ? QList<Device>() : devices)
+        for (const Iface &i : d.type == MCF_ROUTER ? d.ifaces : QList<Iface>())
+            if (!p.network.device && !i.nat && subnetOf(i.address) == name)
+                p.network = {d.id, i.name};
+    return p;
+}
+
+QString Design::placeName(const Place &p) const
+{
+    const Iface *i = iface(p.network);
+    const QString subnet = i ? subnetOf(i->address) : QString();
+    return subnet.isEmpty() ? flowWords(p.device)[1] : subnet;
+}
+
+Design::Rule Design::rule(int router, const QStringList &words) const { return {router, place(words[1]), place(words[2]), words[0], words[3]}; }
+
+QStringList Design::ruleWords(const Rule &r) const { return {r.verdict, placeName(r.from), placeName(r.to), r.service}; }
+
+QList<int> Design::rulesOf(int router) const
+{
+    QList<int> found;
+    for (int i = 0; i < rules.size(); i++)
+        if (rules[i].router == router)
+            found.append(i);
+    return found;
+}
+
+void Design::tidyRules()
+{
+    rules.removeIf([this](const Rule &r) {
+        const auto gone = [this](const Place &p) { return p.device.to && !find(p.device.to); };
+        return !find(r.router) || gone(r.from) || gone(r.to);
+    });
+    for (Rule &r : rules)
+        for (Place *p : {&r.from, &r.to}) {
+            p->device.words = QStringList{QString(), placeName(*p)}; /* a network keeps its address when its router is gone */
+            if (!iface(p->network))
+                p->network = End();
+        }
 }
 
 void Design::fillRoutes(const mcf_topology &t)

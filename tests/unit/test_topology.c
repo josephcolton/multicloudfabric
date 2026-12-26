@@ -125,6 +125,28 @@ int main(int argc, char **argv)
     bad(HAND("-route|10.0.1.0/24|10.0.12.2\n"), "is on that network itself");
     bad(HAND("-route|10.0.2.0/24|10.0.12.2\n-route|10.0.2.0/24|10.0.1.2\n"), "already has a route to '10.0.2.0/24'");
     bad(G "[switches]\ns1|S\n-route|default|10.0.0.1\n", "not a setting for this kind");
+
+    /* Firewall rules. Devices can come later in the file. */
+#define WALL(rules) R rules S H
+    char what[24];
+    CHECK(mcf_topology_parse(t, WALL("-rule|allow|any|b|tcp/80\n-rule|reject|a.int1|internet|udp/5000-5010\n-rule|block|10.0.0.0/8|r1|icmp\n-otherwise|block\n")) &&
+          t->rules.count == 3 && t->rules.otherwise[0] == MCF_BLOCK && t->rules.otherwise[1] == MCF_ALLOW);
+    CHECK(t->rules.list[1].verdict == MCF_REJECT && t->rules.list[1].protocol == 17 && t->rules.list[1].first == 5000 && t->rules.list[1].last == 5010);
+    for (int i = 0; i < 3; i++) {
+        mcf_rule_service(what, &t->rules.list[i]);
+        CHECK(!strcmp(what, i == 0 ? "tcp/80" : i == 1 ? "udp/5000-5010" : "icmp"));
+    }
+    bad(WALL("-rule|allow|any|b\n"), "write a rule like");
+    bad(WALL("-rule|permit|any|b|any\n"), "write a rule like");
+    bad(WALL("-rule|allow|any|z|any\n"), "no such device");
+    bad(WALL("-rule|allow|s1|any|any\n"), "a switch has no address");
+    bad(WALL("-otherwise|no\n"), "fit no rule");
+    static const char *const services[] = {"icmp/8", "tcp/", "tcp/0", "tcp/65536", "tcp/80-", "tcp/90-80", "tcp/80x", "tcpx", "sctp", "udp/-5", "tcp/1-2-3"};
+    for (size_t i = 0; i < sizeof services / sizeof *services; i++) {
+        snprintf(path, sizeof path, WALL("-rule|allow|any|any|%s\n"), services[i]);
+        bad(path, "a rule is for");
+    }
+    bad(G "[test-hosts]\ne|E\n-iface|int1|address=10.0.0.9/24\n-otherwise|block\n", "not a setting for this kind");
     CHECK(mcf_topology_parse(t, G "[layout]\na|300|120\n" H) && t->devices[0].placed && t->devices[0].x == 300 &&
           t->devices[0].y == 120 && !t->devices[1].placed);
     bad(G H "[layout]\nz|1|1\n", "no device 'z'");

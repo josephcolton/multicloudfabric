@@ -31,6 +31,7 @@
 #include "gui/device_dialog.h"
 #include "gui/event_form.h"
 #include "gui/events_panel.h"
+#include "gui/firewall_panel.h"
 #include "gui/link_dialog.h"
 #include "gui/main_window.h"
 #include "gui/network_editor.h"
@@ -2296,6 +2297,159 @@ private slots:
 
         find<QAction>(w, "stopNet")->trigger();
         QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "deleteNet")->isEnabled(), 15000);
+        answer(QMessageBox::Yes, &said);
+        find<QAction>(w, "deleteNet")->trigger();
+        QTRY_VERIFY(!page->selected());
+    }
+
+    /* Fills in the form for a firewall rule, given texts or names. */
+    static void fillRule(const QStringList &words, const QString &wrongService = QString())
+    {
+        auto *timer = new QTimer(qApp);
+        connect(timer, &QTimer::timeout, [=] {
+            auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!d || d->objectName() != "ruleForm")
+                return;
+            timer->stop();
+            timer->deleteLater();
+            const char *const boxes[] = {"ruleAction", "ruleFrom", "ruleTo", "ruleWhat"};
+            auto *ok = d->findChild<QPushButton *>("ruleOk");
+            for (int i = 0; i < 4; i++) {
+                auto *box = d->findChild<QComboBox *>(boxes[i]);
+                if (i == 3 && !wrongService.isEmpty()) {
+                    box->setEditText(wrongService);
+                    QTest::mouseClick(ok, Qt::LeftButton);
+                    if (!d->isVisible() || !d->findChild<QLabel *>("ruleWrong")->isVisible())
+                        qFatal("a wrong rule was accepted");
+                    picture(*d, "rule-form");
+                }
+                box->setCurrentIndex(box->findData(words[i]));
+                if (box->currentIndex() < 0)
+                    box->setEditText(words[i]);
+            }
+            QTest::mouseClick(ok, Qt::LeftButton);
+        });
+        timer->start(20);
+    }
+
+    /* Firewalls: in a design, in the editor, and in a running network. */
+    void firewall()
+    {
+        auto t = QSharedPointer<mcf_topology>::create();
+        QVERIFY(mcf_topology_load(t.data(), EXAMPLES "/firewall.topology"));
+        QFile file(EXAMPLES "/firewall.topology");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        Design d = Design::read(QString::fromUtf8(file.readAll()), *t);
+        QCOMPARE(check(d, t.data()), QString());
+        QVERIFY(d.rules.size() == 2 && d.devices[0].otherwise == "block");
+        const int r1 = d.devices[0].id, web = 3 + d.devices[0].id - 1;
+        QCOMPARE(d.find(web)->name, "web");
+        QCOMPARE(serviceText("tcp/80") + serviceText("udp/5000-5010") + serviceText("tcp/8080"), "Web (TCP 80)UDP ports 5000-5010TCP port 8080");
+
+        /* Rules follow names and addresses, and go with their device. A network's address stays. */
+        Design x = d;
+        x.find(web)->name = "www";
+        x.setAddress({r1, "office"}, "10.9.0.1/24");
+        x.tidyRules();
+        QCOMPARE(check(x, t.data()), QString());
+        QVERIFY(x.text().contains("-rule|allow|any|www|tcp/80\n-rule|allow|10.9.0.0/24|any|any\n-otherwise|block\n"));
+        x.remove(web);
+        x.remove(x.links.first().id); /* the office */
+        x.tidyRules();
+        QCOMPARE(check(x, t.data()), QString());
+        QVERIFY(x.rules.size() == 1 && x.text().contains("-rule|allow|10.9.0.0/24|any|any\n"));
+
+        /* The editor. */
+        {
+            Design last;
+            NetworkEditor w("lab", d, {}, [&](const Design &now, const Design &) { last = now; return QString(); });
+            w.show();
+            auto *canvas = find<NetworkCanvas>(w, "canvas");
+            canvas->select(r1);
+            emit canvas->selectionChanged();
+            QTRY_VERIFY(w.findChild<QToolButton *>("firewall"));
+            QCOMPARE(find<QToolButton>(w, "firewall")->text(), "Firewall: 2 rule(s)");
+            QTest::mouseClick(find<QToolButton>(w, "firewall"), Qt::LeftButton);
+            const auto text = [&w, this](int row) { auto *i = find<QTableWidget>(w, "rules")->item(row, 1); return i ? i->text() : QString(); };
+            QCOMPARE(text(0), "Anyone to Web Server: Web (TCP 80)");
+            fillRule({"reject", "visitor", "internet", "tcp/25"}, "tcp/99999");
+            QTest::mouseClick(find<QPushButton>(w, "ruleAdd"), Qt::LeftButton);
+            QTRY_COMPARE(text(2), "Visitor to Internet: TCP port 25");
+            picture(w, "editor-firewall");
+            find<QTableWidget>(w, "rules")->selectRow(2);
+            QVERIFY(find<QPushButton>(w, "ruleUp")->isEnabled() && !find<QPushButton>(w, "ruleDown")->isEnabled());
+            QTest::mouseClick(find<QPushButton>(w, "ruleUp"), Qt::LeftButton);
+            QTRY_COMPARE(text(1), "Visitor to Internet: TCP port 25");
+            find<QTableWidget>(w, "rules")->selectRow(0);
+            QTest::mouseClick(find<QPushButton>(w, "ruleDrop"), Qt::LeftButton);
+            QTRY_COMPARE(text(0), "Visitor to Internet: TCP port 25");
+            auto *rest = find<QComboBox>(w, "otherwise");
+            rest->setCurrentIndex(0);
+            emit rest->activated(0);
+            QTRY_VERIFY(find<QComboBox>(w, "otherwise") != rest);
+            QTest::mouseClick(find<QPushButton>(w, "save"), Qt::LeftButton);
+            QVERIFY2(last.text().contains("-rule|reject|visitor|internet|tcp/25\n-rule|allow|10.0.1.0/24|any|any\n") && !last.text().contains("-otherwise"), last.text().constData());
+            w.close();
+        }
+
+        /* A running network. */
+        QString said;
+        MainWindow w(manager);
+        w.show();
+        w.openNetwork(EXAMPLES "/firewall.topology");
+        auto *page = w.findChild<NetworkPage *>();
+        QTRY_VERIFY(page->selected() && find<QAction>(w, "startNet")->isEnabled());
+        find<QAction>(w, "startNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(page->selected()->running && find<QAction>(w, "stopNet")->isEnabled(), 15000);
+        emit page->deviceClicked("r1");
+        QPointer<DeviceDialog> dialog = w.findChild<DeviceDialog *>();
+        QVERIFY(dialog);
+        dialog->choose(Tool::Firewall);
+        auto *panel = dialog->findChild<FirewallPanel *>();
+        auto *table = find<QTableWidget>(*panel, "rules");
+        auto *up = find<QPushButton>(*panel, "ruleUp");
+        const auto cell = [table](int row, int column) { return table->item(row, column) ? table->item(row, column)->text() : QString(); };
+        QTRY_COMPARE(table->rowCount(), 2);
+        QCOMPARE(cell(1, 0) + cell(1, 1) + cell(1, 2) + cell(1, 3) + cell(1, 4), "Allow10.0.1.0/24 (Office PC)AnyoneEverything0");
+        QTRY_COMPARE(find<QComboBox>(*panel, "otherwise")->currentText(), "Block");
+        const auto keep = [](void *, const char *) { return 1; };
+        const auto reaches = [&](const char *from, const char *to, int port) {
+            return mcf_lab_test(&manager, "firewall", from, to, port ? MCF_TCP_PING : MCF_PING, port, keep, nullptr) != 0;
+        };
+        QVERIFY(reaches("visitor", "web", 80) && reaches("pc", "web", 0));
+        QTRY_VERIFY(cell(0, 4).toInt() >= 8 && cell(1, 4).toInt() >= 8); /* there and back */
+        fillRule({"allow", "visitor", "web", "icmp"});
+        QTest::mouseClick(find<QPushButton>(*panel, "ruleAdd"), Qt::LeftButton);
+        QTRY_COMPARE(table->rowCount(), 3);
+        QVERIFY(reaches("visitor", "web", 0));
+        picture(*dialog, "device-firewall");
+        table->selectRow(2);
+        QTest::mouseClick(up, Qt::LeftButton);
+        QTRY_VERIFY(cell(1, 1) == "Visitor" && table->currentRow() == 1 && !table->selectedItems().isEmpty()); /* it stays chosen */
+        QTest::mouseClick(up, Qt::LeftButton);
+        QTRY_COMPARE(cell(0, 1), "Visitor");
+        fillRule({"block", "any", "web", "any"});
+        QTest::mouseClick(find<QPushButton>(*panel, "ruleEdit"), Qt::LeftButton);
+        QTRY_COMPARE(cell(0, 0), "Block");
+        QVERIFY(!reaches("pc", "web", 80));
+        table->selectRow(0);
+        QTest::mouseClick(find<QPushButton>(*panel, "ruleDrop"), Qt::LeftButton);
+        QTRY_COMPARE(table->rowCount(), 2);
+        QVERIFY(reaches("pc", "web", 80));
+        auto *rest = find<QComboBox>(*panel, "otherwise");
+        rest->setCurrentIndex(2);
+        emit rest->activated(2);
+        const auto kept = [this](const char *line) {
+            QFile now(QString::fromUtf8(manager.home) + "/networks/firewall/active.topology");
+            return now.open(QIODevice::ReadOnly) && now.readAll().contains(line);
+        };
+        QTRY_VERIFY(kept("-rule|allow|10.0.1.0/24|any|any\n-otherwise|reject\n"));
+        QVERIFY(kept("# A small company."));
+        QVERIFY(dialog && dialog->isVisible());
+
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "deleteNet")->isEnabled(), 15000);
+        QVERIFY(!find<QPushButton>(*panel, "ruleAdd")->isEnabled());
         answer(QMessageBox::Yes, &said);
         find<QAction>(w, "deleteNet")->trigger();
         QTRY_VERIFY(!page->selected());

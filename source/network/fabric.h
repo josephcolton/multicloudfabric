@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "network/egress.h"
+#include "network/firewall.h"
 #include "network/relay.h"
 #include "network/routing.h"
 #include "network/shaper.h"
@@ -94,6 +95,7 @@ mcf_probe mcf_fabric_probe_result(const mcf_fabric *f);
 
 mcf_relay *mcf_fabric_relay(mcf_fabric *f); /* the forwarded ports of its test hosts */
 mcf_book *mcf_fabric_egress(mcf_fabric *f); /* what its traffic costs */
+mcf_firewall *mcf_fabric_firewall(mcf_fabric *f); /* what its routers let through */
 /* The traffic of its test hosts. */
 mcf_traffic *mcf_fabric_traffic(mcf_fabric *f, int64_t now);
 /* Finds the address of a device, interface or region, or reads one. Returns 0 if

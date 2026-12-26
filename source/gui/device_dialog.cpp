@@ -20,6 +20,7 @@
 #include <QtConcurrent>
 
 #include "gui/drawing.h"
+#include "gui/firewall_panel.h"
 #include "gui/host_panel.h"
 #include "gui/network_page.h"
 #include "gui/cloud_catalog.h"
@@ -39,7 +40,7 @@ QList<Tool> toolsOf(const mcf_device &d)
         return {Tool::Regions, Tool::Routes, Tool::Arp};
     if (d.type == MCF_TEST)
         return {Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Traffic, Tool::Routes, Tool::Arp};
-    return {Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Routes, Tool::Arp};
+    return {Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Routes, Tool::Firewall, Tool::Arp};
 }
 
 QString toolText(Tool tool)
@@ -53,13 +54,14 @@ QString toolText(Tool tool)
     case Tool::Macs: return DeviceDialog::tr("MAC address table");
     case Tool::Traffic: return DeviceDialog::tr("Traffic");
     case Tool::Regions: return DeviceDialog::tr("Regions");
+    case Tool::Firewall: return DeviceDialog::tr("Firewall");
     }
     return {};
 }
 
 static QString toolName(Tool tool)
 {
-    static const char *const names[] = {"ping", "tcp", "trace", "routes", "arp", "mac", "flows", "cloud"};
+    static const char *const names[] = {"ping", "tcp", "trace", "routes", "arp", "mac", "flows", "cloud", "firewall"};
     return names[int(tool)];
 }
 
@@ -102,7 +104,7 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     auto *row = new QHBoxLayout(tools);
     row->setContentsMargins(0, 0, 0, 0);
     buttons = new QButtonGroup(this);
-    for (Tool t : {Tool::Regions, Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Traffic, Tool::Routes, Tool::Arp, Tool::Macs}) {
+    for (Tool t : {Tool::Regions, Tool::Ping, Tool::Tcp, Tool::Trace, Tool::Traffic, Tool::Routes, Tool::Firewall, Tool::Arp, Tool::Macs}) {
         auto *b = new QToolButton;
         b->setObjectName(toolName(t));
         b->setText(toolText(t));
@@ -154,6 +156,15 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
                 trafficPage->takeMoments(stream, lines);
         });
     });
+    firewallPage = new FirewallPanel(true);
+    const auto changeRules = [this](const QStringList &words) {
+        changeAndKeep({"firewall|" + words.join('|')}, [this](const QString &error) { firewallPage->complain(error); });
+    };
+    connect(firewallPage, &FirewallPanel::added, this, [=, this](const QStringList &w) { changeRules(QStringList{"add", name(), "0"} + w); });
+    connect(firewallPage, &FirewallPanel::changed, this, [=, this](int at, const QStringList &w) { changeRules(QStringList{"change", name(), QString::number(at)} + w); });
+    connect(firewallPage, &FirewallPanel::removed, this, [=, this](int at) { changeRules({"remove", name(), QString::number(at)}); });
+    connect(firewallPage, &FirewallPanel::moved, this, [=, this](int from, int to) { changeRules({"move", name(), QString::number(from), QString::number(to)}); });
+    connect(firewallPage, &FirewallPanel::restChanged, this, [=, this](const QString &verdict) { changeRules({"otherwise", name(), verdict}); });
     offNote = new QWidget;
     auto *off = new QHBoxLayout(offNote);
     off->setContentsMargins(0, 0, 0, 0);
@@ -166,7 +177,7 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     off->addStretch();
     offNote->setVisible(!net.running);
     pages = new QStackedWidget;
-    for (QWidget *page : std::initializer_list<QWidget *>{ping.page, tcp.page, trace.page, tablePage, hostPage, trafficPage, regionPage})
+    for (QWidget *page : std::initializer_list<QWidget *>{ping.page, tcp.page, trace.page, tablePage, hostPage, trafficPage, regionPage, firewallPage})
         pages->addWidget(page);
 
     auto *head = new QHBoxLayout;
@@ -295,7 +306,7 @@ QWidget *DeviceDialog::makeTable()
     changeRoute = button(tr("C&hange..."), "changeRoute", [this] { editRoute(chosenRoute()); });
     dropRoute = button(tr("Re&move"), "dropRoute", [this] {
         if (const int r = chosenRoute(); r >= 0)
-            changeRoutes({QStringList({"route", "remove", name(), shownRoutes[r][0]}).join('|')});
+            changeAndKeep({QStringList({"route", "remove", name(), shownRoutes[r][0]}).join('|')}, [this](const QString &error) { complaint = error; });
     });
     connect(table, &QTableWidget::itemSelectionChanged, this, &DeviceDialog::showRouteButtons);
     connect(table, &QTableWidget::cellDoubleClicked, this, [this] {
@@ -478,6 +489,17 @@ void DeviceDialog::showTool()
         }
         return;
     }
+    if (tool == Tool::Firewall) {
+        firewallPage->complain(QString());
+        firewallPage->setUsable(net.running);
+        firewallPage->display(topology, {}, {{"allow"}});
+        pages->setCurrentWidget(firewallPage);
+        if (net.running) {
+            timer.start();
+            readTable();
+        }
+        return;
+    }
     table->clear();
     table->setRowCount(0);
     table->setColumnCount(0);
@@ -533,21 +555,37 @@ void DeviceDialog::editRoute(int row)
     QStringList requests{QStringList({"route", "add", router, words[0], words[1]}).join('|')};
     if (!before.isEmpty() && before != words[0])
         requests.append(QStringList({"route", "remove", router, before}).join('|'));
-    changeRoutes(requests);
+    changeAndKeep(requests, [this](const QString &error) { complaint = error; });
 }
 
-static const char *const keepRoutes = "keep"; /* not a request, but what follows them */
+static const char *const keepChanges = "KEEP"; /* not a request, but what follows them */
 
-void DeviceDialog::changeRoutes(const QStringList &requests)
+void DeviceDialog::changeAndKeep(const QStringList &requests, const std::function<void(const QString &)> &done)
 {
     asked++; /* an answer on its way is from before */
     reading = true;
     complaint.clear();
-    askAll(requests + QStringList(keepRoutes), [this](const QStringList &, const QString &error) {
+    askAll(requests + QStringList(keepChanges), [this, done](const QStringList &, const QString &error) {
         reading = false;
-        complaint = error;
+        done(error);
         readTable();
     });
+}
+
+/* --- Firewall ------------------------------------------------------------------- */
+
+void DeviceDialog::showRules(const QStringList &lines)
+{
+    QList<FirewallRule> rules;
+    FirewallRule rest{{"allow"}};
+    for (const QString &line : lines) {
+        const QStringList p = line.split('|');
+        if (p[0] == "rule" && p.size() == 7)
+            rules.append({p.mid(2, 4), p[6].toDouble()});
+        if (p[0] == "otherwise" && p.size() == 3)
+            rest = {{p[1]}, p[2].toDouble()};
+    }
+    firewallPage->display(topology, rules, rest);
 }
 
 int DeviceDialog::addressOwner(const QString &address) const
@@ -583,8 +621,8 @@ void DeviceDialog::askAll(const QStringList &requests, const std::function<void(
     watcher->setFuture(QtConcurrent::run([m = manager, id = net.id, requests]() mutable {
         Answer a;
         for (const QString &request : requests)
-            if (a.error.isEmpty() && request == keepRoutes) {
-                if (!mcf_lab_keep_routes(&m, id.toUtf8().constData()))
+            if (a.error.isEmpty() && request == keepChanges) {
+                if (!mcf_lab_keep(&m, id.toUtf8().constData()))
                     a.error = QString::fromUtf8(m.message);
             } else if (a.error.isEmpty() && !mcf_lab_request(&m, id.toUtf8().constData(), request.toUtf8().constData(), keepLine, &a.lines))
                 a.error = QString::fromUtf8(m.message);
@@ -605,6 +643,16 @@ void DeviceDialog::readTable()
         ask("traffic", [this](const QStringList &lines, const QString &error) {
             reading = false;
             trafficPage->take(lines, error);
+        });
+        return;
+    }
+    if (tool == Tool::Firewall) {
+        ask("firewall|show|" + name(), [this](const QStringList &lines, const QString &error) {
+            reading = false;
+            if (error.isEmpty())
+                showRules(lines);
+            else
+                firewallPage->complain(error);
         });
         return;
     }

@@ -127,7 +127,7 @@ static const char *reason(int code)
 {
     return code == 0 ? "there is no way to that network" : code == 1 ? "nobody has that address" :
            code == 3 ? "nothing listens there" : code == 4 ? "the packet is too big" :
-           code == 13 ? "that private address is not in this network" : "it cannot be reached";
+           code == 13 ? "it is not allowed to go there" : "it cannot be reached";
 }
 
 int mcf_lab_test(mcf_vm_manager *m, const char *id, const char *from, const char *to, mcf_lab_tool tool,
@@ -298,40 +298,64 @@ int mcf_lab_save(mcf_vm_manager *m, const char *id, const char *text)
     return ok;
 }
 
-typedef struct { int count, bad; struct { char router[MCF_DEVICE_NAME], to[24], via[16]; } list[MCF_MAX_ROUTES]; } route_book;
+enum { MOST_KEPT = MCF_MAX_ROUTES + MCF_MAX_RULES + MCF_MAX_DEVICES };
+typedef struct { int count, bad; struct { char router[MCF_DEVICE_NAME], line[200]; } list[MOST_KEPT]; } keep_book;
 
-static void read_manual(void *context, char *line)
+/* Such as "keep|r1|-route|default|10.0.12.2". */
+static void read_kept(void *context, char *line)
 {
-    route_book *b = context;
-    if (b->count == MCF_MAX_ROUTES ||
-        sscanf(line, "manual|%40[^|]|%23[^|]|%15[0-9.]", b->list[b->count].router, b->list[b->count].to, b->list[b->count].via) != 3)
+    keep_book *b = context;
+    int at = 0;
+    if (b->count == MOST_KEPT || sscanf(line, "keep|%40[^|]|%n", b->list[b->count].router, &at) != 1 || !at ||
+        line[at] != '-' || strlen(line + at) >= sizeof b->list[0].line)
         b->bad = 1;
     else
-        b->count++;
+        strcpy(b->list[b->count++].line, line + at);
 }
 
-/* Only the routes are replaced, right behind the name of their router. The running network
+static int is_kept(const char *s)
+{
+    static const char *const kinds[] = {"-route", "-rule", "-otherwise"};
+    for (size_t i = 0; i < sizeof kinds / sizeof *kinds; i++) {
+        const size_t n = strlen(kinds[i]);
+        if (!strncmp(s, kinds[i], n) && (s[n] == '|' || s[n] == ' ' || s[n] == '\t'))
+            return 1;
+    }
+    return 0;
+}
+
+/* Another program may be reading the old file at this moment, which prevents it on Windows. */
+static int replace_soon(const char *from, const char *to)
+{
+    for (int tries = 0; tries < 20; tries++) {
+        if (mcf_replace_file(from, to))
+            return 1;
+        mcf_sleep(50);
+    }
+    return 0;
+}
+
+/* Only the routes and firewall rules are replaced, right behind the name of their router. The running network
  * has read the file already, so this does not disturb it. */
-int mcf_lab_keep_routes(mcf_vm_manager *m, const char *id)
+int mcf_lab_keep(mcf_vm_manager *m, const char *id)
 {
     char name[MCF_NAME + 8], path[MCF_PATH], final[MCF_PATH], line[1100], first[MCF_DEVICE_NAME + 1];
-    route_book *book = calloc(1, sizeof *book);
+    keep_book *book = calloc(1, sizeof *book);
     mcf_topology *t = malloc(sizeof *t);
     mcf_lock *lock = NULL;
     snprintf(name, sizeof name, "%.*s.lock", MCF_NAME - 1, id);
     int ok = book && t && mcf_valid_name(m, id) && lab_path(m, path, name, "") &&
              (mcf_lab_running(m, id) || mcf_vm_fail(m, "the network '%s' is not running", id)) &&
              ((lock = mcf_lock_take(path)) != NULL || mcf_vm_fail(m, "something else is working on the network '%s'; try again shortly", id)) &&
-             mcf_lab_request(m, id, "route", read_manual, book) && (!book->bad || mcf_vm_fail(m, "the network '%s' gave a wrong answer", id)) &&
+             mcf_lab_request(m, id, "keep", read_kept, book) && (!book->bad || mcf_vm_fail(m, "the network '%s' gave a wrong answer", id)) &&
              lab_path(m, final, id, "active.topology") && lab_path(m, path, id, "new.topology");
     FILE *in = ok ? fopen(final, "rb") : NULL, *out = in ? fopen(path, "wb") : NULL;
-    int routers = 0, skipping = 0;
+    int routers = 0;
     while (in && out && fgets(line, sizeof line, in)) {
         const char *s = line + strspn(line, " \t"), *end = strchr(line, '\n') ? "" : "\n";
         if (s[0] == '[')
             routers = !strncmp(s, "[routers]", 9);
-        skipping = !strncmp(s, "-route", 6) && (s[6] == '|' || s[6] == ' ' || s[6] == '\t');
-        if (skipping)
+        if (is_kept(s))
             continue;
         const size_t n = strcspn(s, "| \t\r\n#");
         fputs(line, out);
@@ -341,7 +365,7 @@ int mcf_lab_keep_routes(mcf_vm_manager *m, const char *id)
         first[n] = '\0';
         for (int i = 0; i < book->count; i++)
             if (!strcmp(book->list[i].router, first)) {
-                fprintf(out, "%s-route|%s|%s\n", end, book->list[i].to, book->list[i].via);
+                fprintf(out, "%s%s\n", end, book->list[i].line);
                 end = "";
             }
     }
@@ -350,8 +374,8 @@ int mcf_lab_keep_routes(mcf_vm_manager *m, const char *id)
         fclose(in);
     if (out)
         written = fclose(out) == 0 && written;
-    ok = ok && ((written && mcf_topology_load(t, path) && t->routes.count == book->count && mcf_replace_file(path, final)) ||
-                mcf_vm_fail(m, "the routes could not be kept in %s", final));
+    ok = ok && ((written && mcf_topology_load(t, path) && replace_soon(path, final)) ||
+                mcf_vm_fail(m, "the changes could not be kept in %s", final));
     mcf_lock_release(lock);
     free(book);
     free(t);
