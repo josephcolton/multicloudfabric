@@ -131,6 +131,7 @@ Section
   File "${SOURCE}\docs\examples\egress-costs.topology"
   File "${SOURCE}\docs\examples\failures.topology"
   File "${SOURCE}\docs\examples\firewall.topology"
+  File "${SOURCE}\docs\examples\vlans.topology"
   File "${SOURCE}\docs\examples\missing-route.topology"
   File "${SOURCE}\docs\examples\relay.topology"
   File "${SOURCE}\docs\examples\three-clouds.topology"

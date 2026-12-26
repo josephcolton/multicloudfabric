@@ -212,3 +212,18 @@ QString linkNote(const QString &one, const QString &other)
         return one.isEmpty() ? other : one;
     return QString("%1/%2").arg(addressText(ip & (~0u << (32 - prefix)))).arg(prefix);
 }
+
+QString vlanText(const QString &setting)
+{
+    const QString value = setting.section('=', 1);
+    return setting.startsWith("vlan=") ? QObject::tr("VLAN %1").arg(value) :
+           setting == "trunk=all" ? QObject::tr("Trunk") :
+           setting.startsWith("trunk=") ? QObject::tr("Trunk: %1").arg(QString(value).replace(",", ", ")) : QString();
+}
+
+/* A trunk has the networks of several VLANs, so the address of one would be misleading. */
+QString withVlans(const QString &note, const QString &setting)
+{
+    const QString vlans = vlanText(setting);
+    return vlans.isEmpty() ? note : note.isEmpty() || setting.startsWith("trunk=") ? vlans : QString("%1, %2").arg(note, vlans);
+}

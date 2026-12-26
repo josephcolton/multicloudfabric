@@ -12,6 +12,7 @@ enum {
     MCF_LOWEST_MTU = 576, MCF_MTU = 1500 /* the default, and the internet's */, MCF_HIGHEST_MTU = 9000,
     MCF_REROUTE_MS = 1000 /* the default */, MCF_MOST_REROUTE_MS = 600000,
     MCF_MAX_RESERVATIONS = 256, MCF_MAX_STREAMS = 256, MCF_MAX_LISTENERS = 256, MCF_MAX_FORWARDS = 256, MCF_MAX_EGRESS = 1024, MCF_MAX_EVENTS = 256, MCF_MAX_ROUTES = 1024, MCF_MAX_RULES = 512,
+    MCF_MAX_VLANS = 64 /* different ones in a network */, MCF_LAST_VLAN = 4094,
     MCF_LOWEST_SIZE = 64, MCF_TRAFFIC_PORT = 5001 /* unless another is given */, MCF_DEVICE_NAME = 41, MCF_IFACE_NAME = 16
 };
 
@@ -36,6 +37,9 @@ typedef struct {
     uint8_t mac[6];
     uint32_t gateway; /* of a test host, or 0 */
     int region; /* on a backbone: which row and column of 'paths' it uses */
+    /* Of a router: this one is a VLAN of its interface 'parent', and uses the cable there. Its
+     * link is that of the parent, or -1 if that does not carry the VLAN. 0 for all others. */
+    int vlan, parent;
 } mcf_iface;
 
 typedef struct {
@@ -46,7 +50,15 @@ typedef struct {
     int impaired;
 } mcf_link_settings;
 
-typedef struct { int a, b; mcf_link_settings settings; } mcf_link;
+/* What a link carries besides one VLAN: those in a list, or all. Frames are tagged then, except those of VLAN 1. */
+typedef enum { MCF_ACCESS, MCF_TRUNK_SOME, MCF_TRUNK_ALL } mcf_trunk;
+typedef struct {
+    int a, b;
+    mcf_link_settings settings;
+    mcf_trunk trunk;
+    int vlan;         /* the only one, without a trunk; 0 if the file does not say, which is VLAN 1 */
+    uint64_t carried; /* with a list: a bit for each one of mcf_topology.vlans */
+} mcf_link;
 /* One direction between two regions. */
 typedef struct {
     mcf_link_settings settings;
@@ -139,6 +151,9 @@ typedef struct {
     mcf_forward forwards[MCF_MAX_FORWARDS];
     mcf_egress egress[MCF_MAX_EGRESS]; /* the first that fits counts */
     mcf_event events[MCF_MAX_EVENTS]; /* in the order of the file */
+    int vlan_count, vlans[MCF_MAX_VLANS]; /* the numbers of all that the file names. The first is 1. */
+    uint8_t has_vlans[MCF_MAX_DEVICES];   /* a switch that keeps them apart; others pass on every frame as it is */
+    int16_t lans[MCF_MAX_DEVICES][MCF_MAX_VLANS]; /* of a switch: mcf_iface.lan for each VLAN, or -1 */
     /* [from][to]. From a region to itself is what its hosts send each other. */
     mcf_region_path paths[MCF_MAX_REGIONS][MCF_MAX_REGIONS];
     mcf_region_path internet[MCF_MAX_REGIONS]; /* only the price counts */
@@ -155,6 +170,14 @@ int mcf_topology_load(mcf_topology *t, const char *path);
 /* Finds "device.interface", or "device" if it has only one. Returns -1 if none. */
 int mcf_topology_find(const mcf_topology *t, const char *name);
 int mcf_topology_peer(const mcf_topology *t, int iface); /* -1 if unconnected */
+int mcf_link_carries(const mcf_topology *t, int link, int vlan);
+int mcf_link_in_lan(const mcf_topology *t, int link, int lan); /* whether frames of this LAN use it */
+/* A router's interface for frames of a VLAN that come in there, tagged unless it is 1. -1 if there is none. */
+int mcf_vlan_iface(const mcf_topology *t, int iface, int vlan);
+/* Reads a link's "vlan=10", "trunk=all" or "trunk=10,20". Returns what is wrong, or NULL. 't' gets the numbers. */
+const char *mcf_vlan_read(mcf_topology *t, mcf_link *link, const char *setting);
+int mcf_is_vlan_setting(const char *setting);
+void mcf_vlan_format(char *out, size_t size, const mcf_topology *t, const mcf_link *link); /* the same text, or "" */
 /* The backbone interface for a region's name, or -1. */
 int mcf_topology_region(const mcf_topology *t, const char *name);
 /* Applies one setting, such as "delay=5ms". Returns 0 if it is not valid. */

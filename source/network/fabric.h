@@ -109,6 +109,7 @@ typedef struct {
     uint32_t ip; /* 0 on a switch */
     int known;   /* 0 while still waiting for the MAC address */
     uint8_t mac[6];
+    int vlan;    /* on a switch that has VLANs, or 0 */
     int64_t age_ms; /* since it was last heard, or asked for */
 } mcf_learned;
 enum { MCF_MAX_LEARNED = 1024 };

@@ -190,6 +190,23 @@ Answers to what was let through always come back, so a rule is only needed for t
 
 Rules can also be set in the editor: click a router and open **Firewall**. While the network is on, changes work at once, also for connections that are open, and they are kept. See [Firewalls](docs/topology_format.md#firewalls) for the format and the commands for scripts.
 
+### Split a switch into VLANs
+
+A VLAN is a separate network on the same switches. Devices in different VLANs cannot reach each other without a router, even if they share a switch.
+
+1. In [vlans.topology](docs/examples/vlans.topology), staff are in VLAN 10 and guests in VLAN 20, on two floors. One cable, a **trunk**, carries both VLANs between the switches, and another one to the router. Start it.
+2. Open **Staff 1** and **Traceroute** to **Staff 2**: there is no router on the way. Then to **Guest 1**, on the same switch: the packets go up to the router and back.
+3. Click **Floor 1** to see its MAC address table, with the VLAN of each device.
+4. To see the tags, click the link between the switches, record its traffic while you ping, and open it in Wireshark.
+
+To make your own, open the editor:
+
+- Click a link to a switch and set its **VLAN**. For a link between switches, set **Carries** to **All VLANs (trunk)**.
+- To join VLANs, click the router, open its interface, and press **Add** beside **Add a VLAN**. The router gets an address in that VLAN over the same cable. Test hosts there get a new address that fits.
+- To let only some traffic through between VLANs, use the router's firewall.
+
+VLANs can be changed only while the network is off. See [VLANs](docs/topology_format.md#vlans) for the format.
+
 ## Make traffic
 
 A [test host](#test-a-network-without-virtual-machines) can also send bulk traffic, and count what arrives. Use it to load a link, to see how other traffic fares beside it, or to check the graphs and recordings. It needs no virtual machine. In [cross-traffic.topology](docs/examples/cross-traffic.topology), a video of a steady speed and a TCP download share a slow link.

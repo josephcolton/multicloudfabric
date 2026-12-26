@@ -131,6 +131,8 @@ Design Design::read(const QString &text, const mcf_topology &t)
                         return End{x.id, region.name};
             if (x.name == name.section('.', 0, -2))
                 return End{x.id, x.type == MCF_SWITCH ? QString() : name.section('.', -1)};
+            if (x.type == MCF_ROUTER && x.name == name.section('.', 0, -3)) /* a VLAN of an interface */
+                return End{x.id, name.section('.', -2)};
         }
         return End();
     };
@@ -169,6 +171,13 @@ Design Design::read(const QString &text, const mcf_topology &t)
     return d;
 }
 
+/* A router's interface can go without an address of its own if it has VLANs. */
+static bool onlyVlans(const Design::Device &d, const Design::Iface &i)
+{
+    return d.type == MCF_ROUTER && i.address.isEmpty() && std::any_of(d.ifaces.cbegin(), d.ifaces.cend(), [&i](const Design::Iface &x) {
+        return Design::vlanOf(x.name) && x.name.startsWith(i.name + "."); });
+}
+
 QByteArray Design::text() const
 {
     QString out = "[global]\nversion=1\nname=" + title + "\nrouting=" + mcf_routing_names[routing] + "\n";
@@ -194,12 +203,13 @@ QByteArray Design::text() const
                 section += (region ? "-region|" : "-iface|") + i.name;
                 if (i.nat)
                     section += "|nat";
-                if (gateway(d.type) || d.type == MCF_TEST)
+                const bool bare = onlyVlans(d, i);
+                if ((gateway(d.type) || d.type == MCF_TEST) && !bare)
                     section += i.nat && !region ? QString() : "|address=" + i.address;
-                if (i.dhcp)
+                if (i.dhcp && !bare)
                     section += "|dhcp=server";
                 for (const auto &[name, value] : {std::pair("range", i.range), {"mac", i.mac}, {"gateway", i.gateway}})
-                    if (!value.isEmpty())
+                    if (!value.isEmpty() && !bare)
                         section += QString("|%1=%2").arg(name, value);
                 section += '\n';
             }
@@ -341,6 +351,8 @@ Design::Flow Design::flow(const QStringList &words) const
             return {x.id, {}, words};
         if (x.name == to.section('.', 0, -2)) /* a longer name may still fit whole */
             f = {x.id, "." + to.section('.', -1), words};
+        if (x.type == MCF_ROUTER && x.name == to.section('.', 0, -3) && iface({x.id, to.section('.', -2)}))
+            f = {x.id, "." + to.section('.', -2), words};
     }
     return f;
 }
@@ -404,7 +416,7 @@ QString Design::problem() const
             return QObject::tr("The name of %1 can only have letters, digits, dots, hyphens and underscores, and "
                                "must start with a letter or digit.").arg(title);
         for (const Iface &i : d.ifaces) {
-            if ((d.type == MCF_TEST || d.type == MCF_BACKBONE || (d.type == MCF_ROUTER && !i.nat)) && !readAddress(i.address, &ip, &prefix))
+            if ((d.type == MCF_TEST || d.type == MCF_BACKBONE || (d.type == MCF_ROUTER && !i.nat && !onlyVlans(d, i))) && !readAddress(i.address, &ip, &prefix))
                 return QObject::tr("%1 needs an address like 192.168.0.1/24.").arg(d.type == MCF_BACKBONE ? i.name : title);
             if (!i.reserved.isEmpty() && !readAddress(i.reserved, &ip, nullptr))
                 return QObject::tr("Write the reserved address of %1 like 192.168.0.10, or leave it empty.").arg(title);
@@ -468,27 +480,41 @@ const Design::Link *Design::findLink(int id) const
 QList<Design::End> Design::lan(const End &from, QList<int> *between) const
 {
     QList<End> found;
-    QList<int> switches;
-    auto visit = [&](const End &end) {
-        if (find(end.device)->type != MCF_SWITCH) {
-            if (!found.contains(end))
-                found.append(end);
-        } else if (!switches.contains(end.device)) {
-            switches.append(end.device);
+    QList<std::pair<int, int>> switches; /* and which VLAN there */
+    const auto isRouter = [this](const End &end) { return find(end.device)->type == MCF_ROUTER; };
+    /* Something that a frame of this VLAN gets to by a link, or where it starts. */
+    auto visit = [&](End end, int vlan, bool tagged) {
+        if (find(end.device)->type == MCF_SWITCH) {
+            if (!switches.contains(std::pair(end.device, vlan)))
+                switches.append({end.device, vlan});
+            return;
         }
+        if (tagged && isRouter(end))
+            end.iface += QString(".%1").arg(vlan);
+        if (!found.contains(end) && (!tagged || (isRouter(end) && iface(end)))) /* a VM must know its VLANs itself */
+            found.append(end);
     };
-    visit(from);
+    visit(from, 1, false);
     /* Everything linked to those, until there is nothing new. A region has any number of links, as a switch. */
     for (qsizetype i = 0, s = 0; i < found.size() || s < switches.size();) {
         const bool atSwitch = i == found.size();
-        const End here = atSwitch ? End{switches[s++], QString()} : found[i++];
-        for (const Link &link : links)
+        End here = atSwitch ? End{switches[s].first, QString()} : found[i++];
+        int vlan = atSwitch ? switches[s++].second : isRouter(here) ? vlanOf(here.iface) : 0;
+        const bool part = !atSwitch && vlan;
+        if (part)
+            here.iface = here.iface.section('.', 0, 0);
+        for (const Link &link : links) {
+            const QString setting = link.vlans();
+            const bool trunk = setting.startsWith("trunk=");
+            const int on = atSwitch || part ? vlan : trunk ? 1 : qMax(1, setting.section('=', 1).toInt());
             for (int k = 0; k < 2; k++)
-                if (atSwitch ? link.end[k].device == here.device : link.end[k] == here)
-                    visit(link.end[!k]);
+                if ((atSwitch ? link.end[k].device == here.device : link.end[k] == here) && link.carries(on) && (trunk || !part))
+                    visit(link.end[!k], on, trunk && on != 1);
+        }
     }
-    if (between)
-        *between = switches;
+    for (const auto &[device, vlan] : std::as_const(switches))
+        if (between && !between->contains(device))
+            between->append(device);
     return found;
 }
 
@@ -807,6 +833,119 @@ void Design::setInternet(int router, bool on)
     d->ifaces.append(i);
 }
 
+/* --- VLANs --------------------------------------------------------------------------- */
+
+int Design::vlanOf(const QString &iface) { return iface.section('.', 1, 1).toInt(); }
+
+QString Design::Link::vlans() const
+{
+    for (const QString &s : settings)
+        if (mcf_is_vlan_setting(s.toUtf8().constData()))
+            return s;
+    return QString();
+}
+
+bool Design::Link::carries(int vlan) const
+{
+    const QString setting = vlans(), value = setting.section('=', 1);
+    return setting.startsWith("trunk=") ? value == "all" || value.split(',').contains(QString::number(vlan)) :
+                                          vlan == (setting.isEmpty() ? 1 : value.toInt());
+}
+
+QList<int> Design::vlansInUse() const
+{
+    QList<int> all;
+    for (const Link &link : links)
+        for (const QString &number : link.vlans().section('=', 1).split(','))
+            all.append(number.toInt());
+    for (const Device &d : devices)
+        for (const Iface &i : d.type == MCF_ROUTER ? d.ifaces : QList<Iface>())
+            all.append(vlanOf(i.name));
+    std::sort(all.begin(), all.end());
+    all.erase(std::unique(all.begin(), all.end()), all.end());
+    all.removeIf([](int vlan) { return vlan < 2; });
+    return all;
+}
+
+void Design::rejoin()
+{
+    separate();
+    QList<End> done;
+    const QList<Device> all = devices;
+    for (const Device &d : all)
+        for (const Iface &i : gateway(d.type) ? d.ifaces : QList<Iface>()) {
+            const End end{d.id, i.name};
+            quint32 ip;
+            int prefix;
+            if (done.contains(end) || (i.nat && d.type == MCF_ROUTER) || !readAddress(i.address, &ip, &prefix))
+                continue;
+            done += lan(end);
+            settle(end);
+        }
+}
+
+void Design::setVlans(int id, const QString &setting)
+{
+    for (Link &link : links)
+        if (link.id == id) {
+            link.settings.removeIf([](const QString &s) { return mcf_is_vlan_setting(s.toUtf8().constData()); });
+            if (!setting.isEmpty())
+                link.settings.prepend(setting);
+        }
+    rejoin();
+}
+
+QString Design::addVlan(const End &router, int vlan)
+{
+    const End end{router.device, QString("%1.%2").arg(router.iface).arg(vlan)};
+    const Link *link = nullptr;
+    for (const Link &l : std::as_const(links))
+        for (int k = 0; k < 2; k++)
+            if (l.end[k] == router && (find(l.end[!k].device)->type == MCF_SWITCH || find(l.end[!k].device)->type == MCF_ROUTER))
+                link = &l;
+    if (!link)
+        return QObject::tr("Link %1 to a switch first. Only a switch can put devices in VLANs.").arg(router.iface);
+    if (vlan < 2 || vlan > MCF_LAST_VLAN)
+        return vlan == 1 ? QObject::tr("%1 itself is in VLAN 1. Choose another number.").arg(router.iface) :
+                           QObject::tr("Choose a VLAN from 2 to %1.").arg(int(MCF_LAST_VLAN));
+    if (iface(end))
+        return QObject::tr("%1 has VLAN %2 already.").arg(router.iface).arg(vlan);
+    const QString before = link->vlans();
+    const int id = link->id;
+    Iface i;
+    i.name = end.iface;
+    i.address = freeSubnet(24);
+    Device *d = find(router.device);
+    qsizetype at = 0;
+    for (qsizetype k = 0; k < d->ifaces.size(); k++) /* after the interface itself, in the order of their numbers */
+        if (d->ifaces[k].name == router.iface || (d->ifaces[k].name.startsWith(router.iface + ".") && vlanOf(d->ifaces[k].name) < vlan))
+            at = k + 1;
+    d->ifaces.insert(at, i);
+    for (Link &l : links)
+        if (l.id == id && (!before.startsWith("trunk=") || !l.carries(vlan))) {
+            l.settings.removeAll(before);
+            l.settings.prepend(before.startsWith("trunk=") ? QString("%1,%2").arg(before).arg(vlan) : QString("trunk=all"));
+        }
+    /* The others there keep their subnet, if a router has given them one. */
+    End other;
+    const QList<End> all = lan(end);
+    for (const End &e : all)
+        if (!(e == end) && !other.device && gateway(find(e.device)->type))
+            other = e;
+    if (!other.device)
+        iface(end)->dhcp = true;
+    settle(other.device ? other : end);
+    rejoin();
+    return QString();
+}
+
+void Design::removeVlan(const End &router)
+{
+    if (Device *d = find(router.device))
+        d->ifaces.removeIf([&router](const Iface &i) { return i.name == router.iface; });
+    tidyEgress();
+}
+
 /* --- Changing the drawing ------------------------------------------------------------ */
 
 int Design::add(mcf_device_type type, const QPoint &at)
@@ -846,7 +985,7 @@ void Design::removeLink(const Link &link)
     links.removeIf([id](const Link &x) { return x.id == id; });
     for (const End &end : ends)
         if (Device *d = find(end.device); d && d->type == MCF_ROUTER)
-            d->ifaces.removeIf([&end](const Iface &i) { return i.name == end.iface; });
+            d->ifaces.removeIf([&end](const Iface &i) { return i.name == end.iface || i.name.startsWith(end.iface + "."); });
     tidyEgress();
 }
 
@@ -981,7 +1120,7 @@ QString Design::connect(int a, int b, const QString &region)
             continue;
         }
         for (const Iface &i : d->ifaces)
-            if (end[k].iface.isEmpty() && !i.nat && !linked({d->id, i.name}))
+            if (end[k].iface.isEmpty() && !i.nat && !(d->type == MCF_ROUTER && vlanOf(i.name)) && !linked({d->id, i.name}))
                 end[k].iface = i.name;
         if (end[k].iface.isEmpty() && (d->type == MCF_HOST || d->type == MCF_TEST))
             return QObject::tr("%1 already has a link. Use a switch to connect several devices.").arg(d->label);

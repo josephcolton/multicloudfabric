@@ -11,6 +11,7 @@
 #include "gui/traffic_forms.h"
 
 class EgressPanel;
+class QFormLayout;
 class QLabel;
 class QPushButton;
 class QScrollArea;
@@ -98,6 +99,8 @@ private:
     void trafficBoxes(const Design::Device &d, QVBoxLayout *layout);
     void editEvents();
     void firewallBox(const Design::Device &d, QVBoxLayout *layout);
+    void vlanRows(const Design::Link &link, QFormLayout *form); /* if it has to do with a switch */
+    void addVlanRow(const Design::End &end, QFormLayout *form);
     void routeBoxes(const Design::Device &d, QVBoxLayout *layout);
     void editRoute(int router, int at); /* the one at this place among all, or a new one if that is -1 */
     void editFlow(int device, int at); /* the one at this place, or a new one if that is -1 */

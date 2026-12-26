@@ -151,6 +151,7 @@ QList<Drawing::Line> NetworkCanvas::lines() const
         for (const Design::End &end : link.end)
             if (design.find(end.device)->type == MCF_BACKBONE)
                 line.note = end.iface; /* the region */
+        line.note = withVlans(line.note, link.vlans());
         line.chosen = link.id == chosen || marked.contains(link.id);
         all.append(line);
     }
@@ -863,7 +864,11 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
         QString to = other ? tr("to %1").arg(other->label.isEmpty() ? other->name : other->label) : tr("not linked");
         QString key = QString("%1/%2").arg(device).arg(i ? i->name : QString::number(link));
         QString address = i ? i->address.section('/', 0, 0) : QString();
-        auto *box = new Section(i ? tr("%1 %2").arg(i->name, to) + (address.isEmpty() ? "" : "  -  " + address) : tr("Link %1").arg(to),
+        const int vlan = i && d.type == MCF_ROUTER ? Design::vlanOf(i->name) : 0;
+        const QString vlans = row.link && d.type == MCF_SWITCH ? vlanText(row.link->vlans()) : QString();
+        auto *box = new Section(vlan ? tr("%1  VLAN %2  -  %3").arg(i->name).arg(vlan).arg(address) :
+                                i ? tr("%1 %2").arg(i->name, to) + (address.isEmpty() ? "" : "  -  " + address) :
+                                    tr("Link %1").arg(to) + (vlans.isEmpty() ? "" : "  -  " + vlans),
                                 i ? "box-" + i->name : "box-" + other->name, opened.value(key, rows.size() == 1));
         box->header->setProperty("link", link);
         connect(box->header, &QToolButton::toggled, this, [=, this](bool on) {
@@ -890,6 +895,24 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
             connect(dhcp, &QCheckBox::clicked, this, [=, this](bool on) { change([=](Design &x) { x.setDhcp(end, on); }); });
             box->form->addRow(dhcp);
         }
+        if (row.link)
+            vlanRows(*row.link, box->form);
+        if (d.type == MCF_ROUTER && row.link)
+            addVlanRow(end, box->form);
+        if (vlan) {
+            const Design::End cable{device, i->name.section('.', 0, 0)};
+            const Design::Link *by = nullptr;
+            for (const Design::Link &l : std::as_const(design.links))
+                if (l.end[0] == cable || l.end[1] == cable)
+                    by = &l;
+            if (!by || !by->vlans().startsWith("trunk=") || !by->carries(vlan))
+                box->form->addRow(hint(tr("Not connected: the link of %1 does not carry VLAN %2.").arg(cable.iface).arg(vlan)));
+            auto *drop = new QPushButton(tr("Remove this VLAN"));
+            drop->setObjectName("drop-" + i->name);
+            drop->setAutoDefault(false);
+            connect(drop, &QPushButton::clicked, this, [=, this] { change([=](Design &x) { x.removeVlan(end); }); }, Qt::QueuedConnection);
+            box->form->addRow(drop);
+        }
         if (d.type == MCF_HOST) {
             bool served = design.dhcpFor(end);
             auto *reserved = textField(i->reserved, "reserved", addressText_, 15, [=, this](const QString &text) {
@@ -901,8 +924,10 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
         }
         if (!link)
             continue;
-        if (!row.link->settings.isEmpty())
-            box->form->addRow(hint(row.link->settings.join(", ")));
+        QStringList others = row.link->settings;
+        others.removeAll(row.link->vlans());
+        if (!others.isEmpty())
+            box->form->addRow(hint(others.join(", ")));
         auto *settings = new QPushButton(tr("Delay and loss..."));
         settings->setObjectName("settings-" + QString::number(link));
         settings->setAutoDefault(false);
@@ -1055,6 +1080,98 @@ QWidget *NetworkEditor::cloudPanel(const Design::Device &d)
     layout->addWidget(table);
     layout->addStretch();
     return w;
+}
+
+void NetworkEditor::vlanRows(const Design::Link &link, QFormLayout *form)
+{
+    const int id = link.id;
+    bool toSwitch = false, single = false, toHost = false;
+    for (const Design::End &end : link.end) {
+        const mcf_device_type type = design.find(end.device)->type;
+        toSwitch = toSwitch || type == MCF_SWITCH;
+        toHost = toHost || type == MCF_HOST;
+        single = single || type == MCF_TEST || type == MCF_BACKBONE;
+    }
+    if (!toSwitch)
+        return;
+    const QString now = link.vlans(), value = now.section('=', 1);
+    const int kind = !now.startsWith("trunk=") ? 0 : value == "all" ? 1 : 2;
+    const auto use = [=, this](const QString &setting) { change([=](Design &d) { d.setVlans(id, setting); }); };
+    if (!single) {
+        auto *carries = new QComboBox;
+        carries->setObjectName(QString("carries-%1").arg(id));
+        carries->addItems({tr("One VLAN"), tr("All VLANs (trunk)"), tr("Some VLANs (trunk)")});
+        carries->setCurrentIndex(kind);
+        carries->setToolTip(tr("A trunk is a link for several VLANs. Use one between switches, and to a router that joins VLANs."));
+        connect(carries, &QComboBox::activated, this, [=, this](int i) {
+            QStringList all;
+            for (const int vlan : design.vlansInUse())
+                all.append(QString::number(vlan));
+            if (i != kind)
+                use(i == 0 ? QString() : i == 1 ? QString("trunk=all") : "trunk=" + (all.isEmpty() ? QString("1") : all.join(',')));
+        });
+        form->addRow(tr("Carries:"), carries);
+    }
+    if (kind == 0) {
+        auto *vlan = new QSpinBox;
+        vlan->setObjectName(QString("vlan-%1").arg(id));
+        vlan->setRange(1, MCF_LAST_VLAN);
+        vlan->setKeyboardTracking(false);
+        vlan->setValue(now.isEmpty() ? 1 : value.toInt());
+        vlan->setToolTip(tr("Devices in different VLANs cannot reach each other without a router, even on the same switch."));
+        connect(vlan, &QSpinBox::valueChanged, this, [=](int n) { use(n == 1 ? QString() : QString("vlan=%1").arg(n)); });
+        form->addRow(tr("VLAN:"), vlan);
+    } else if (kind == 2) {
+        auto *list = textField(QString(value).replace(",", ", "), qPrintable(QString("vlans-%1").arg(id)), "[0-9, ]*", 200, [=, this](const QString &text) {
+            QStringList all;
+            for (const QString &part : text.split(QRegularExpression("[, ]+"), Qt::SkipEmptyParts))
+                if (!all.contains(part))
+                    all.append(part);
+            use("trunk=" + all.join(','));
+        });
+        list->setPlaceholderText(tr("such as 10, 20"));
+        form->addRow(tr("VLANs:"), list);
+    }
+    if (kind && toHost)
+        form->addRow(hint(tr("The virtual machine must be set up for VLANs too.")));
+}
+
+void NetworkEditor::addVlanRow(const Design::End &end, QFormLayout *form)
+{
+    bool possible = false;
+    for (const Design::Link &link : std::as_const(design.links))
+        for (int k = 0; k < 2; k++)
+            possible = possible || (link.end[k] == end && design.find(link.end[!k].device)->type == MCF_SWITCH);
+    if (!possible)
+        return;
+    int next = 10;
+    const QList<int> used = design.vlansInUse();
+    for (int i = int(used.size()) - 1; i >= 0; i--) /* the first that it does not have yet */
+        if (!design.iface({end.device, QString("%1.%2").arg(end.iface).arg(used[i])}))
+            next = used[i];
+    while (design.iface({end.device, QString("%1.%2").arg(end.iface).arg(next)}))
+        next += 10;
+    auto *number = new QSpinBox;
+    number->setObjectName("newVlan-" + end.iface);
+    number->setRange(2, MCF_LAST_VLAN);
+    number->setValue(next);
+    auto *add = new QPushButton(tr("Add"));
+    add->setObjectName("addVlan-" + end.iface);
+    add->setAutoDefault(false);
+    add->setToolTip(tr("Gives the router an address in this VLAN too, over the same cable. Then it can join VLANs."));
+    connect(add, &QPushButton::clicked, this, [=, this] {
+        QString problem;
+        const int vlan = number->value();
+        change([&](Design &x) { problem = x.addVlan(end, vlan); });
+        if (!problem.isEmpty())
+            say(problem);
+        else
+            opened[QString("%1/%2.%3").arg(end.device).arg(end.iface).arg(vlan)] = true;
+    }, Qt::QueuedConnection);
+    auto *row = new QHBoxLayout;
+    row->addWidget(number, 1);
+    row->addWidget(add);
+    form->addRow(tr("Add a VLAN:"), row);
 }
 
 void NetworkEditor::firewallBox(const Design::Device &d, QVBoxLayout *layout)
@@ -1226,8 +1343,10 @@ EgressPanel *NetworkEditor::egressPanel(const QList<Design::End> &ends)
         QString other = tr("the internet");
         for (const Design::Link &link : std::as_const(design.links))
             for (int k = 0; k < 2; k++)
-                if (link.end[k] == end)
+                if (link.end[k].device == end.device && link.end[k].iface == (d->type == MCF_ROUTER ? end.iface.section('.', 0, 0) : end.iface))
                     other = design.find(link.end[!k].device)->label;
+        if (const int vlan = d->type == MCF_ROUTER ? Design::vlanOf(end.iface) : 0)
+            other = tr("%1, VLAN %2").arg(other).arg(vlan);
         byName[name] = end;
         sources.append({name, tr("%1 to %2").arg(d->label, other), targets(end.device)});
         for (const Design::Egress &e : std::as_const(design.egress))
@@ -1356,6 +1475,12 @@ QWidget *NetworkEditor::linkPanel(const Design::Link &link)
     layout->addWidget(heading(tr("Link")));
     layout->addWidget(hint(tr("%1 to %2").arg(design.find(link.end[0].device)->label, design.find(link.end[1].device)->label)));
     const int id = link.id;
+    auto *vlans = new QFormLayout;
+    vlanRows(link, vlans);
+    if (vlans->rowCount())
+        layout->addLayout(vlans);
+    else
+        delete vlans;
     auto *form = new LinkForm(design.mtu);
     form->display(now);
     connect(form, &LinkForm::changed, this, [=, this](const QString &name, const QString &value) {
@@ -1363,7 +1488,13 @@ QWidget *NetworkEditor::linkPanel(const Design::Link &link)
     });
     layout->addWidget(form);
     layout->addWidget(heading(tr("Egress cost")));
-    layout->addWidget(egressPanel({link.end[0], link.end[1]}));
+    QList<Design::End> ends{link.end[0], link.end[1]};
+    for (const Design::End &end : link.end)
+        if (const Design::Device *d = design.find(end.device); d->type == MCF_ROUTER)
+            for (const Design::Iface &i : d->ifaces)
+                if (i.name.startsWith(end.iface + "."))
+                    ends.append({end.device, i.name});
+    layout->addWidget(egressPanel(ends));
     auto *unlink = new QPushButton(tr("Remove this link"));
     unlink->setObjectName("unlink");
     unlink->setAutoDefault(false);

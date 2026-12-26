@@ -101,7 +101,7 @@ The longest round trip in the metrics file is 407 ms. One run of that delay at 5
 | Choosing which network adapter NAT uses | The computer's default connection is enough. |
 | Formal comparison with Linux Traffic Control | Needed before publishing results, not before using the tool. |
 
-Not planned for the first release: Apple Silicon or other non-x86-64 computers, VLANs, IPv6 routing, and networks spanning several computers.
+Not planned for the first release: Apple Silicon or other non-x86-64 computers, IPv6 routing, and networks spanning several computers.
 
 ## Build order
 

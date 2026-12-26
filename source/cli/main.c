@@ -802,6 +802,8 @@ static void print_learned(void *context, char *line)
         int arp = !strcmp(line + 6, "arp");
         if (arp)
             printf("%-16s ", "ADDRESS");
+        else if (!strcmp(line + 6, "vlan"))
+            printf("%-5s ", "VLAN");
         printf("%-18s %-10s %7s  %s\n", "MAC", arp ? "INTERFACE" : "PORT", "AGE", "DEVICE");
         return;
     }
@@ -809,6 +811,8 @@ static void print_learned(void *context, char *line)
         return;
     if (!strcmp(p[0], "arp"))
         printf("%-16s ", p[1]);
+    else if (strcmp(p[1], "-") != 0)
+        printf("%-5s ", p[1]);
     printf("%-18s %-10s %5s s  %s\n", strcmp(p[2], "-") != 0 ? p[2] : "(asking)", p[3], p[4], p[5]);
 }
 
@@ -846,7 +850,10 @@ static int check_topology(const char *file)
             printf("  -> %s.%s", t->devices[t->ifaces[peer].device].name, t->ifaces[peer].name);
         else
             printf("  not connected");
-        printf("\n");
+        char vlans[400] = "";
+        if (x->link >= 0 && !x->vlan)
+            mcf_vlan_format(vlans, sizeof vlans, t, &t->links[x->link]);
+        printf("%s%s%s\n", vlans[0] ? "  (" : "", vlans, vlans[0] ? ")" : "");
     }
     free(t);
     return finish(ok, "\n%s has no mistakes.\n", file);

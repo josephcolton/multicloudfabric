@@ -437,7 +437,7 @@ static void find_owner(char *out, size_t size, const uint8_t mac[6])
 static const char *say_learned(const char *name, int arp)
 {
     static mcf_learned table[MCF_MAX_LEARNED];
-    char line[256], ip[16], mac[18], owner[MCF_DEVICE_NAME + MCF_IFACE_NAME + 1];
+    char line[256], ip[16], mac[18], vlan[16], owner[MCF_DEVICE_NAME + MCF_IFACE_NAME + 1];
     int device = find_device(name);
     if (device < 0)
         return "there is no device of that name";
@@ -447,7 +447,7 @@ static const char *say_learned(const char *name, int arp)
         return "a switch has no ARP table, but it has a MAC address table";
     if (!arp && !mcf_is_switch(topology, device))
         return "only a switch has a MAC address table; this has an ARP table";
-    say(arp ? "table|arp\n" : "table|mac\n");
+    say(arp ? "table|arp\n" : topology->has_vlans[device] ? "table|vlan\n" : "table|mac\n");
     int count = mcf_fabric_learned(fabric, device, table);
     for (int i = 0; i < count; i++) {
         const mcf_learned *e = &table[i];
@@ -455,7 +455,8 @@ static const char *say_learned(const char *name, int arp)
         snprintf(mac, sizeof mac, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
         find_owner(owner, sizeof owner, m);
         mcf_format_ip(ip, e->ip);
-        snprintf(line, sizeof line, "%s|%s|%s|%s|%" PRId64 "|%s\n", arp ? "arp" : "mac", arp ? ip : "-",
+        snprintf(vlan, sizeof vlan, e->vlan ? "%d" : "-", e->vlan);
+        snprintf(line, sizeof line, "%s|%s|%s|%s|%" PRId64 "|%s\n", arp ? "arp" : "mac", arp ? ip : vlan,
                  e->known ? mac : "-", topology->ifaces[e->iface].name, e->age_ms / 1000, e->known ? owner : "-");
         say(line);
     }
@@ -671,6 +672,8 @@ static const char *change(mcf_pipe *pipes[2], const mcf_link_settings *original[
         return "nothing to change was given";
     for (int i = 0; i < count; i++) {
         delays += !strncmp(word[i], "delay=", 6) || !strncmp(word[i], "rtt=", 4);
+        if (mcf_is_vlan_setting(word[i]))
+            return "VLANs can only be changed in the topology file, before the network starts";
         if (!strcmp(word[i], "down") || !strcmp(word[i], "up")) {
             down = word[i][0] == 'd';
         } else if (!strcmp(word[i], "reset")) {

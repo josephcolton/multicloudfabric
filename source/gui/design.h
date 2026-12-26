@@ -20,7 +20,7 @@ extern "C" {
 class Design {
 public:
     struct Iface {
-        QString name;
+        QString name; /* of a router's VLAN: that of the interface with the cable and the number, like int1.10 */
         QString address; /* like 192.168.0.1/24; hosts have none */
         QString range, mac, gateway;
         QString reserved; /* of a host: the address that DHCP keeps for it */
@@ -59,6 +59,8 @@ public:
         int id = 0;
         End end[2];
         QStringList settings; /* as in the file, such as "delay=5ms" */
+        QString vlans() const; /* such as "vlan=10" or "trunk=all", or nothing */
+        bool carries(int vlan) const;
     };
 
     /* What traffic that leaves an interface for a destination costs. */
@@ -154,6 +156,14 @@ public:
     void setAddress(const End &router, const QString &address);
     void setDhcp(const End &router, bool on);
     void setInternet(int router, bool on);
+    static int vlanOf(const QString &iface); /* of a router: 10 for int1.10, and 0 for int1 */
+    /* What a link to a switch carries: "vlan=10", "trunk=all", "trunk=10,20", or nothing for VLAN 1. */
+    void setVlans(int link, const QString &setting);
+    /* Gives a router's interface an address in a VLAN too, and makes its link carry that. Returns why
+     * that is not possible, or nothing. */
+    QString addVlan(const End &router, int vlan);
+    void removeVlan(const End &router);
+    QList<int> vlansInUse() const; /* without VLAN 1 */
     /* One link setting, such as "loss" and "1%". An empty value removes it. */
     void setLink(int id, const QString &name, const QString &value);
 
@@ -162,12 +172,13 @@ public:
     QMap<QString, QString> moves(const Design &before) const;
 
 private:
-    QList<End> lan(const End &from, QList<int> *switches = nullptr) const;
+    QList<End> lan(const End &from, QList<int> *switches = nullptr) const; /* from a switch: its VLAN 1 */
     QString freeSubnet(int prefix) const;
     void settle(const End &reference);
     void removeLink(const Link &link);
     QString endName(const Link &link) const; /* one end, as in a topology that was read from this */
     void separate();
+    void rejoin(); /* gives everything on a network addresses that fit, after VLANs were changed */
     Place place(const QString &name) const;
     QString placeName(const Place &p) const;
     void tidyEgress();

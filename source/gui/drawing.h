@@ -46,3 +46,7 @@ QList<QPointF> placeDevices(const mcf_topology &t);
 /* What to write beside a link: a router's address, or the subnet between two
  * routers. Addresses are written like 192.168.0.1/24. */
 QString linkNote(const QString &routerAddress, const QString &otherRouterAddress);
+/* A link's setting such as "vlan=10" or "trunk=10,20" in words, or nothing if it has none. */
+QString vlanText(const QString &setting);
+/* The note of a link, together with that. */
+QString withVlans(const QString &note, const QString &setting);

@@ -53,7 +53,7 @@ Treat these as product requirements, not optional agent suggestions.
 | Routing | IPv4 first, hop count or explicit positive link cost, deterministic tie-break; IPv6 later |
 | File extensions | `.topology` and `.metrics` (text); `vm.conf` (text) in each VM's folder; `.mcfexp` (JSON) |
 
-**Scope boundary:** MCFabric does not recreate Cisco IOS, implement OSPF/BGP, emulate every commercial networking device, write a new hypervisor, or guarantee hard-real-time scheduling. The first release supports x86-64 hosts only; Apple Silicon is unsupported because it cannot be tested. VLANs are not planned for the first release. Full VirtualBox appliance parity, GPU acceleration, live migration, IPv6 routing, containers, remote physical hosts, and distributed multi-host fabrics are later extensions. Do not promise an exact VirtualBox feature equivalent.
+**Scope boundary:** MCFabric does not recreate Cisco IOS, implement OSPF/BGP, emulate every commercial networking device, write a new hypervisor, or guarantee hard-real-time scheduling. The first release supports x86-64 hosts only; Apple Silicon is unsupported because it cannot be tested. Switches have VLANs with 802.1Q tags, but no spanning tree. Full VirtualBox appliance parity, GPU acceleration, live migration, IPv6 routing, containers, remote physical hosts, and distributed multi-host fabrics are later extensions. Do not promise an exact VirtualBox feature equivalent.
 
 ## 2. User experience
 
