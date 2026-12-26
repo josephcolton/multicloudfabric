@@ -11,7 +11,7 @@
 
 const char *const mcf_flow_names[MCF_FLOW_TYPES] = {"udp", "icmp", "tcp"};
 const char *const mcf_tcp_names[MCF_TCP_KINDS] = {"cubic", "reno", "tahoe"};
-const char *const mcf_routing_names[MCF_ROUTINGS] = {"hops", "latency", "throughput"};
+const char *const mcf_routing_names[MCF_ROUTINGS] = {"hops", "latency", "throughput", "manual"};
 
 enum { MAX_FIELDS = 16, MAX_DELAY_US = 60000000 };
 
@@ -42,6 +42,16 @@ static int fail_at(parser *p, int line, const char *format, const char *a, const
 void mcf_format_ip(char out[16], uint32_t ip)
 {
     snprintf(out, 16, "%u.%u.%u.%u", ip >> 24, ip >> 16 & 255, ip >> 8 & 255, ip & 255);
+}
+
+void mcf_format_subnet(char out[24], uint32_t network, uint32_t mask)
+{
+    char ip[16];
+    int bits = 0;
+    for (uint32_t m = mask; m; m <<= 1)
+        bits++;
+    mcf_format_ip(ip, network);
+    snprintf(out, 24, mask ? "%s/%d" : "default", ip, bits);
 }
 
 static int parse_ip(const char *s, uint32_t *out)
@@ -1116,6 +1126,7 @@ static int parse_layout(parser *p, char **field, int count)
  * reservations and paths. */
 static int parse_egress(parser *p, char **field, int count);
 static int parse_event(parser *p, char **field, int count);
+static int parse_route(parser *p, int router, char **field, int count);
 
 static int parse_line(parser *p, int pass, char *section, int *device, char *line)
 {
@@ -1167,8 +1178,8 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
                     t->routing = (mcf_routing_mode)i;
                     return 1;
                 }
-            return fail(p, "'%s' is not a way to choose routes; write routing=hops, routing=latency "
-                        "or routing=throughput", field[0] + 8);
+            return fail(p, "'%s' is not a way to choose routes; write routing=hops, routing=latency, "
+                        "routing=throughput or routing=manual", field[0] + 8);
         }
         if (count == 1 && !strcmp(field[0], "events=auto"))
             return t->events_at_start = 1;
@@ -1236,6 +1247,8 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
         return pass != 0 || parse_iface(p, *device, field, count);
     if (!strcmp(field[0], "-reserve") && (type == MCF_ROUTER || type == MCF_BACKBONE))
         return pass != 2 || parse_reservation(p, *device, field, count);
+    if (!strcmp(field[0], "-route") && type == MCF_ROUTER)
+        return pass != 2 || parse_route(p, *device, field, count);
     if (type == MCF_TEST && !strcmp(field[0], "-send"))
         return pass != 0 || parse_stream(p, *device, field, count);
     if (type == MCF_TEST && !strcmp(field[0], "-forward")) /* once all devices and listeners are known */
@@ -1337,6 +1350,60 @@ int mcf_read_subnet(const char *s, uint32_t *network, uint32_t *mask)
         return 0;
     *mask = bits ? 0xFFFFFFFFu << (32 - bits) : 0;
     *network &= *mask;
+    return 1;
+}
+
+/* --- Manual routes ---------------------------------------------------------- */
+
+int mcf_topology_toward(const mcf_topology *t, int device, uint32_t ip)
+{
+    for (int i = 0; i < t->iface_count; i++) {
+        const mcf_iface *x = &t->ifaces[i];
+        if (x->device == device && x->address && !((x->address ^ ip) & x->mask))
+            return i;
+    }
+    return -1;
+}
+
+const char *mcf_route_read(const mcf_topology *t, mcf_manual_route *r, int router, char **field, int count)
+{
+    if (count != 2)
+        return "write a route like -route|10.0.2.0/24|10.0.12.2, with the network and the address of the next router; "
+               "or with 'default' for all other networks";
+    r->device = router;
+    r->network = r->mask = 0;
+    if (strcmp(field[0], "default") != 0 && (!mcf_read_subnet(field[0], &r->network, &r->mask) || r->network >> 28 >= 14))
+        return "a route leads to a network such as 10.0.2.0/24, or to 'default'";
+    if (!parse_ip(field[1], &r->via))
+        return "the next router must be an address, such as 10.0.12.2";
+    const int i = mcf_topology_toward(t, router, r->via);
+    if (i < 0)
+        return "the next router must be on one of this router's own networks";
+    const mcf_iface *x = &t->ifaces[i];
+    if (r->via == x->address)
+        return "the next router cannot be this router itself";
+    if (r->via == (x->address & x->mask) || r->via == (x->address | ~x->mask))
+        return "the next router's address belongs to the network itself, not to a router";
+    for (int k = 0; k < t->iface_count; k++)
+        if (t->ifaces[k].device == router && t->ifaces[k].address && t->ifaces[k].mask == r->mask &&
+            (t->ifaces[k].address & r->mask) == r->network)
+            return "this router is on that network itself, so it needs no route to it";
+    return NULL;
+}
+
+static int parse_route(parser *p, int router, char **field, int count)
+{
+    mcf_topology *t = p->t;
+    if (t->routes.count == MCF_MAX_ROUTES)
+        return fail(p, "there are more than %d routes", MCF_MAX_ROUTES);
+    mcf_manual_route *r = &t->routes.list[t->routes.count];
+    const char *wrong = mcf_route_read(t, r, router, field + 1, count - 1);
+    if (wrong)
+        return fail(p, "%s", wrong);
+    for (int i = 0; i < t->routes.count; i++)
+        if (t->routes.list[i].device == router && t->routes.list[i].network == r->network && t->routes.list[i].mask == r->mask)
+            return fail(p, "'%s' already has a route to '%s'", t->devices[router].name, field[1]);
+    t->routes.count++;
     return 1;
 }
 

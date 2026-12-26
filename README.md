@@ -124,7 +124,7 @@ Press **New network** and choose **An empty drawing**, or choose a network and p
 
 1. Drag routers, switches, hosts and test hosts to the drawing. A host is a place for a virtual machine.
 2. Press **Link**, then drag from one device to another. Press **Link** again when you are done.
-3. Click a device or link to change its settings, such as a router's internet access, or a link's delay. Click an empty place for the network's own settings, such as **Routing**: whether routers prefer the lowest hop count, the lowest latency or the highest throughput.
+3. Click a device or link to change its settings, such as a router's internet access, or a link's delay. Click an empty place for the network's own settings, such as **Routing**: whether routers prefer the lowest hop count, the lowest latency or the highest throughput, or have [routes that you set](#set-routes-by-hand).
 4. Press **Save and start**. If the drawing has test hosts, this button is **Save, start and test**, and opens the window for [pinging from one](#test-a-network-without-virtual-machines).
 
 To remove a link, right-click it, or click it and press **Delete**. The panel on the right also lists the links of a device, each in a box that opens.
@@ -164,6 +164,18 @@ mcfabric-cli net arp three-routers r1
 mcfabric-cli net macs three-routers s1
 mcfabric-cli net clear three-routers s1
 ```
+
+### Set routes by hand
+
+Normally, routers find every way themselves. To practice routing, let them know only what you tell them:
+
+1. In the editor, click an empty place and set **Routing** to **Manual**. **Fill in all routes** gives you a network that works, and **Remove all routes** an empty one to start from.
+2. Click a router. Under **Routes**, press **Add a route**, and choose a network and the next router. **Everything else** is the default route.
+3. Start the network, and test it with **Ping** and **Traceroute**.
+
+You can also change routes while the network is on: open a router and choose **Routing table**. Changes work at once, and are kept.
+
+In [missing-route.topology](docs/examples/missing-route.topology), Test Host 1 cannot reach Test Host 3, because one route is missing. Use **Traceroute** from both ends to find out where, and add it. See [Manual routes](docs/topology_format.md#manual-routes) for the rules and the commands for scripts.
 
 ## Make traffic
 

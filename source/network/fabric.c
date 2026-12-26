@@ -53,6 +53,7 @@ typedef struct {
 struct mcf_fabric {
     const mcf_topology *t;
     mcf_routing *routing;
+    mcf_manual_routes manual;
     mcf_fabric_callbacks callbacks;
     void *context;
     uint32_t internet_dns;
@@ -328,15 +329,7 @@ static void to_internet(mcf_fabric *f, int device, const uint8_t *p, size_t n)
 }
 
 /* Which of the router's interfaces is on the network with this address? */
-static int iface_toward(const mcf_fabric *f, int device, uint32_t ip)
-{
-    for (int i = 0; i < f->t->iface_count; i++) {
-        const mcf_iface *x = &f->t->ifaces[i];
-        if (x->device == device && x->address && !((x->address ^ ip) & x->mask))
-            return i;
-    }
-    return -1;
-}
+static int iface_toward(const mcf_fabric *f, int device, uint32_t ip) { return mcf_topology_toward(f->t, device, ip); }
 
 static int own_address(const mcf_fabric *f, int device, uint32_t ip)
 {
@@ -930,7 +923,8 @@ mcf_fabric *mcf_fabric_new(const mcf_topology *t, const mcf_fabric_callbacks *ca
     f->callbacks = *callbacks;
     f->context = context;
     f->internet_dns = internet_dns;
-    f->routing = mcf_routing_new(t, NULL);
+    f->manual = t->routes;
+    f->routing = mcf_routing_new(t, NULL, &f->manual);
     f->reroute_at = INT64_MAX;
     size_t regions = (size_t)t->region_count;
     f->paths = calloc(regions * regions + 1, sizeof *f->paths);
@@ -963,6 +957,9 @@ mcf_fabric *mcf_fabric_new(const mcf_topology *t, const mcf_fabric_callbacks *ca
         d->last = x->last;
         mcf_route way;
         d->give_dns = find_exit(f, x->device, x->address, &way) >= 0;
+        /* The route to the internet may be set later. Until then, this router answers that it does not serve names. */
+        for (int k = 0; t->routing == MCF_MANUAL && t->devices[x->device].type == MCF_ROUTER && k < t->iface_count; k++)
+            d->give_dns |= t->ifaces[k].nat && t->devices[t->ifaces[k].device].type == MCF_ROUTER;
         d->taken = address_taken;
         d->context = f;
     }
@@ -1072,11 +1069,13 @@ static void reroute(mcf_fabric *f)
 {
     const int64_t wait = (int64_t)f->t->reroute_ms * 1000000, at = f->reroute_at;
     f->reroute_at = f->changed_at + wait > at ? f->changed_at + wait : INT64_MAX;
-    mcf_routing *now = mcf_routing_new(f->t, f->cut);
+    mcf_routing *now = mcf_routing_new(f->t, f->cut, &f->manual);
     if (!now)
         return; /* no memory: the ways stay as they are */
     mcf_routing_free(f->routing);
     f->routing = now;
+    if (f->t->routing == MCF_MANUAL) /* they only noticed which of their links are cut */
+        return;
     f->rerouted_at = at;
     f->reroutes++;
 }
@@ -1361,4 +1360,35 @@ void mcf_fabric_forget(mcf_fabric *f, int device)
 int mcf_fabric_routes(const mcf_fabric *f, int device, mcf_route_entry *out)
 {
     return mcf_routing_list(f->routing, device, out);
+}
+
+const mcf_manual_routes *mcf_fabric_manual(const mcf_fabric *f) { return &f->manual; }
+
+static mcf_manual_route *find_manual(mcf_fabric *f, int device, uint32_t network, uint32_t mask)
+{
+    for (int i = 0; i < f->manual.count; i++) {
+        mcf_manual_route *r = &f->manual.list[i];
+        if (r->device == device && r->network == network && r->mask == mask)
+            return r;
+    }
+    return NULL;
+}
+
+const char *mcf_fabric_add_route(mcf_fabric *f, const mcf_manual_route *r)
+{
+    mcf_manual_route *old = find_manual(f, r->device, r->network, r->mask);
+    if (!old && f->manual.count == MCF_MAX_ROUTES)
+        return "there are too many routes";
+    *(old ? old : &f->manual.list[f->manual.count++]) = *r;
+    return NULL;
+}
+
+const char *mcf_fabric_remove_route(mcf_fabric *f, int device, uint32_t network, uint32_t mask)
+{
+    mcf_manual_route *old = find_manual(f, device, network, mask);
+    if (!old)
+        return "this router has no route to that network that was set by hand";
+    const int at = (int)(old - f->manual.list);
+    memmove(old, old + 1, (size_t)(--f->manual.count - at) * sizeof *old);
+    return NULL;
 }

@@ -11,7 +11,7 @@ enum {
     MCF_MAX_REGIONS = 128, MCF_MAX_METRICS = 8, MCF_MAX_PRICES = 16,
     MCF_LOWEST_MTU = 576, MCF_MTU = 1500 /* the default, and the internet's */, MCF_HIGHEST_MTU = 9000,
     MCF_REROUTE_MS = 1000 /* the default */, MCF_MOST_REROUTE_MS = 600000,
-    MCF_MAX_RESERVATIONS = 256, MCF_MAX_STREAMS = 256, MCF_MAX_LISTENERS = 256, MCF_MAX_FORWARDS = 256, MCF_MAX_EGRESS = 1024, MCF_MAX_EVENTS = 256,
+    MCF_MAX_RESERVATIONS = 256, MCF_MAX_STREAMS = 256, MCF_MAX_LISTENERS = 256, MCF_MAX_FORWARDS = 256, MCF_MAX_EGRESS = 1024, MCF_MAX_EVENTS = 256, MCF_MAX_ROUTES = 1024,
     MCF_LOWEST_SIZE = 64, MCF_TRAFFIC_PORT = 5001 /* unless another is given */, MCF_DEVICE_NAME = 41, MCF_IFACE_NAME = 16
 };
 
@@ -89,13 +89,23 @@ typedef struct {
     char what[200]; /* its words, such as "link|r1.int2|down" */
 } mcf_event;
 
-/* What routers look for in a way: few hops, little delay, or much bandwidth. */
-typedef enum { MCF_BY_HOPS, MCF_BY_LATENCY, MCF_BY_THROUGHPUT, MCF_ROUTINGS } mcf_routing_mode;
+/* What routers look for in a way: few hops, little delay, or much bandwidth. Or they
+ * know only the ways that somebody has set. */
+typedef enum { MCF_BY_HOPS, MCF_BY_LATENCY, MCF_BY_THROUGHPUT, MCF_MANUAL, MCF_ROUTINGS } mcf_routing_mode;
 extern const char *const mcf_routing_names[MCF_ROUTINGS]; /* as in routing= */
+
+/* A way that somebody has set at a router. */
+typedef struct {
+    int device;
+    uint32_t network, mask; /* both 0: everything else */
+    uint32_t via;           /* the next router, on one of this one's networks */
+} mcf_manual_route;
+typedef struct { int count; mcf_manual_route list[MCF_MAX_ROUTES]; } mcf_manual_routes;
 
 typedef struct {
     char name[81];
     mcf_routing_mode routing;
+    mcf_manual_routes routes; /* used only with MCF_MANUAL */
     unsigned mtu; /* of links and paths that do not say */
     int reroute_ms; /* how long routers take to notice a failure, or -1 if they never do */
     int device_count, iface_count, link_count, reservation_count, region_count, metrics_count, prices_count;
@@ -150,6 +160,12 @@ const char *mcf_egress_read(const mcf_topology *t, mcf_egress *e, char **field, 
 /* Reads an event from fields such as "10s", "link", "r1.int2", "down". Returns what is wrong, or NULL. */
 const char *mcf_event_read(const mcf_topology *t, mcf_event *e, char **field, int count);
 void mcf_event_time(char out[24], int64_t at_ms); /* such as "2.5s" */
+/* Reads a way from a router to a network from fields such as "10.0.2.0/24" or "default", and
+ * "10.0.12.2". Returns what is wrong, or NULL. */
+const char *mcf_route_read(const mcf_topology *t, mcf_manual_route *r, int router, char **field, int count);
+/* The interface of a device on whose network an address is, or -1. */
+int mcf_topology_toward(const mcf_topology *t, int device, uint32_t ip);
+void mcf_format_subnet(char out[24], uint32_t network, uint32_t mask); /* such as "10.0.2.0/24", or "default" */
 int mcf_price_read(const char *s, double *price); /* such as "0.09" */
 int mcf_read_subnet(const char *s, uint32_t *network, uint32_t *mask); /* such as "10.0.0.0/8", or one address */
 /* The same for fields such as "udp", "5001". */

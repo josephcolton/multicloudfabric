@@ -73,6 +73,13 @@ public:
         int about = 0;     /* the link or device, whose present name is used instead of the one in the words; or 0 */
     };
 
+    /* What a router does with packets for a network, with manual routing. */
+    struct Route {
+        int router = 0;
+        End to, via;      /* a router's interface on that network, and that of the next router; or none, and then */
+        QStringList words; /* these count: the network or "default", and an address */
+    };
+
     QString title, currency = "USD";
     mcf_routing_mode routing = MCF_BY_HOPS;
     unsigned mtu = MCF_MTU; /* of links that do not say */
@@ -81,6 +88,7 @@ public:
     QList<Link> links;
     QList<Event> events;
     bool eventsAtStart = false; /* they start together with the network */
+    QList<Route> routes; /* used only with manual routing */
     QList<Egress> egress; /* in the order of the file, because the first that fits counts */
 
     /* Reads the text of a topology file that has no mistakes. */
@@ -109,6 +117,11 @@ public:
     Event event(const QStringList &words, const mcf_topology &t) const;
     QStringList eventWords(const Event &e) const;
     void tidyEvents(); /* forgets those about something that is gone */
+
+    Route route(int router, const QStringList &words) const; /* finds what those addresses belong to */
+    QStringList routeWords(const Route &r) const; /* with the present addresses */
+    void tidyRoutes(); /* forgets those that lead nowhere now */
+    void fillRoutes(const mcf_topology &t); /* with all that are needed. 't' is this design. */
 
     int add(mcf_device_type type, const QPoint &at);
     void remove(int id); /* a device or a link */

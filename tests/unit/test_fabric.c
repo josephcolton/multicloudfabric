@@ -858,7 +858,7 @@ static void test_random_routes(void)
             a[k] = RANDOM(n);
             b[k] = (a[k] + 1 + RANDOM(n - 1)) % n;
         }
-        ADD("[global]\nversion=1\nrouting=%s\n[routers]\n", mcf_routing_names[round % MCF_ROUTINGS]);
+        ADD("[global]\nversion=1\nrouting=%s\n[routers]\n", mcf_routing_names[round % MCF_MANUAL]);
         for (int i = 0; i < n; i++) {
             ADD("r%d|R\n-iface|lan|address=10.1.%d.1/24\n", i, i);
             for (int k = 0; k < links; k++)
@@ -909,7 +909,7 @@ static void test_random_routes(void)
                     BEST(width[i][j], width[i][k] < width[k][j] ? width[i][k] : width[k][j], new_ > width[i][j]);
                 }
 #undef BEST
-        mcf_routing *routes = mcf_routing_new(t, cuts);
+        mcf_routing *routes = mcf_routing_new(t, cuts, NULL);
         CHECK(routes);
         for (int i = 0; routes && i < n; i++)
             for (int j = 0; j < n; j++) {
@@ -955,6 +955,32 @@ static void test_random_routes(void)
                 reached -= width[d][j] != 0;
             CHECK(!reached);
         }
+        mcf_routing_free(routes);
+
+        /* The same routes set by hand lead everywhere too, and are listed. */
+        static mcf_manual_routes hand;
+        static mcf_topology by_hand;
+        by_hand = *t;
+        by_hand.routing = MCF_MANUAL;
+        CHECK(mcf_routing_fill(&by_hand, &hand));
+        routes = mcf_routing_new(&by_hand, NULL, &hand);
+        int listed = 0;
+        for (int i = 0; routes && i < n; i++) {
+            static mcf_route_entry e[MCF_ROUTE_ROWS];
+            for (int k = mcf_routing_list(routes, i, e) - 1; k >= 0; k--)
+                listed += e[k].manual && !e[k].unusable && !e[k].direct;
+            for (int j = 0; j < n; j++) {
+                uint32_t ip = 0x0A01000A + (uint32_t)j * 256;
+                int at = i, steps = 0;
+                mcf_route way = mcf_routing_find(routes, at, ip);
+                for (; way.iface >= 0 && way.via != ip && steps <= MOST; steps++) {
+                    at = t->ifaces[mcf_topology_peer(t, way.iface)].device;
+                    way = mcf_routing_find(routes, at, ip);
+                }
+                CHECK(way.iface >= 0 ? at == j && steps < n : round % 2 || !width[i][j]);
+            }
+        }
+        CHECK(listed == hand.count);
         mcf_routing_free(routes);
     }
 #undef RANDOM
@@ -1065,6 +1091,102 @@ static void test_failures(void)
     CHECK(!mcf_fabric_is_on(f, device_named("east")) && !reaches("e1", 0x0A010006));
     mcf_fabric_power(f, device_named("cloud"), 1, now * MS);
     CHECK(reaches("e1", 0x0A020005) && reaches("e1", 0x0A010006));
+}
+
+/* Routes that somebody sets, with all the mistakes that can be made. */
+static const char *set(const char *router, const char *to, const char *via)
+{
+    char a[24], b[24], *field[2] = {a, b};
+    mcf_manual_route r;
+    snprintf(a, sizeof a, "%s", to);
+    snprintf(b, sizeof b, "%s", via);
+    const char *wrong = mcf_route_read(t, &r, device_named(router), field, 2);
+    return wrong ? wrong : mcf_fabric_add_route(f, &r);
+}
+
+static void test_manual(const char *folder)
+{
+    enum { E1 = 0x0A00010A, E2 = 0x0A00020A, E3 = 0x0A00030A };
+    char path[1024];
+    mcf_probe r;
+    static mcf_route_entry e[MCF_ROUTE_ROWS];
+    int64_t when;
+    snprintf(path, sizeof path, "%s/missing-route.topology", folder);
+    CHECK(mcf_topology_load(t, path));
+    start();
+    const int r1 = device_named("r1"), r3 = device_named("r3");
+    CHECK(reaches("test1", E2) && reaches("test2", E3));
+    CHECK(hop("test1", E3, 1, 0x0A000101) && hop("test1", E3, 2, 0x0A000C02)); /* Router 3 cannot answer */
+    probe("test1", E3, 64, &r);
+    CHECK(r.state == MCF_PROBE_WAITING);
+    probe("test3", E1, 64, &r); /* the other way, the router says so itself */
+    CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 0 && r.from == 0x0A000301);
+    CHECK(mcf_fabric_manual(f)->count == 7 && !set("r3", "10.0.1.0/24", "10.0.23.1") && mcf_fabric_manual(f)->count == 8);
+    CHECK(reaches("test1", E3) && reaches("test3", E1) && hop("test1", E3, 3, 0x0A001702));
+    CHECK(mcf_fabric_routes(f, r3, e) == 5 && e[0].direct && e[1].direct && e[2].manual && e[2].network == 0x0A000100 &&
+          e[2].way.via == 0x0A001701 && e[2].hops == -1 && !e[2].unusable);
+
+    /* The smallest network counts, and a route can be replaced. A wrong one leads in a circle. */
+    CHECK(set("r1", "10.0.3.10/32", "10.0.12.1") && !set("r2", "10.0.3.10/32", "10.0.12.1"));
+    CHECK(reaches("test1", 0x0A000301) && mcf_fabric_manual(f)->count == 9);
+    probe("test1", E3, 64, &r);
+    CHECK(r.state == MCF_PROBE_EXPIRED);
+    CHECK(!set("r2", "10.0.3.10/32", "10.0.23.2") && mcf_fabric_manual(f)->count == 9 && reaches("test1", E3));
+    CHECK(!mcf_fabric_remove_route(f, device_named("r2"), E3, 0xFFFFFFFFu) && mcf_fabric_manual(f)->count == 8);
+    CHECK(mcf_fabric_remove_route(f, device_named("r2"), E3, 0xFFFFFFFFu) && reaches("test1", E3));
+
+    /* A default route, also for what is not in the lab at all; there, nobody knows more. */
+    CHECK(!mcf_fabric_remove_route(f, r1, 0x0A000300, 0xFFFFFF00u) && !reaches("test1", E3));
+    CHECK(!set("r1", "default", "10.0.12.2") && reaches("test1", E3));
+    probe("test1", 0x08080808, 64, &r);
+    CHECK(r.state == MCF_PROBE_UNREACHABLE && r.from == 0x0A000C02 && !internet_count);
+    CHECK(!set("r2", "default", "10.0.2.99")); /* nobody is there */
+    probe("test1", 0x08080808, 64, &r);
+    CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 1 && r.from == 0x0A000C02);
+    CHECK(!set("r2", "10.99.0.0/16", "10.0.2.10")); /* a machine that does not pass on packets */
+    probe("test1", 0x0A630001, 64, &r);
+    CHECK(r.state == MCF_PROBE_WAITING);
+
+    /* A router does not use a route through an interface of its own that is cut off, so a wider
+     * one counts. Others do not find out. */
+    CHECK(!set("r2", "10.0.0.0/8", "10.0.12.1") && !mcf_fabric_rerouted(f, &when));
+    cut("r2.int3", 1);
+    mcf_fabric_run(f, (now += 1000) * MS);
+    int count = mcf_fabric_routes(f, device_named("r2"), e), unusable = 0;
+    for (int i = 0; i < count; i++)
+        unusable += e[i].unusable && e[i].network == 0x0A000300;
+    CHECK(unusable == 1 && !mcf_fabric_rerouted(f, &when) && hop("test2", E3, 2, 0x0A000C01));
+    CHECK(hop("test1", E3, 2, 0x0A000C02) && !reaches("test1", E3));
+    cut("r2.int3", 0);
+    mcf_fabric_run(f, (now += 1000) * MS);
+    CHECK(reaches("test1", E3));
+
+    /* The internet: the router that has it uses it for all that it knows nothing else about. */
+#define ROW(more) TRIANGLE("routing=manual", "-iface|w|nat\n" more, "r1.a|r2.a\nr2.b|r3.b\n")
+    static char text[4096];
+    snprintf(text, sizeof text, "%s", ROW("-route|10.0.1.0/24|10.0.23.1\n"));
+    lab(text);
+    internet_count = 0;
+    probe("e1", 0x01020304, 1, &r);
+    CHECK(r.state == MCF_PROBE_UNREACHABLE || r.state == MCF_PROBE_EXPIRED);
+    probe("e1", 0x01020304, 64, &r);
+    CHECK(r.state == MCF_PROBE_UNREACHABLE && !internet_count);
+    CHECK(!set("r1", "default", "10.0.12.2") && !set("r2", "default", "10.0.23.2") && !set("r2", "10.0.1.0/24", "10.0.12.1"));
+    probe("e1", 0x01020304, 64, &r);
+    CHECK(internet_count == 1);
+    probe("e1", 0x0A000909, 64, &r); /* a private address is not looked for there */
+    CHECK(internet_count == 1 && r.state == MCF_PROBE_UNREACHABLE && r.from == 0x0A001702 && r.code == 13);
+    probe("e1", 0x0A000201, 64, &r);
+    CHECK(r.state == MCF_PROBE_REPLY);
+    probe("r3", 0x01020304, 64, &r);
+    CHECK(internet_count == 2);
+    probe("r3", 0x0A000C01, 64, &r); /* a network of the lab without a route there */
+    CHECK(internet_count == 2 && r.state == MCF_PROBE_UNREACHABLE);
+    CHECK(mcf_fabric_routes(f, device_named("r3"), e) == 4 && e[2].manual && !e[3].mask && !e[3].manual && e[3].way.iface < 0);
+    CHECK(!set("r3", "default", "10.0.23.1")); /* in a circle, and names are not looked up for ever */
+    probe("e1", 0x01020304, 64, &r);
+    CHECK(internet_count == 2 && r.state == MCF_PROBE_EXPIRED);
+#undef ROW
 }
 
 /* An address on a host's network for this computer to use: the highest that nobody has. */
@@ -1219,6 +1341,7 @@ int main(int argc, char **argv)
     hostile(end);
     test_routing(argv[1], end);
     test_failures();
+    test_manual(argv[1]);
     test_mtu();
     test_long_way();
     test_tcp_probe();

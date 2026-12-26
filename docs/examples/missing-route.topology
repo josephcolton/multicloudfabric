@@ -1,0 +1,52 @@
+[global]
+version=1
+name=Missing Route
+routing=manual             # Routers know only their own networks and the -route lines
+
+# Three routers in a row. Somebody has set all routes but one, so Test Host 1 and
+# Test Host 3 cannot reach each other. Find the router that does not know the way back.
+# To solve it: open Router 3, choose Routing table, and add a route to 10.0.1.0/24.
+
+[routers]
+r1|Router 1
+-iface|int1|address=10.0.1.1/24|dhcp=server
+-iface|int2|address=10.0.12.1/30
+-route|10.0.2.0/24|10.0.12.2
+-route|10.0.3.0/24|10.0.12.2
+-route|10.0.23.0/30|10.0.12.2
+
+r2|Router 2
+-iface|int1|address=10.0.2.1/24|dhcp=server
+-iface|int2|address=10.0.12.2/30
+-iface|int3|address=10.0.23.1/30
+-route|10.0.1.0/24|10.0.12.1
+-route|10.0.3.0/24|10.0.23.2
+
+r3|Router 3
+-iface|int1|address=10.0.3.1/24|dhcp=server
+-iface|int2|address=10.0.23.2/30
+-route|10.0.2.0/24|10.0.23.1
+-route|10.0.12.0/30|10.0.23.1
+
+[test-hosts]
+test1|Test Host 1
+-iface|int1|address=10.0.1.10/24
+test2|Test Host 2
+-iface|int1|address=10.0.2.10/24
+test3|Test Host 3
+-iface|int1|address=10.0.3.10/24
+
+[links]
+r1.int1|test1.int1
+r2.int1|test2.int1
+r3.int1|test3.int1
+r1.int2|r2.int2
+r2.int3|r3.int2
+
+[layout]
+r1|120|60
+r2|350|60
+r3|580|60
+test1|120|220
+test2|350|220
+test3|580|220

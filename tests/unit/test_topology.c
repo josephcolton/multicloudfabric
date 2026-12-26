@@ -103,6 +103,28 @@ int main(int argc, char **argv)
     CHECK(mcf_topology_parse(t, G "routing=latency\n") && t->routing == MCF_BY_LATENCY);
     CHECK(mcf_topology_parse(t, G "routing=throughput\n") && t->routing == MCF_BY_THROUGHPUT);
     CHECK(mcf_topology_parse(t, G "routing=hops\n") && t->routing == MCF_BY_HOPS);
+
+    /* Routes that were set by hand. The next router's address need not be in use. */
+#define HAND(routes) G "routing=manual\n[routers]\nr1|R\n" routes "-iface|a|address=10.0.1.1/24\n-iface|b|address=10.0.12.1/30\n"
+    char subnet[24];
+    CHECK(mcf_topology_parse(t, HAND("-route|10.0.2.9/24|10.0.12.2\n-route|default|10.0.1.77\n-route|10.0.1.64/26|10.0.12.2\n")) &&
+          t->routing == MCF_MANUAL && t->routes.count == 3);
+    CHECK(t->routes.list[0].network == 0x0A000200 && t->routes.list[0].mask == 0xFFFFFF00u && t->routes.list[0].via == 0x0A000C02);
+    CHECK(!t->routes.list[1].network && !t->routes.list[1].mask && t->routes.list[1].via == 0x0A00014D);
+    mcf_format_subnet(subnet, t->routes.list[2].network, t->routes.list[2].mask);
+    CHECK(!strcmp(subnet, "10.0.1.64/26"));
+    mcf_format_subnet(subnet, 0, 0);
+    CHECK(!strcmp(subnet, "default"));
+    bad(HAND("-route|10.0.2.0/24\n"), "line 6: write a route like");
+    bad(HAND("-route|server|10.0.12.2\n"), "a route leads to a network");
+    bad(HAND("-route|239.0.0.0/8|10.0.12.2\n"), "a route leads to a network");
+    bad(HAND("-route|10.0.2.0/24|r2\n"), "must be an address");
+    bad(HAND("-route|10.0.2.0/24|10.0.9.9\n"), "one of this router's own networks");
+    bad(HAND("-route|10.0.2.0/24|10.0.12.1\n"), "cannot be this router itself");
+    bad(HAND("-route|10.0.2.0/24|10.0.12.3\n"), "belongs to the network itself");
+    bad(HAND("-route|10.0.1.0/24|10.0.12.2\n"), "is on that network itself");
+    bad(HAND("-route|10.0.2.0/24|10.0.12.2\n-route|10.0.2.0/24|10.0.1.2\n"), "already has a route to '10.0.2.0/24'");
+    bad(G "[switches]\ns1|S\n-route|default|10.0.0.1\n", "not a setting for this kind");
     CHECK(mcf_topology_parse(t, G "[layout]\na|300|120\n" H) && t->devices[0].placed && t->devices[0].x == 300 &&
           t->devices[0].y == 120 && !t->devices[1].placed);
     bad(G H "[layout]\nz|1|1\n", "no device 'z'");
