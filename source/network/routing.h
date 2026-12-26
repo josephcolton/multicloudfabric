@@ -7,10 +7,11 @@
 #include "topology/topology.h"
 
 /*
- * Works out which way each router sends packets, once, when a network starts.
+ * Works out which way each router sends packets, given which links are cut.
  * The topology's routing= says which way is best: the one with the fewest
  * routers, the least delay, or the widest narrowest link. The fewest routers
- * decide between equals. Changing a running link changes no routes.
+ * decide between equals. Settings of a running link do not matter: only those of
+ * the topology do.
  */
 typedef struct mcf_routing mcf_routing;
 typedef struct {
@@ -18,10 +19,13 @@ typedef struct {
     uint32_t via; /* whose MAC address to send it to */
 } mcf_route;
 
-mcf_routing *mcf_routing_new(const mcf_topology *t);
+/* cut: for each link, whether nothing can pass; or NULL if all are whole. */
+mcf_routing *mcf_routing_new(const mcf_topology *t, const uint8_t *cut);
 void mcf_routing_free(mcf_routing *r);
 /* The way from a router, backbone or test host to an address in the lab. */
 mcf_route mcf_routing_find(const mcf_routing *r, int device, uint32_t ip);
+/* Whether an address is on a network of the lab, even if there is no way to it now. */
+int mcf_routing_known(const mcf_routing *r, uint32_t ip);
 /* The nearest router with internet access, or -1. If that is another router,
  * 'way' is the way there. */
 int mcf_routing_exit(const mcf_routing *r, int device, mcf_route *way);

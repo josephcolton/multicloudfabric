@@ -99,6 +99,8 @@ private:
     void changeLink(const QString &iface);
     void showCosts();
     void showMapMenu(const QString &device, const QPoint &at);
+    void showLinkMenu(const QString &iface, const QPoint &at);
+    void askNetwork(const QString &id, const QString &request); /* and shows what changed */
     void plugIn(QString network, QString iface, QString vm);
     QString placeText(const mcf_vm &vm) const;
     void checkComputer(bool quietly);

@@ -39,9 +39,9 @@ void Drawing::paint(QPainter &p, const QPalette &colors) const
 {
     p.setRenderHint(QPainter::Antialiasing);
     const QColor idle = colors.color(QPalette::PlaceholderText), text = colors.color(QPalette::Text),
-                 chosen = colors.color(QPalette::Highlight);
+                 chosen = colors.color(QPalette::Highlight), failed("#c0392b");
     for (const Line &line : lines) {
-        p.setPen(line.chosen ? QPen(chosen, 4) : line.on ? QPen(QColor("#2e9e4f"), 2) :
+        p.setPen(line.chosen ? QPen(chosen, 4) : line.cut ? QPen(failed, 2.5, Qt::DotLine) : line.on ? QPen(QColor("#2e9e4f"), 2) :
                  QPen(idle, 1.5, line.dashed ? Qt::DashLine : Qt::SolidLine));
         p.drawLine(line.from, line.to);
     }
@@ -66,13 +66,15 @@ void Drawing::paint(QPainter &p, const QPalette &colors) const
     for (const Box &b : boxes) {
         QRectF box = boxAt(b.middle);
         bool host = b.type == MCF_HOST, square = host || b.type == MCF_TEST;
-        p.setPen(b.chosen ? QPen(chosen, 4) : QPen(b.on ? QColor("#2e9e4f") : edge(b.type), host && !b.on ? 1.5 : 2.5));
+        p.setPen(b.chosen ? QPen(chosen, 4) : b.failed ? QPen(failed, 2.5, Qt::DotLine) : QPen(b.on ? QColor("#2e9e4f") : edge(b.type), host && !b.on ? 1.5 : 2.5));
         p.setBrush(colors.base());
         p.drawRoundedRect(box, square ? 3 : 14, square ? 3 : 14);
         const QIcon icon = deviceIcon(b.type);
         double left = box.left() + 6;
         if (!icon.isNull()) {
+            p.setOpacity(b.failed ? 0.3 : 1);
             icon.paint(&p, QRect(int(left) + 2, int(b.middle.y()) - IconSize / 2, IconSize, IconSize));
+            p.setOpacity(1);
             left += IconSize + 6;
         }
         p.setPen(text);

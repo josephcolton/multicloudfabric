@@ -5,6 +5,7 @@
 #include <QCheckBox>
 #include <QContextMenuEvent>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QDrag>
 #include <QCompleter>
 #include <QFormLayout>
@@ -735,6 +736,19 @@ QWidget *NetworkEditor::networkPanel()
     form->addRow(hint(design.routing == MCF_BY_LATENCY ? tr("Routers prefer the way with the least delay in total.") :
                       design.routing == MCF_BY_THROUGHPUT ? tr("Routers prefer the way whose slowest link has the most bandwidth.") :
                                                             tr("Routers prefer the way with the fewest routers.")));
+    auto *reroute = new QDoubleSpinBox;
+    reroute->setObjectName("reroute");
+    reroute->setDecimals(1);
+    reroute->setRange(-1, MCF_MOST_REROUTE_MS / 1000.0);
+    reroute->setSpecialValueText(tr("never"));
+    reroute->setSuffix(tr(" s"));
+    reroute->setKeyboardTracking(false);
+    reroute->setValue(design.reroute < 0 ? -1 : design.reroute / 1000.0);
+    reroute->setToolTip(tr("When a link or device fails, routers use the old way for this long, and then another one"));
+    connect(reroute, &QDoubleSpinBox::valueChanged, this, [this](double value) {
+        change([value](Design &d) { d.reroute = value < 0 ? -1 : qRound(value * 1000); });
+    });
+    form->addRow(tr("Failures noticed after:"), reroute);
     auto *mtu = new QSpinBox;
     mtu->setObjectName("networkMtu");
     mtu->setRange(MCF_LOWEST_MTU, MCF_HIGHEST_MTU);

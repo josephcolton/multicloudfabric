@@ -192,6 +192,7 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     connect(networkPage, &NetworkPage::deviceClicked, this, [this](const QString &name) { testNetwork(name); });
     connect(networkPage, &NetworkPage::linkClicked, this, &MainWindow::changeLink);
     connect(networkPage, &NetworkPage::menuWanted, this, &MainWindow::showMapMenu);
+    connect(networkPage, &NetworkPage::linkMenuWanted, this, &MainWindow::showLinkMenu);
     connect(networkPage, &NetworkPage::newWanted, newNetAction, &QAction::trigger);
     connect(networkPage, &NetworkPage::selectionChanged, this, &MainWindow::updateActions);
     connect(networkPage, &NetworkPage::vmChosen, this, &MainWindow::plugIn);
@@ -1135,6 +1136,9 @@ void MainWindow::testNetwork(const QString &device, std::optional<Tool> tool)
             connect(tester, &DeviceDialog::vmChosen, this, [this, id](const QString &iface, const QString &vm) { plugIn(id, iface, vm); });
             connect(tester, &DeviceDialog::vmWanted, this, [this, id](const QString &iface) { newVm(id + "/" + iface); });
             connect(tester, &DeviceDialog::vmActionWanted, this, &MainWindow::doVm);
+            connect(tester, &DeviceDialog::powerWanted, this, [this, id](const QString &name, bool on) {
+                askNetwork(id, QString("power|%1|%2").arg(name, on ? "on" : "off"));
+            });
             showInTester();
         }
         if (!device.isEmpty())
@@ -1203,6 +1207,23 @@ void MainWindow::showMapMenu(const QString &device, const QPoint &at)
         if (tools.isEmpty())
             menu->addAction(deviceIcon(x.type), (net->running || x.type == MCF_HOST ? tr("Open %1...") : tr("Turn on and open %1...")).arg(label).replace('&', "&&"),
                             this, [this, device] { testNetwork(device); });
+        if (net->running && x.type != MCF_HOST) {
+            const auto power = [&](QMenu *where, const mcf_device &which) {
+                const QString name = QString::fromUtf8(which.name);
+                const bool off = net->off.contains(name);
+                where->addAction((off ? tr("Turn %1 on") : tr("Turn %1 off")).arg(QString::fromUtf8(which.label)).replace('&', "&&"), this,
+                                 [this, id = net->id, name, off] { askNetwork(id, QString("power|%1|%2").arg(name, off ? "on" : "off")); });
+            };
+            menu->addSeparator();
+            power(menu, x);
+            if (x.type == MCF_BACKBONE) {
+                auto *regions = menu->addMenu(tr("Turn a region off or on"));
+                regions->setObjectName("regionPower");
+                for (int r = 0; r < net->topology->device_count; r++)
+                    if (r != d && drawnAs(*net->topology, r) == d)
+                        power(regions, net->topology->devices[r]);
+            }
+        }
         for (QAction *action : menu->actions())
             action->setEnabled(!busy.contains(networkKey(net->id)));
         for (int i : hostIfaces(*net->topology))
@@ -1225,6 +1246,40 @@ void MainWindow::showMapMenu(const QString &device, const QPoint &at)
     if (device.isEmpty()) /* beside a device, "Delete" would seem to mean the device */
         menu->addActions({exportNetAction, deleteNetAction});
     menu->popup(at);
+}
+
+void MainWindow::showLinkMenu(const QString &iface, const QPoint &at)
+{
+    const NetInfo *net = networkPage->selected();
+    if (!net)
+        return;
+    const bool cut = net->cut.contains(iface);
+    auto *menu = new QMenu(this);
+    menu->setObjectName("linkMenu");
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->addAction(QIcon(":/icons/link.png"), tr("Link settings..."), this, [this, iface] { changeLink(iface); });
+    menu->addAction(cut ? tr("Plug the cable in") : tr("Unplug the cable"), this,
+                    [this, id = net->id, iface, cut] { askNetwork(id, QString("link|%1|%2").arg(iface, cut ? "up" : "down")); });
+    menu->popup(at);
+}
+
+void MainWindow::askNetwork(const QString &id, const QString &request)
+{
+    auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+        watcher->deleteLater();
+        if (!watcher->result().isEmpty()) {
+            auto *box = new QMessageBox(QMessageBox::Warning, tr("MCFabric"), watcher->result(), QMessageBox::Ok, this);
+            box->setAttribute(Qt::WA_DeleteOnClose);
+            box->open();
+        }
+        changes++; /* what is being read now is already old */
+        refresh();
+    });
+    watcher->setFuture(QtConcurrent::run([m = manager, id, request]() mutable {
+        return mcf_lab_request(&m, id.toUtf8().constData(), request.toUtf8().constData(), nullptr, nullptr) ?
+               QString() : QString::fromUtf8(m.message);
+    }));
 }
 
 void MainWindow::deleteNetwork()

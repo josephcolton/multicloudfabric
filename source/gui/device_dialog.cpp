@@ -170,11 +170,24 @@ DeviceDialog::DeviceDialog(const mcf_vm_manager &m, const NetInfo &now, QWidget 
     auto *head = new QHBoxLayout;
     head->addWidget(picture);
     head->addWidget(device, 1);
+    power = new QPushButton;
+    power->setObjectName("power");
+    power->setAutoDefault(false);
+    connect(power, &QPushButton::clicked, this, [this] {
+        power->setEnabled(false); /* until that is seen */
+        emit powerWanted(name(), net.off.contains(name()));
+    });
+    head->addWidget(power);
+    failed = new QLabel;
+    failed->setObjectName("failed");
+    failed->setWordWrap(true);
+    failed->setStyleSheet("background: #fff3cd; color: #4d3800; padding: 4px;");
     auto *close = new QDialogButtonBox(QDialogButtonBox::Close);
     connect(close, &QDialogButtonBox::rejected, this, &QDialog::reject);
     auto *layout = new QVBoxLayout(this);
     layout->addLayout(head);
     layout->addWidget(offNote);
+    layout->addWidget(failed);
     layout->addWidget(tools);
     layout->addWidget(pages, 1);
     layout->addWidget(close);
@@ -324,11 +337,25 @@ bool DeviceDialog::display(const NetInfo &now, const QList<VmInfo> &machines, co
     describe = how;
     offNote->setVisible(!net.running);
     turnOn->setEnabled(!busy.contains(networkKey(net.id)));
+    showPower();
     if (const mcf_device *d = current(); d && d->type == MCF_HOST)
         showHost();
     else if (turned) /* read its tables again */
         showTool();
     return true;
+}
+
+void DeviceDialog::showPower()
+{
+    const mcf_device *d = current();
+    const bool off = net.off.contains(name());
+    const QString title = device->currentText();
+    power->setVisible(net.running && d && d->type != MCF_HOST);
+    power->setEnabled(true);
+    power->setText(off ? tr("Turn on") : tr("Turn off"));
+    power->setToolTip(off ? QString() : tr("See what happens to the network when this fails"));
+    failed->setVisible(net.running && off);
+    failed->setText(tr("<b>%1 is turned off.</b> Nothing passes. Press Turn on to repair it.").arg(title.toHtmlEscaped()));
 }
 
 void DeviceDialog::showHost()
@@ -356,6 +383,7 @@ void DeviceDialog::showDevice()
     QIcon icon = deviceIcon(d->type);
     picture->setPixmap(icon.pixmap(DeviceIconSize, DeviceIconSize));
     picture->setVisible(!icon.isNull());
+    showPower();
     const QList<Tool> has = toolsOf(*d);
     tools->setVisible(!has.isEmpty());
     for (QAbstractButton *b : buttons->buttons())

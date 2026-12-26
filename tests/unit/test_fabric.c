@@ -886,9 +886,14 @@ static void test_random_routes(void)
                 hops[i][j] = delay[i][j] = i == j ? 0 : UINT32_MAX;
                 width[i][j] = i == j ? UINT64_MAX : 0;
             }
+        uint8_t cuts[MCF_MAX_LINKS] = {0}; /* every second network has some failures */
+        for (int k = 0; k < links && round % 2; k++)
+            cuts[n + k] = RANDOM(4) == 0;
 #define BEST(x, y, less) do { uint64_t new_ = (y); if (less) (x) = new_; } while (0)
         for (int k = 0; k < links; k++) {
             const mcf_link_settings *s = &t->links[n + k].settings;
+            if (cuts[n + k])
+                continue;
             for (int way = 0; way < 2; way++) {
                 int i = way ? a[k] : b[k], j = way ? b[k] : a[k];
                 hops[i][j] = 1;
@@ -904,7 +909,7 @@ static void test_random_routes(void)
                     BEST(width[i][j], width[i][k] < width[k][j] ? width[i][k] : width[k][j], new_ > width[i][j]);
                 }
 #undef BEST
-        mcf_routing *routes = mcf_routing_new(t);
+        mcf_routing *routes = mcf_routing_new(t, cuts);
         CHECK(routes);
         for (int i = 0; routes && i < n; i++)
             for (int j = 0; j < n; j++) {
@@ -953,6 +958,113 @@ static void test_random_routes(void)
         mcf_routing_free(routes);
     }
 #undef RANDOM
+}
+
+static int64_t seen; /* round trip of the last ping, or -1 */
+static int reaches(const char *from, uint32_t to)
+{
+    mcf_probe r;
+    seen = probe(from, to, 64, &r);
+    return r.state == MCF_PROBE_REPLY;
+}
+
+static void cut(const char *iface, int down)
+{
+    const mcf_link *l = &t->links[t->ifaces[mcf_topology_find(t, iface)].link];
+    mcf_fabric_link(f, l->a)->down = mcf_fabric_link(f, l->b)->down = down;
+    mcf_fabric_cut(f, now * MS);
+}
+
+/* When something fails, routers find another way after a while. */
+static void test_failures(void)
+{
+    enum { E1 = 0x0A00010A, R2 = 0x0A000201 };
+    mcf_probe r;
+    int64_t when;
+    lab(TRIANGLE("reroute=5s", "-iface|w|nat\n", "r1.a|r2.a\nr1.b|r3.a\nr2.b|r3.b\n"));
+    CHECK(hop("e1", R2, 2, R2) && mcf_fabric_rerouted(f, &when) == 0);
+    const int64_t before = now;
+    cut("r1.a", 1);
+    CHECK(mcf_fabric_next(f) == (now + 5000) * MS);
+    probe("e1", R2, 64, &r); /* nobody has noticed yet */
+    CHECK(r.state == MCF_PROBE_WAITING || r.state == MCF_PROBE_UNREACHABLE);
+    CHECK(now > before + 5000 && mcf_fabric_rerouted(f, &when) == 1 && when == (before + 5000) * MS);
+    CHECK(hop("e1", R2, 2, 0x0A000D02) && hop("e1", R2, 3, R2)); /* through Router 3 */
+    CHECK(has_route("r1", 0x0A000200, "b", 0x0A000D02, 2, 0, 0) && !reaches("e1", 0x0A000C02)); /* that network is gone */
+    probe("e1", 0x0A000C02, 64, &r); /* and is not looked for in the internet */
+    CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 0 && !internet_count);
+    cut("r1.a", 0);
+    CHECK(hop("e1", R2, 2, 0x0A000D02)); /* a repair takes as long */
+    mcf_fabric_run(f, (now += 5000) * MS);
+    CHECK(hop("e1", R2, 2, R2) && reaches("e1", 0x0A000C02) && mcf_fabric_rerouted(f, &when) == 2);
+
+    /* Two failures, one after the other, are each noticed in time. */
+    cut("r1.a", 1);
+    mcf_fabric_run(f, (now += 4000) * MS);
+    cut("r1.b", 1);
+    mcf_fabric_run(f, (now += 1000) * MS);
+    CHECK(mcf_fabric_rerouted(f, &when) == 3 && mcf_fabric_next(f) == (now + 4000) * MS);
+    mcf_fabric_run(f, (now += 4000) * MS);
+    CHECK(mcf_fabric_rerouted(f, &when) == 4 && mcf_fabric_next(f) == INT64_MAX);
+    probe("e1", R2, 64, &r);
+    CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 0 && r.from == 0x0A000101);
+    cut("r1.b", 1); /* nothing new */
+    CHECK(mcf_fabric_next(f) == INT64_MAX);
+
+    /* A router that is off: others go around it, and it forgets its neighbors. */
+    lab(TRIANGLE("reroute=0ms", "", "r1.a|r2.a|delay=5ms\nr1.b|r3.a\nr2.b|r3.b|delay=1ms\n"));
+    static mcf_learned learned[MCF_MAX_LEARNED];
+    const int r3 = device_named("r3");
+    CHECK(reaches("e1", 0x0A000301) && mcf_fabric_learned(f, r3, learned) > 0);
+    mcf_fabric_power(f, r3, 0, now * MS);
+    mcf_fabric_run(f, now * MS);
+    CHECK(!mcf_fabric_is_on(f, r3) && !mcf_fabric_learned(f, r3, learned));
+    CHECK(!reaches("e1", 0x0A000301) && reaches("e1", R2));
+    cut("r1.b", 1); /* cut and off at the same time: both must end */
+    mcf_fabric_power(f, r3, 1, now * MS);
+    mcf_fabric_run(f, now * MS);
+    CHECK(mcf_fabric_is_on(f, r3) && !hop("e1", 0x0A000301, 2, 0x0A000301) && hop("e1", 0x0A000301, 3, 0x0A000301));
+    const int s1 = device_named("s1"); /* a switch */
+    mcf_fabric_power(f, s1, 0, now * MS);
+    mcf_fabric_run(f, now * MS);
+    CHECK(!reaches("e1", 0x0A000101) && !reaches("r2", E1) && !mcf_fabric_learned(f, s1, learned));
+    mcf_fabric_power(f, s1, 1, now * MS);
+    mcf_fabric_run(f, now * MS);
+    CHECK(reaches("e1", R2) && reaches("r2", E1));
+
+    /* Never. */
+    lab(TRIANGLE("reroute=off", "", "r1.a|r2.a\nr1.b|r3.a\nr2.b|r3.b\n"));
+    cut("r1.a", 1);
+    CHECK(mcf_fabric_next(f) == INT64_MAX);
+    mcf_fabric_run(f, (now += 60000) * MS);
+    CHECK(!reaches("e1", R2) && !mcf_fabric_rerouted(f, &when));
+
+    /* Routers that share a network through a switch: one is cut off from it, but gets there through the other. */
+    lab("[global]\nversion=1\nreroute=0ms\n[routers]\n"
+        "r1|R\n-iface|lan|address=10.0.1.1/24\n-iface|a|address=10.0.12.1/30\n"
+        "r2|R\n-iface|lan|address=10.0.1.2/24\n-iface|a|address=10.0.12.2/30\n"
+        "[switches]\ns1|S\n-iface|intX\n[test-hosts]\ne1|E\n-iface|int1|address=10.0.1.10/24|gateway=10.0.1.2\n"
+        "[hosts]\nclient|C\n-iface|int1\nserver|S\n-iface|int1\nother|O\n-iface|int1\n"
+        "[links]\nr1.lan|s1.intX\nr2.lan|s1.intX\ne1.int1|s1.intX\nr1.a|r2.a\n");
+    CHECK(hop("r1", E1, 1, E1));
+    cut("r1.lan", 1);
+    mcf_fabric_run(f, now * MS);
+    CHECK(hop("r1", E1, 1, 0x0A000C02) && hop("r1", E1, 2, E1));
+
+    /* A region of a cloud, and then the whole cloud. */
+    lab("[global]\nversion=1\n[clouds]\ncloud|C\n-region|east|address=10.1.0.1/24\n-region|west|address=10.2.0.1/24\n"
+        "[test-hosts]\ne1|E\n-iface|int1|address=10.1.0.5/24\ne2|E\n-iface|int1|address=10.1.0.6/24\n"
+        "w1|W\n-iface|int1|address=10.2.0.5/24\n"
+        "[hosts]\nclient|C\n-iface|int1\nserver|S\n-iface|int1\nother|O\n-iface|int1\n"
+        "[links]\ne1.int1|east.intX\ne2.int1|east.intX\nw1.int1|west.intX\n");
+    CHECK(reaches("e1", 0x0A020005) && reaches("e1", 0x0A010006));
+    mcf_fabric_power(f, device_named("east"), 0, now * MS);
+    CHECK(!reaches("e1", 0x0A020005) && !reaches("e1", 0x0A010006) && !reaches("w1", 0x0A010005) && reaches("w1", 0x0A020001));
+    mcf_fabric_power(f, device_named("east"), 1, now * MS);
+    mcf_fabric_power(f, device_named("cloud"), 0, now * MS);
+    CHECK(!mcf_fabric_is_on(f, device_named("east")) && !reaches("e1", 0x0A010006));
+    mcf_fabric_power(f, device_named("cloud"), 1, now * MS);
+    CHECK(reaches("e1", 0x0A020005) && reaches("e1", 0x0A010006));
 }
 
 /* An address on a host's network for this computer to use: the highest that nobody has. */
@@ -1106,6 +1218,7 @@ int main(int argc, char **argv)
     test_backbone();
     hostile(end);
     test_routing(argv[1], end);
+    test_failures();
     test_mtu();
     test_long_way();
     test_tcp_probe();

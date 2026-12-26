@@ -70,6 +70,7 @@ NetworkPage::NetworkPage(QWidget *parent) : QWidget(parent)
     connect(map, &NetworkMap::deviceClicked, this, &NetworkPage::deviceClicked);
     connect(map, &NetworkMap::linkClicked, this, &NetworkPage::linkClicked);
     connect(map, &NetworkMap::menuWanted, this, &NetworkPage::menuWanted);
+    connect(map, &NetworkMap::linkMenuWanted, this, &NetworkPage::linkMenuWanted);
     auto *scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setWidget(map);

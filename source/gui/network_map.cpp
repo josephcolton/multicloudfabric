@@ -133,7 +133,18 @@ void NetworkMap::mouseDoubleClickEvent(QMouseEvent *event)
 
 void NetworkMap::contextMenuEvent(QContextMenuEvent *event)
 {
-    emit menuWanted(nameAt(event->pos()), event->globalPos());
+    const int link = net.running ? linkAt(event->pos()) : -1;
+    if (link >= 0)
+        emit linkMenuWanted(ifaceName(*net.topology, net.topology->links[link].a), event->globalPos());
+    else
+        emit menuWanted(nameAt(event->pos()), event->globalPos());
+}
+
+bool NetworkMap::isOff(int device) const
+{
+    const mcf_topology &t = *net.topology;
+    return net.off.contains(QString::fromUtf8(t.devices[device].name)) ||
+           net.off.contains(QString::fromUtf8(t.devices[drawnAs(t, device)].name));
 }
 
 QList<Drawing::Line> NetworkMap::lines() const
@@ -147,7 +158,7 @@ QList<Drawing::Line> NetworkMap::lines() const
             Drawing::Line line;
             line.from = cloud;
             line.to = spots[t.ifaces[i].device];
-            line.on = net.running;
+            line.on = net.running && !isOff(t.ifaces[i].device);
             line.dashed = true;
             all.append(line);
         }
@@ -156,13 +167,14 @@ QList<Drawing::Line> NetworkMap::lines() const
             continue;
         Drawing::Line line;
         QString addresses[2], region;
-        line.on = net.running;
+        line.cut = net.cut.contains(ifaceName(t, t.links[i].a));
+        line.on = net.running && !line.cut;
         line.dashed = true;
         for (int k = 0; k < 2; k++) {
             int iface = k ? t.links[i].b : t.links[i].a;
             const mcf_iface &x = t.ifaces[iface];
             (k ? line.to : line.from) = spots[x.device];
-            if (t.devices[x.device].type == MCF_HOST && !net.hosts.value(ifaceName(t, iface)).connected)
+            if (isOff(x.device) || (t.devices[x.device].type == MCF_HOST && !net.hosts.value(ifaceName(t, iface)).connected))
                 line.on = false;
             if (t.devices[x.device].type == MCF_REGION)
                 region = QString::fromUtf8(t.devices[x.device].name);
@@ -170,6 +182,8 @@ QList<Drawing::Line> NetworkMap::lines() const
                 addresses[k] = QString("%1/%2").arg(addressText(x.address)).arg(qPopulationCount(x.mask));
         }
         line.note = region.isEmpty() ? linkNote(addresses[0], addresses[1]) : region;
+        if (line.cut)
+            line.note = line.note.isEmpty() ? tr("unplugged") : tr("%1: unplugged").arg(line.note);
         all.append(line);
     }
     Drawing::spread(all);
@@ -232,6 +246,14 @@ void NetworkMap::paintEvent(QPaintEvent *)
             for (int i = 0; x.type == MCF_TEST && i < t.iface_count; i++)
                 if (t.ifaces[i].device == device)
                     box.lines.append(addressText(t.ifaces[i].address));
+            int off = 0;
+            for (int r = 0; x.type == MCF_BACKBONE && r < t.device_count; r++)
+                off += r != device && drawnAs(t, r) == device && net.off.contains(QString::fromUtf8(t.devices[r].name));
+            box.failed = isOff(device);
+            if (box.failed)
+                box.lines[1] = tr("Turned off");
+            else if (off && regions)
+                box.lines.last() = tr("%1 of %2 regions off").arg(off).arg(regions);
         }
         d.boxes.append(box);
     }

@@ -73,6 +73,16 @@ mcf_pipe *mcf_fabric_link(mcf_fabric *f, int from_iface);
 mcf_pipe *mcf_fabric_path(mcf_fabric *f, int from_iface, int to_iface);
 void mcf_fabric_capture(mcf_fabric *f, int iface, int on);
 
+/* Say this after changing 'down' of a link. The routers find out a while later, as the
+ * topology's reroute= says, and then use other ways. */
+void mcf_fabric_cut(mcf_fabric *f, int64_t now);
+/* Turns a device off or on, but not a host, whose VM has its own power. A cloud takes
+ * its regions along. What a device has learned is lost when it is turned off. */
+void mcf_fabric_power(mcf_fabric *f, int device, int on, int64_t now);
+int mcf_fabric_is_on(const mcf_fabric *f, int device);
+/* How often routers changed their ways, and when they last did, or 0. */
+int mcf_fabric_rerouted(const mcf_fabric *f, int64_t *when);
+
 /* Pings an address from a test host or router, with a time to live as used by
  * traceroute. With a port other than 0, it begins a TCP connection there instead,
  * and gives it up once that is answered. Replaces the probe before it. */

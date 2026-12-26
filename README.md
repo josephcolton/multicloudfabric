@@ -47,7 +47,7 @@ Click a link on the map, set its delay, jitter, loss, bandwidth or [MTU](docs/to
 
 The **Statistics** tab of that window shows how busy the link is, in [graphs](#see-how-busy-the-links-are). **Record traffic** saves every frame on the link, and **Open in Wireshark** shows them, also while it records. Wireshark is free, from [wireshark.org](https://www.wireshark.org). Recordings are in `MCFabric/Recordings` in your documents. One stops by itself at 500 MB, or when the window closes. At a host's link, it shows what the virtual machine sends and receives.
 
-The changes last until the network is turned off. Routers keep the routes that they chose when the network started. To repeat a test under many conditions, use a script: see [Run experiments](#run-experiments).
+The changes last until the network is turned off. Routers do not take another way when a link gets slower, only when it [fails](#see-what-happens-when-something-fails). To repeat a test under many conditions, use a script: see [Run experiments](#run-experiments).
 
 ### See how busy the links are
 
@@ -58,6 +58,17 @@ The **Statistics** tab shows the traffic, saturation, latency and lost frames of
 - It starts to measure when you open the tab, here or in the window of a link, and goes on while you do other things, so that you can change a link and see the effect. **Pause** stops it. Nothing is kept when MCFabric closes.
 
 For scripts, `link show` has the frame counts, and [link_sweep.py](docs/examples/link_sweep.py) saves the results of tests.
+
+### See what happens when something fails
+
+While a network is on, you can make a part of it fail:
+
+- **A link:** right-click it on the map and choose **Unplug the cable**.
+- **A router, switch, test host or cloud:** right-click it and choose **Turn off**, or use the button in its window. A cloud can also lose a single region.
+
+The map shows in red what has failed. After one second, routers notice it and send packets another way, if there is one. In [three-routers.topology](docs/examples/three-routers.topology), unplug the cable between Router 1 and Router 2, and use **Traceroute** from Test Host 1 to Test Host 2 before and after.
+
+In the editor, **Failures noticed after** sets how long routers take. See [Failures](docs/topology_format.md#failures). From scripts, use `mcfabric-cli link set three-routers r1.int2 down` and `mcfabric-cli net power three-routers r2 off`.
 
 ### Use clouds
 
@@ -120,7 +131,7 @@ A **test host** is a simulated machine that answers ping and traceroute. [three-
 
 The ARP and MAC address tables fill as traffic passes, and the window keeps them up to date. **Clear** empties one, to watch it fill again. A virtual machine keeps its own tables: use `ip route` and `ip neigh` in Ubuntu.
 
-Routers find the way to every network themselves. `routing=` in the topology file chooses the way with the fewest routers (`hops`, the default), the least delay (`latency`) or the most bandwidth on its slowest link (`throughput`). In the editor this is **Routing**. The routes are worked out when the network starts. See [Routing](docs/topology_format.md#routing).
+Routers find the way to every network themselves. `routing=` in the topology file chooses the way with the fewest routers (`hops`, the default), the least delay (`latency`) or the most bandwidth on its slowest link (`throughput`). In the editor this is **Routing**. See [Routing](docs/topology_format.md#routing).
 
 From scripts:
 

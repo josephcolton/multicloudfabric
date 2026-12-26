@@ -83,7 +83,7 @@ LinkDialog::LinkDialog(const mcf_vm_manager &m, const NetInfo &now, LinkStats *s
     busy->setWordWrap(true);
     busy->hide();
     auto *note = new QLabel(tr("Changes work at once, and last until the network is turned off. To keep them, turn it off "
-                               "and use Edit. Routers do not look for other routes after a change. Virtual machines can take half an "
+                               "and use Edit. Routers look for another way when a cable is unplugged, but not when a link gets slower. Virtual machines can take half an "
                                "hour to learn a new MTU, or until they restart."));
     note->setWordWrap(true);
 
@@ -276,7 +276,8 @@ void LinkDialog::read()
             if (f[1] != here)
                 continue;
             down = f[3] == "down";
-            if (!down && !edited) {
+            off = f[3] == "device off";
+            if (!down && !off && !edited) {
                 mcf_link_settings s{};
                 for (const QString &word : f[3].split(' '))
                     mcf_settings_apply(&s, word.toUtf8().constData()); /* "no impairment" is no setting */
@@ -401,8 +402,8 @@ void LinkDialog::showGraphs()
 void LinkDialog::showState()
 {
     const bool can = net.running && filled && !working;
-    form->setEnabled(can && !down); /* its settings are not known while it is unplugged */
-    apply->setEnabled(can && !down && edited);
+    form->setEnabled(can && !down && !off); /* its settings are not known while it is unplugged */
+    apply->setEnabled(can && !down && !off && edited);
     reset->setEnabled(can);
     cable->setEnabled(can);
     cable->setText(down ? tr("&Plug the cable in") : tr("Un&plug the cable"));
@@ -418,6 +419,7 @@ void LinkDialog::showState()
     state->setText(!net.running ? tr("The network is off. Turn it on to try other settings.") :
                    working ? tr("Changing...") : !filled ? tr("Reading...") :
                    down ? tr("<b>The cable is unplugged.</b> Nothing passes.") :
+                   off ? tr("<b>A device at one end is turned off.</b> Nothing passes.") :
                    edited ? tr("<b>Press \"Use these settings\"</b> to change the link.") :
                             tr("The link works like this now."));
 }

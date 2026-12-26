@@ -62,5 +62,5 @@ private:
     QTimer timer;
     QMap<QString, QElapsedTimer> missing; /* since each host's VM last missed frames */
     int asked = 0; /* counts what was chosen or changed, to ignore answers that come too late */
-    bool reading = false, filled = false, edited = false, working = false, down = false;
+    bool reading = false, filled = false, edited = false, working = false, down = false, off = false;
 };

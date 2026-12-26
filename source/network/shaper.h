@@ -15,9 +15,10 @@
  * Times are in nanoseconds and supplied by the caller, so tests can use a
  * simulated clock.
  */
+enum { MCF_CUT = 1 /* the cable */, MCF_OFF = 2 /* a device at either end */ };
 typedef struct {
     mcf_link_settings settings; /* may be changed at any time */
-    int down;                   /* as if the cable was cut */
+    int down;                   /* 0, or why nothing passes: these added together */
     uint64_t passed, lost, dropped; /* frames: delivered, lost on purpose, or
                                        dropped because of a full queue, a cut,
                                        or being too big */

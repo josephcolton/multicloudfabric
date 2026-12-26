@@ -345,6 +345,18 @@ static void say_status(void)
                  topology->devices[x->device].label, ip);
         say(line);
     }
+    /* What failed, or was made to. */
+    for (int d = 0; d < topology->device_count; d++)
+        if (!mcf_fabric_is_on(fabric, d)) {
+            snprintf(line, sizeof line, "off|%s\n", topology->devices[d].name);
+            say(line);
+        }
+    for (int i = 0; i < topology->link_count; i++)
+        if (mcf_fabric_link(fabric, topology->links[i].a)->down & MCF_CUT) {
+            const mcf_iface *x = &topology->ifaces[topology->links[i].a];
+            snprintf(line, sizeof line, "cut|%s.%s\n", topology->devices[x->device].name, x->name);
+            say(line);
+        }
 }
 
 static void end_visit(void);
@@ -372,6 +384,8 @@ static const char *start_probe(const char *from, const char *to, const char *ttl
         device = find_device(from);
     if (device < 0 || (topology->devices[device].type != MCF_TEST && topology->devices[device].type != MCF_ROUTER))
         return "only a test host or router can send pings, and there is none of that name";
+    if (!mcf_fabric_is_on(fabric, device))
+        return "that device is turned off";
     if (!dest)
         return "that is not an address, or a device whose address is known";
     if (hops < 1 || hops > 64)
@@ -490,7 +504,7 @@ static void say_pipe(const char *kind, const char *from, const char *to, const m
     char line[512], settings[128];
     mcf_settings_format(settings, sizeof settings, &p->settings);
     snprintf(line, sizeof line, "%s|%s|%s|%s|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "|%" PRIu64 "|%.9f\n",
-             kind, from, to, p->down ? "down" : settings, p->passed, p->lost, p->dropped, p->bytes, p->delayed_us,
+             kind, from, to, p->down & MCF_CUT ? "down" : p->down ? "device off" : settings, p->passed, p->lost, p->dropped, p->bytes, p->delayed_us,
              p->settings.bandwidth_bps, cost);
     say(line);
 }
@@ -548,7 +562,7 @@ static const char *change(mcf_pipe *pipes[2], const mcf_link_settings *original[
                           int count)
 {
     mcf_link_settings s[2] = {pipes[0]->settings, pipes[1]->settings};
-    int down = pipes[0]->down, delays = 0;
+    int down = pipes[0]->down & MCF_CUT, delays = 0;
     if (count == 0)
         return "nothing to change was given";
     for (int i = 0; i < count; i++) {
@@ -568,8 +582,9 @@ static const char *change(mcf_pipe *pipes[2], const mcf_link_settings *original[
         return "use only one of 'delay' and 'rtt'";
     for (int k = 0; k < 2; k++) {
         pipes[k]->settings = s[k];
-        pipes[k]->down = down;
+        pipes[k]->down = (pipes[k]->down & ~MCF_CUT) | (down ? MCF_CUT : 0);
     }
+    mcf_fabric_cut(fabric, mcf_clock_ns());
     return NULL;
 }
 
@@ -775,6 +790,20 @@ static const char *egress_request(char **word, int count)
     return "unknown request";
 }
 
+/* Turns a device off or on. */
+static const char *power(const char *name, const char *how)
+{
+    const int device = find_device(name), on = !strcmp(how, "on");
+    if (device < 0)
+        return "there is no device of that name";
+    if (topology->devices[device].type == MCF_HOST)
+        return "a host is its virtual machine, which has its own power; or take its link down";
+    if (!on && strcmp(how, "off") != 0)
+        return "a device can only be turned 'on' or 'off'";
+    mcf_fabric_power(fabric, device, on, mcf_clock_ns());
+    return NULL;
+}
+
 /* Carries out a request, returning what was wrong with it or NULL. */
 static const char *obey(char **word, int count)
 {
@@ -809,6 +838,8 @@ static const char *obey(char **word, int count)
         const mcf_link_settings *settings = &topology->paths[topology->ifaces[a].region][topology->ifaces[b].region].settings;
         const mcf_link_settings *original[2] = {settings, settings};
         return change(pipes, original, word + 3, count - 3);
+    } else if (count == 3 && !strcmp(word[0], "power")) {
+        return power(word[1], word[2]);
     } else if (!strcmp(word[0], "egress")) {
         return egress_request(word + 1, count - 1);
     } else if (!strcmp(word[0], "traffic")) {

@@ -1169,6 +1169,15 @@ static int parse_line(parser *p, int pass, char *section, int *device, char *lin
             return fail(p, "'%s' is not a way to choose routes; write routing=hops, routing=latency "
                         "or routing=throughput", field[0] + 8);
         }
+        if (count == 1 && !strncmp(field[0], "reroute=", 8)) {
+            double ms = -1;
+            if (strcmp(field[0] + 8, "off") != 0 &&
+                (!with_unit(field[0] + 8, (const char *const[]){"ms", "s", NULL}, (const double[]){1, 1000}, &ms) || ms > MCF_MOST_REROUTE_MS))
+                return fail(p, "'%s' is not valid; write how long routers take to notice a failure, such as "
+                            "reroute=5s, or reroute=off", field[0]);
+            t->reroute_ms = (int)ms;
+            return 1;
+        }
         if (count == 1 && !strncmp(field[0], "mtu=", 4))
             return parse_mtu(field[0], &t->mtu) ||
                    fail(p, "'%s' is not a valid MTU; write a number from %d to %d", field[0] + 4,
@@ -1473,6 +1482,7 @@ static int parse_in(mcf_topology *t, const char *text, const char *folder)
 {
     memset(t, 0, sizeof *t);
     strcpy(t->currency, "USD");
+    t->reroute_ms = MCF_REROUTE_MS;
     parser *p = calloc(1, sizeof *p);
     if (!p)
         return 0;

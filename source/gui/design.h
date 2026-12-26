@@ -70,6 +70,7 @@ public:
     QString title, currency = "USD";
     mcf_routing_mode routing = MCF_BY_HOPS;
     unsigned mtu = MCF_MTU; /* of links that do not say */
+    int reroute = MCF_REROUTE_MS; /* until routers notice a failure, or -1 if they never do */
     QList<Device> devices;
     QList<Link> links;
     QList<Egress> egress; /* in the order of the file, because the first that fits counts */

@@ -61,6 +61,9 @@ static const char usage[] =
     "  net routes NETWORK DEVICE   show the routing table of a router or test host\n"
     "  net arp NETWORK DEVICE      show its ARP table: the MAC address of each neighbor\n"
     "  net macs NETWORK SWITCH     show which MAC addresses are at each port of a switch\n"
+    "  net power NETWORK DEVICE on|off\n"
+    "                              turn a router, switch, test host, or a cloud or region off,\n"
+    "                              as if it failed, or on again\n"
     "  net clear NETWORK DEVICE    empty the ARP or MAC address table\n"
     "  link show NETWORK           show every link: its settings, and frames delivered,\n"
     "                              lost on purpose, and dropped\n"
@@ -404,6 +407,10 @@ static void print_host(void *context, char *line)
                "(test host)", "connected", "-", field[3]);
     } else if (n == 3 && !strcmp(field[0], "ssh")) {
         printf("%-22s SSH from this computer: 127.0.0.1 port %s\n", "", field[2]);
+    } else if (n == 2 && !strcmp(field[0], "off")) {
+        printf("%s is turned off\n", field[1]);
+    } else if (n == 2 && !strcmp(field[0], "cut")) {
+        printf("The link at %s is down\n", field[1]);
     }
 }
 
@@ -809,6 +816,9 @@ static int net_command(int argc, char **argv)
         return finish(request(argv[1], "ssh", argv + 2, argc - 2, print_port), "", "");
     if (argc == 3 && !strcmp(argv[0], "clear"))
         return finish(request(argv[1], "forget", argv + 2, 1, NULL), "Cleared the table of %s.\n", argv[2]);
+    if (argc == 4 && !strcmp(argv[0], "power"))
+        return finish(request(argv[1], "power", argv + 2, 2, NULL),
+                      !strcmp(argv[3], "on") ? "Turned %s on.\n" : "Turned %s off.\n", argv[2]);
     if (argc == 4 && !strcmp(argv[0], "attach"))
         return finish(mcf_lab_attach(&manager, argv[1], argv[2], argv[3]), "Attached %s.\n", argv[3]);
     return usage_error("unknown or incomplete 'net' command: ", argc ? argv[0] : "");

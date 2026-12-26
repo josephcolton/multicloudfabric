@@ -17,6 +17,7 @@ struct mcf_routing {
     int count, *number; /* routers, and each device's row below, or -1 */
     path *next;         /* [from][to], of routers that share a LAN */
     path *best;         /* [to][from], where 'to' is a LAN as in mcf_iface.lan, or the internet */
+    uint8_t cut[MCF_MAX_LINKS];
 };
 
 static int better(quality a, quality b)
@@ -36,22 +37,25 @@ static quality of_link(const mcf_topology *t, int link)
                      t->routing == MCF_BY_LATENCY ? s->delay_us * HOP : 0};
 }
 
-static int usable(const mcf_topology *t, int i)
+static int usable(const mcf_routing *r, int i)
 {
+    const mcf_topology *t = r->t;
     const mcf_iface *x = &t->ifaces[i];
-    return x->address && x->link >= 0 && t->devices[x->device].type == MCF_ROUTER;
+    return x->address && x->link >= 0 && !r->cut[x->link] && t->devices[x->device].type == MCF_ROUTER;
 }
 
 /* The way from an interface to all others on its LAN. A LAN has no loops, so
- * there is only one to each. */
-static void cross_lan(const mcf_topology *t, int from, quality *q, int *todo)
+ * there is only one to each. Those behind a cut link keep a width of 0. */
+static void cross_lan(const mcf_routing *r, int from, quality *q, int *todo)
 {
+    const mcf_topology *t = r->t;
     int count = 1;
+    memset(q, 0, (size_t)t->iface_count * sizeof *q);
     todo[0] = from;
     q[from] = (quality){UNLIMITED, 0};
     while (count) {
         int out = todo[--count], in = mcf_topology_peer(t, out);
-        if (in < 0)
+        if (in < 0 || r->cut[t->ifaces[out].link])
             continue;
         q[in] = join(q[out], of_link(t, t->ifaces[out].link));
         if (!mcf_is_switch(t, t->ifaces[in].device))
@@ -71,12 +75,12 @@ static int connect_neighbors(mcf_routing *r)
     quality *q = calloc(n, sizeof *q);
     int *todo = calloc(n, sizeof *todo);
     for (int i = 0; q && todo && i < t->iface_count; i++) {
-        if (!usable(t, i))
+        if (!usable(r, i))
             continue;
-        cross_lan(t, i, q, todo);
+        cross_lan(r, i, q, todo);
         for (int k = 0; k < t->iface_count; k++) {
             const mcf_iface *a = &t->ifaces[i], *b = &t->ifaces[k];
-            if (!usable(t, k) || a->lan != b->lan || a->device == b->device)
+            if (!usable(r, k) || a->lan != b->lan || a->device == b->device)
                 continue;
             path *p = &r->next[r->number[a->device] * r->count + r->number[b->device]];
             quality hop = join(q[k], (quality){UNLIMITED, 1});
@@ -113,12 +117,14 @@ static void spread(const mcf_routing *r, path *best, char *done)
     }
 }
 
-mcf_routing *mcf_routing_new(const mcf_topology *t)
+mcf_routing *mcf_routing_new(const mcf_topology *t, const uint8_t *cut)
 {
     mcf_routing *r = calloc(1, sizeof *r);
     if (!r)
         return NULL;
     r->t = t;
+    if (cut)
+        memcpy(r->cut, cut, (size_t)t->link_count);
     r->number = calloc((size_t)t->device_count + 1, sizeof *r->number);
     for (int d = 0; r->number && d < t->device_count; d++)
         r->number[d] = t->devices[d].type == MCF_ROUTER ? r->count++ : -1;
@@ -139,7 +145,7 @@ mcf_routing *mcf_routing_new(const mcf_topology *t)
         int row = r->number[x->device];
         if (row >= 0 && x->nat)
             internet[row] = (path){{UNLIMITED, 0}, {-1, 0}, x->device};
-        if (!usable(t, i))
+        if (!usable(r, i))
             continue;
         /* The router's own link to the LAN counts too. */
         path *p = &r->best[(size_t)x->lan * n + (size_t)row];
@@ -172,7 +178,8 @@ mcf_route mcf_routing_find(const mcf_routing *r, int device, uint32_t ip)
         const mcf_iface *x = &t->ifaces[i];
         if (x->link < 0 || !x->address || (x->address ^ ip) & x->mask)
             continue;
-        if (x->device == device)
+        /* A router's own network may have another way in. Others have no choice. */
+        if (x->device == device && (r->number[device] < 0 || !r->cut[x->link]))
             return (mcf_route){i, ip};
         if (lan < 0 && t->devices[x->device].type == MCF_ROUTER)
             lan = x->lan;
@@ -184,6 +191,16 @@ mcf_route mcf_routing_find(const mcf_routing *r, int device, uint32_t ip)
         return none;
     }
     return lan < 0 || r->number[device] < 0 ? none : r->best[lan * r->count + r->number[device]].way;
+}
+
+int mcf_routing_known(const mcf_routing *r, uint32_t ip)
+{
+    for (int i = 0; i < r->t->iface_count; i++) {
+        const mcf_iface *x = &r->t->ifaces[i];
+        if (x->link >= 0 && x->address && !((x->address ^ ip) & x->mask))
+            return 1;
+    }
+    return 0;
 }
 
 int mcf_routing_exit(const mcf_routing *r, int device, mcf_route *way)
@@ -227,7 +244,8 @@ int mcf_routing_list(const mcf_routing *r, int device, mcf_route_entry *out)
         for (int i = 0; i < t->iface_count; i++) {
             const mcf_iface *x = &t->ifaces[i];
             int known = 0;
-            if (x->link < 0 || !x->address || (x->device == device) != own || (!own && (row < 0 || !usable(t, i))))
+            if (x->link < 0 || !x->address || (x->device == device) != own || (!own && (row < 0 || !usable(r, i))) ||
+                (own && row >= 0 && r->cut[x->link]))
                 continue;
             for (int k = 0; k < count; k++)
                 known |= out[k].network == (x->address & x->mask) && out[k].mask == x->mask;

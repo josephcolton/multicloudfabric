@@ -21,6 +21,7 @@ signals:
     void linkClicked(const QString &iface); /* one end of a link, while the network is on */
     /* The right button, at a device, or else with an empty name. */
     void menuWanted(const QString &name, const QPoint &at);
+    void linkMenuWanted(const QString &iface, const QPoint &at); /* the same at a link */
 
 protected:
     bool event(QEvent *event) override;
@@ -36,6 +37,7 @@ private:
     int deviceAt(const QPoint &at) const; /* or -1 */
     /* The internet's, and then those of the topology's links. */
     QList<Drawing::Line> lines() const;
+    bool isOff(int device) const; /* or its cloud */
     int linkAt(const QPoint &at) const; /* one that can be changed, or -1 */
     QString nameAt(const QPoint &at) const; /* the same, or empty */
     void explain(const QPoint &at, const QPoint &onScreen); /* what a click does */

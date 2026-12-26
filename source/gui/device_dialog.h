@@ -49,6 +49,7 @@ signals:
     void vmChosen(const QString &iface, const QString &vm);
     void vmWanted(const QString &iface);
     void vmActionWanted(VmAction action, const QString &vm);
+    void powerWanted(const QString &device, bool on);
 
 private:
     struct TestPage {
@@ -98,7 +99,9 @@ private:
     void showRegions(const QStringList &lines);
     QTableWidget *table;
     QLabel *about, *state;
-    QPushButton *clear, *turnOn;
+    QPushButton *clear, *turnOn, *power;
+    QLabel *failed; /* says that the device is turned off */
+    void showPower();
     QTimer timer; /* reads a table that changes */
     int asked = 0; /* counts what was chosen, to ignore answers that come too late */
     bool reading = false, picked = false; /* picked: the user has chosen a tool */
