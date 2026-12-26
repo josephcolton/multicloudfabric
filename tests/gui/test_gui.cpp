@@ -38,6 +38,7 @@
 #include "gui/network_page.h"
 #include "gui/new_network_dialog.h"
 #include "gui/new_vm_dialog.h"
+#include "gui/route_form.h"
 
 extern "C" {
 #include "platform/net.h"
@@ -265,7 +266,7 @@ private slots:
         QCOMPARE(check(d, t.data()), QString());
 
         /* The settings of the whole network are read again, too. */
-        for (mcf_routing_mode way : {MCF_BY_HOPS, MCF_BY_LATENCY, MCF_BY_THROUGHPUT}) {
+        for (mcf_routing_mode way : {MCF_BY_HOPS, MCF_BY_LATENCY, MCF_BY_THROUGHPUT, MCF_MANUAL}) {
             Design whole = d;
             whole.routing = way;
             whole.mtu = 1400;
@@ -549,7 +550,7 @@ private slots:
         QTRY_VERIFY(w.findChild<QComboBox *>("routing"));
         for (int way : {2, 1}) { /* throughput, then latency */
             auto *routing = find<QComboBox>(w, "routing");
-            QCOMPARE(routing->count(), 3);
+            QCOMPARE(routing->count(), 4);
             routing->setCurrentIndex(way);
             emit routing->activated(way);
             QTRY_VERIFY(w.findChild<QComboBox *>("routing") != routing);
@@ -2125,6 +2126,179 @@ private slots:
         answer(QMessageBox::Yes, &said);
         find<QAction>(w, "deleteNet")->trigger();
         QTRY_VERIFY(!page->selected() && !w.findChild<EventsDialog *>());
+    }
+
+    /* Fills in the form for a route, which must refuse the first attempt if that is wrong. */
+    static void fillRoute(const QString &wrongVia, const QString &to, const QString &via, QStringList *offered = nullptr)
+    {
+        auto *timer = new QTimer(qApp);
+        connect(timer, &QTimer::timeout, [=] {
+            auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!d || d->objectName() != "routeForm")
+                return;
+            timer->stop();
+            timer->deleteLater();
+            auto *a = d->findChild<QComboBox *>("routeTo"), *b = d->findChild<QComboBox *>("routeVia");
+            auto *ok = d->findChild<QPushButton *>("routeOk");
+            for (int i = 0; offered && i < a->count(); i++)
+                offered->append(a->itemText(i));
+            for (int i = 0; offered && i < b->count(); i++)
+                offered->append(b->itemText(i));
+            a->setCurrentIndex(a->findData(to));
+            if (a->currentIndex() < 0)
+                a->setEditText(to);
+            if (!wrongVia.isEmpty()) {
+                b->setEditText(wrongVia);
+                QTest::mouseClick(ok, Qt::LeftButton);
+                if (!d->isVisible() || !d->findChild<QLabel *>("routeWrong")->isVisible())
+                    qFatal("a wrong route was accepted");
+                picture(*d, "route-form");
+            }
+            b->setCurrentIndex(b->findData(via));
+            if (b->currentIndex() < 0)
+                b->setEditText(via);
+            QTest::mouseClick(ok, Qt::LeftButton);
+        });
+        timer->start(20);
+    }
+
+    /* Routes that are set by hand: in a design, in the editor, and in a running network. */
+    void routes()
+    {
+        auto t = QSharedPointer<mcf_topology>::create();
+        QVERIFY(mcf_topology_load(t.data(), EXAMPLES "/missing-route.topology"));
+        QFile file(EXAMPLES "/missing-route.topology");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        Design d = Design::read(QString::fromUtf8(file.readAll()), *t);
+        QCOMPARE(check(d, t.data()), QString());
+        QVERIFY(d.routing == MCF_MANUAL && d.routes.size() == 7);
+        const auto id = [&d](const char *name) {
+            for (const Design::Device &x : std::as_const(d.devices))
+                if (x.name == name)
+                    return x.id;
+            return 0;
+        };
+
+        /* They follow the addresses of routers. */
+        Design moved = d;
+        moved.setAddress({id("r2"), "int1"}, "172.20.0.1/16");
+        moved.setAddress({id("r2"), "int3"}, "10.7.0.1/30");
+        moved.tidyRoutes();
+        QCOMPARE(check(moved, t.data()), QString());
+        QVERIFY(moved.routes.size() == 7 && moved.text().contains("-route|172.20.0.0/16|10.7.0.1\n") && moved.text().contains("-route|10.0.3.0/24|10.7.0.2\n"));
+
+        /* Those through a link that is gone, or to a network that is gone, go too. */
+        Design less = d;
+        less.remove(less.links.last().id);
+        less.tidyRoutes();
+        QCOMPARE(check(less, t.data()), QString());
+        QCOMPARE(less.routes.size(), 3); /* between Router 1 and Router 2, and to Router 3's own network */
+        less = d;
+        less.remove(id("r3"));
+        less.tidyRoutes();
+        QCOMPARE(check(less, t.data()), QString());
+        QCOMPARE(less.routes.size(), 2);
+
+        /* All that are needed. */
+        QVERIFY(mcf_topology_parse(t.data(), d.text().constData()));
+        Design full = d;
+        full.fillRoutes(*t);
+        QCOMPARE(check(full, t.data()), QString());
+        QVERIFY(full.routes.size() == 8 && full.text().contains("-route|10.0.1.0/24|10.0.23.1\n"));
+
+        /* The editor. */
+        {
+            Design last;
+            NetworkEditor w("lab", d, {}, [&](const Design &now, const Design &) { last = now; return QString(); });
+            w.show();
+            auto *canvas = find<NetworkCanvas>(w, "canvas");
+            canvas->select(0);
+            emit canvas->selectionChanged();
+            QTRY_VERIFY(w.findChild<QPushButton *>("fillRoutes"));
+            picture(w, "editor-manual");
+            canvas->select(id("r3"));
+            emit canvas->selectionChanged();
+            QTRY_VERIFY(w.findChild<QPushButton *>("addRoute") && !w.findChild<QPushButton *>("fillRoutes"));
+            QStringList offered;
+            fillRoute("10.0.99.1", "10.0.1.0/24", "10.0.23.1", &offered);
+            QTest::mouseClick(find<QPushButton>(w, "addRoute"), Qt::LeftButton);
+            QTRY_VERIFY(w.findChild<QToolButton *>("route-10.0.1.0/24"));
+            QCOMPARE(offered, QStringList({"10.0.1.0/24 (Test Host 1)", "Everything else (default route)", "Router 2 (10.0.23.1)"}));
+            QCOMPARE(find<QToolButton>(w, "route-10.0.1.0/24")->text(), "10.0.1.0/24 through Router 2");
+            QTest::mouseClick(find<QToolButton>(w, "route-10.0.1.0/24"), Qt::LeftButton);
+            picture(w, "editor-routes");
+            fillRoute("", "default", "10.0.23.1");
+            QTest::mouseClick(find<QPushButton>(w, "change-route-10.0.1.0/24"), Qt::LeftButton);
+            QTRY_VERIFY(w.findChild<QToolButton *>("route-default"));
+            QTest::mouseClick(find<QPushButton>(w, "drop-route-10.0.2.0/24"), Qt::LeftButton);
+            QTRY_VERIFY(!w.findChild<QToolButton *>("route-10.0.2.0/24"));
+            QTest::mouseClick(find<QPushButton>(w, "save"), Qt::LeftButton);
+            QCOMPARE(last.routes.size(), 7);
+            QVERIFY2(last.text().contains("-route|default|10.0.23.1\n") && !last.text().contains("-route|10.0.2.0/24|10.0.23.1"), last.text().constData());
+            canvas->select(0);
+            emit canvas->selectionChanged();
+            QTRY_VERIFY(w.findChild<QPushButton *>("clearRoutes"));
+            QTest::mouseClick(find<QPushButton>(w, "clearRoutes"), Qt::LeftButton);
+            QTRY_VERIFY(!find<QPushButton>(w, "clearRoutes")->isEnabled());
+            QTest::mouseClick(find<QPushButton>(w, "save"), Qt::LeftButton);
+            QVERIFY(last.routes.isEmpty());
+            w.close();
+        }
+
+        /* A running network. */
+        QString said;
+        MainWindow w(manager);
+        w.show();
+        w.openNetwork(EXAMPLES "/missing-route.topology");
+        auto *page = w.findChild<NetworkPage *>();
+        QTRY_VERIFY(page->selected() && find<QAction>(w, "startNet")->isEnabled());
+        find<QAction>(w, "startNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(page->selected()->running && find<QAction>(w, "stopNet")->isEnabled(), 15000);
+        emit page->deviceClicked("r3");
+        QPointer<DeviceDialog> dialog = w.findChild<DeviceDialog *>();
+        QVERIFY(dialog);
+        dialog->choose(Tool::Routes);
+        auto *table = find<QTableWidget>(*dialog, "table");
+        auto *add = find<QPushButton>(*dialog, "addRoute"), *edit = find<QPushButton>(*dialog, "changeRoute"), *drop = find<QPushButton>(*dialog, "dropRoute");
+        QTRY_COMPARE(table->rowCount(), 4);
+        QVERIFY(add->isVisible() && add->isEnabled() && !edit->isEnabled() && !drop->isEnabled());
+        QCOMPARE(table->horizontalHeaderItem(3)->text(), "Set by");
+        QCOMPARE(table->item(0, 3)->text(), "Automatic");
+        QCOMPARE(table->item(2, 3)->text(), "You");
+        table->selectRow(0); /* its own network */
+        QVERIFY(!edit->isEnabled() && !drop->isEnabled());
+        const auto keep = [](void *, const char *) { return 1; };
+        QVERIFY(!mcf_lab_test(&manager, "missing-route", "test3", "10.0.1.10", MCF_PING, 0, keep, nullptr));
+        const auto kept = [this](const char *route) {
+            QFile now(QString::fromUtf8(manager.home) + "/networks/missing-route/active.topology");
+            return now.open(QIODevice::ReadOnly) && now.readAll().contains(route);
+        };
+        fillRoute("10.0.23.2", "10.0.1.0/24", "10.0.23.1");
+        QTest::mouseClick(add, Qt::LeftButton);
+        QTRY_COMPARE(table->rowCount(), 5);
+        QVERIFY(mcf_lab_test(&manager, "missing-route", "test3", "10.0.1.10", MCF_PING, 0, keep, nullptr));
+        QVERIFY(kept("-route|10.0.1.0/24|10.0.23.1"));
+        picture(*dialog, "device-manual");
+        table->selectRow(2);
+        QVERIFY(edit->isEnabled() && drop->isEnabled());
+        fillRoute("", "default", "10.0.23.1");
+        QTest::mouseClick(edit, Qt::LeftButton);
+        QTRY_VERIFY(table->rowCount() == 5 && table->item(4, 0)->text().startsWith("0.0.0.0/0"));
+        table->selectRow(4);
+        QTest::mouseClick(drop, Qt::LeftButton);
+        QTRY_COMPARE(table->rowCount(), 4);
+        QTRY_VERIFY(!kept("-route|default") && !kept("-route|10.0.1.0/24|10.0.23.1") && kept("# Three routers in a row."));
+        QTest::qWait(1500); /* the window stays open, although the file has changed */
+        QVERIFY(dialog && dialog->isVisible());
+        dialog->choose("test1"); /* no routes can be set there, nor at Router 1 for another tool */
+        QTRY_COMPARE(table->rowCount(), 2);
+        QVERIFY(!add->isVisible());
+
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "deleteNet")->isEnabled(), 15000);
+        answer(QMessageBox::Yes, &said);
+        find<QAction>(w, "deleteNet")->trigger();
+        QTRY_VERIFY(!page->selected());
     }
 
     /* The program opens on the page where it was closed. */

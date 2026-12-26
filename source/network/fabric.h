@@ -116,6 +116,12 @@ void mcf_fabric_forget(mcf_fabric *f, int device);
 /* As mcf_routing_list. */
 int mcf_fabric_routes(const mcf_fabric *f, int device, mcf_route_entry *out);
 
+/* The routes that were set by hand, which count only with routing=manual. Changing them has
+ * an effect at once. Adding one to the same network replaces it. They return what is wrong, or NULL. */
+const mcf_manual_routes *mcf_fabric_manual(const mcf_fabric *f);
+const char *mcf_fabric_add_route(mcf_fabric *f, const mcf_manual_route *r);
+const char *mcf_fabric_remove_route(mcf_fabric *f, int device, uint32_t network, uint32_t mask);
+
 /* Finds a host's address, its network's mask, and an address there that nobody is
  * known to use: *spare if that is still so. Returns 0 if there is none yet. */
 int mcf_fabric_neighborhood(const mcf_fabric *f, int iface, uint32_t *ip, uint32_t *mask,

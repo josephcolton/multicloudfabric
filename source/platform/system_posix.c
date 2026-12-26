@@ -45,6 +45,8 @@ int mcf_rename(const char *from, const char *to)
     return link(from, to) == 0 && unlink(from) == 0;
 }
 
+int mcf_replace_file(const char *from, const char *to) { return rename(from, to) == 0; }
+
 int mcf_list_dir(const char *path, void (*visit)(const char *, void *), void *context)
 {
     DIR *d = opendir(path);

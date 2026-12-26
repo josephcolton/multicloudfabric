@@ -77,6 +77,13 @@ static const char usage[] =
     "                              the same between two regions of a cloud, both ways\n"
     "  path oneway NETWORK REGION REGION CHANGE...\n"
     "                              the same, only from the first to the second\n";
+static const char route_usage[] =
+    "  route add NETWORK ROUTER TO NEXT\n"
+    "                              set a route by hand, where the network has manual routing:\n"
+    "                              TO is a network such as 10.0.2.0/24, or 'default', and NEXT\n"
+    "                              the address of the next router\n"
+    "  route remove NETWORK ROUTER TO\n"
+    "  route keep NETWORK          keep the routes for the next time the network starts\n";
 static const char more_usage[] = /* a compiler need not take longer strings */
     "  egress show NETWORK         show what the traffic that left cost so far\n"
     "  egress set NETWORK INTERFACE TO PRICE\n"
@@ -612,6 +619,17 @@ static int traffic_command(int argc, char **argv)
     return usage_error("unknown or incomplete 'traffic' command: ", argc ? argv[0] : "");
 }
 
+static int route_command(int argc, char **argv)
+{
+    if (argc == 5 && !strcmp(argv[0], "add"))
+        return finish(request(argv[1], "route|add", argv + 2, 3, NULL), "", "");
+    if (argc == 4 && !strcmp(argv[0], "remove"))
+        return finish(request(argv[1], "route|remove", argv + 2, 2, NULL), "", "");
+    if (argc == 2 && !strcmp(argv[0], "keep"))
+        return finish(mcf_lab_keep_routes(&manager, argv[1]), "Kept the routes of '%s'.\n", argv[1]);
+    return usage_error("unknown or incomplete 'route' command: ", argc ? argv[0] : "");
+}
+
 static int path_command(int argc, char **argv)
 {
     if (argc >= 5 && !strcmp(argv[0], "set"))
@@ -730,9 +748,10 @@ static void print_route(void *context, char *line)
     (void)context;
     if (!strncmp(line, "routing|", 8))
         printf("%-19s %-16s %-10s %-5s %s\n", "NETWORK", "NEXT HOP", "INTERFACE", "HOPS",
-               !strcmp(line + 8, "latency") ? "LATENCY" : !strcmp(line + 8, "throughput") ? "THROUGHPUT" : "");
+               !strcmp(line + 8, "manual") ? "SET BY" : !strcmp(line + 8, "latency") ? "LATENCY" : !strcmp(line + 8, "throughput") ? "THROUGHPUT" : "");
     else if (split(line, p, 6))
-        printf("%-19s %-16s %-10s %-5s %s\n", p[1], p[2], p[3], p[4], strcmp(p[5], "-") != 0 ? p[5] : "");
+        printf("%-19s %-16s %-10s %-5s %s\n", p[1], p[2], p[3], p[4], !strcmp(p[5], "-") ? "" : !strcmp(p[5], "manual") ? "hand" :
+               !strcmp(p[5], "unusable") ? "hand, but its interface is cut off" : p[5]);
 }
 
 static void print_learned(void *context, char *line)
@@ -771,7 +790,7 @@ static int check_topology(const char *file)
             continue; /* shown from the host's side */
         if (!titled++)
             printf("%s\nRoutes: %s\n\n", t->name, t->routing == MCF_BY_LATENCY ? "least delay" :
-                   t->routing == MCF_BY_THROUGHPUT ? "most bandwidth" : "fewest hops");
+                   t->routing == MCF_BY_THROUGHPUT ? "most bandwidth" : t->routing == MCF_MANUAL ? "set by hand" : "fewest hops");
         if (x->wildcard)
             continue;
         printf("%-7s %s%s%s", kinds[d->type], d->name, region ? "" : ".", region ? "" : x->name);
@@ -922,6 +941,7 @@ int main(int argc, char **argv)
     }
     if (first >= argc || !strcmp(argv[first], "help") || !strcmp(argv[first], "--help")) {
         fputs(usage, first >= argc ? stderr : stdout);
+        fputs(route_usage, first >= argc ? stderr : stdout);
         fputs(more_usage, first >= argc ? stderr : stdout);
         return first >= argc ? 2 : 0;
     }
@@ -942,6 +962,8 @@ int main(int argc, char **argv)
         result = net_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "link"))
         result = link_command(argc - first - 1, argv + first + 1);
+    else if (!strcmp(argv[first], "route"))
+        result = route_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "path"))
         result = path_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "egress"))

@@ -11,6 +11,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QTableWidget>
@@ -23,6 +24,7 @@
 #include "gui/network_page.h"
 #include "gui/cloud_catalog.h"
 #include "gui/region_table.h"
+#include "gui/route_form.h"
 #include "gui/traffic_panel.h"
 
 enum { ToolIconSize = 48, DeviceIconSize = 40, ReadMs = 1000 };
@@ -269,6 +271,7 @@ QWidget *DeviceDialog::makeTable()
     table->setObjectName("table");
     table->setEditTriggers(QTableWidget::NoEditTriggers);
     table->setSelectionBehavior(QTableWidget::SelectRows);
+    table->setSelectionMode(QTableWidget::SingleSelection);
     table->setAlternatingRowColors(true);
     table->verticalHeader()->hide();
     table->horizontalHeader()->setHighlightSections(false);
@@ -281,7 +284,27 @@ QWidget *DeviceDialog::makeTable()
     clear->setToolTip(tr("Empty the table, to watch it fill again"));
     connect(clear, &QPushButton::clicked, this, &DeviceDialog::clearTable);
     auto *row = new QHBoxLayout;
+    const auto button = [this](const QString &text, const char *name, auto then) {
+        auto *b = new QPushButton(text);
+        b->setObjectName(name);
+        b->setAutoDefault(false);
+        connect(b, &QPushButton::clicked, this, then);
+        return b;
+    };
+    addRoute = button(tr("&Add a route..."), "addRoute", [this] { editRoute(-1); });
+    changeRoute = button(tr("C&hange..."), "changeRoute", [this] { editRoute(chosenRoute()); });
+    dropRoute = button(tr("Re&move"), "dropRoute", [this] {
+        if (const int r = chosenRoute(); r >= 0)
+            changeRoutes({QStringList({"route", "remove", name(), shownRoutes[r][0]}).join('|')});
+    });
+    connect(table, &QTableWidget::itemSelectionChanged, this, &DeviceDialog::showRouteButtons);
+    connect(table, &QTableWidget::cellDoubleClicked, this, [this] {
+        if (chosenRoute() >= 0)
+            editRoute(chosenRoute());
+    });
     row->addWidget(state, 1);
+    for (QPushButton *b : {addRoute, changeRoute, dropRoute})
+        row->addWidget(b);
     row->addWidget(clear);
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -459,14 +482,72 @@ void DeviceDialog::showTool()
     table->setRowCount(0);
     table->setColumnCount(0);
     state->clear();
+    shownRoutes.clear();
+    complaint.clear();
     clear->setVisible(tool != Tool::Routes);
-    about->setText(tool == Tool::Routes ? tr("Where this device sends packets for each network.") :
+    for (QPushButton *b : {addRoute, changeRoute, dropRoute})
+        b->setVisible(routesByHand());
+    showRouteButtons();
+    about->setText(routesByHand() ? tr("Where this router sends packets for each network. Add a route for every network that it is not linked to.") :
+                   tool == Tool::Routes ? tr("Where this device sends packets for each network.") :
                    tool == Tool::Arp ? tr("The MAC address for each IP address nearby. Ping something to add to it.") :
                                        tr("Which MAC address is at each port. The switch learns this from passing traffic."));
     pages->setCurrentWidget(tablePage);
-    if (tool != Tool::Routes) /* routes do not change while the network runs */
-        timer.start();
+    timer.start();
     readTable();
+}
+
+/* --- Routes that are set by hand --------------------------------------------------- */
+
+bool DeviceDialog::routesByHand() const
+{
+    const mcf_device *d = current();
+    return tool == Tool::Routes && d && d->type == MCF_ROUTER && topology->routing == MCF_MANUAL;
+}
+
+int DeviceDialog::chosenRoute() const
+{
+    const int row = table->selectedItems().isEmpty() ? -1 : table->currentRow();
+    return routesByHand() && row >= 0 && row < shownRoutes.size() && !shownRoutes[row].isEmpty() ? row : -1;
+}
+
+void DeviceDialog::showRouteButtons()
+{
+    addRoute->setEnabled(net.running);
+    changeRoute->setEnabled(net.running && chosenRoute() >= 0);
+    dropRoute->setEnabled(net.running && chosenRoute() >= 0);
+}
+
+void DeviceDialog::editRoute(int row)
+{
+    const QString router = name();
+    QStringList words = shownRoutes.value(row), taken;
+    const QString before = words.value(0);
+    for (int i = 0; i < shownRoutes.size(); i++)
+        if (i != row && !shownRoutes[i].isEmpty())
+            taken.append(shownRoutes[i][0]);
+    const QSharedPointer<const mcf_topology> t = topology;
+    const QPointer<DeviceDialog> self(this);
+    if (!askRoute(this, *t, router, taken, &words) || !self || router != name())
+        return;
+    QStringList requests{QStringList({"route", "add", router, words[0], words[1]}).join('|')};
+    if (!before.isEmpty() && before != words[0])
+        requests.append(QStringList({"route", "remove", router, before}).join('|'));
+    changeRoutes(requests);
+}
+
+static const char *const keepRoutes = "keep"; /* not a request, but what follows them */
+
+void DeviceDialog::changeRoutes(const QStringList &requests)
+{
+    asked++; /* an answer on its way is from before */
+    reading = true;
+    complaint.clear();
+    askAll(requests + QStringList(keepRoutes), [this](const QStringList &, const QString &error) {
+        reading = false;
+        complaint = error;
+        readTable();
+    });
 }
 
 int DeviceDialog::addressOwner(const QString &address) const
@@ -502,7 +583,10 @@ void DeviceDialog::askAll(const QStringList &requests, const std::function<void(
     watcher->setFuture(QtConcurrent::run([m = manager, id = net.id, requests]() mutable {
         Answer a;
         for (const QString &request : requests)
-            if (a.error.isEmpty() && !mcf_lab_request(&m, id.toUtf8().constData(), request.toUtf8().constData(), keepLine, &a.lines))
+            if (a.error.isEmpty() && request == keepRoutes) {
+                if (!mcf_lab_keep_routes(&m, id.toUtf8().constData()))
+                    a.error = QString::fromUtf8(m.message);
+            } else if (a.error.isEmpty() && !mcf_lab_request(&m, id.toUtf8().constData(), request.toUtf8().constData(), keepLine, &a.lines))
                 a.error = QString::fromUtf8(m.message);
         return a;
     }));
@@ -607,6 +691,7 @@ void DeviceDialog::fillTable(const QStringList &lines)
     QStringList titles;
     QList<QStringList> rows;
     QList<int> owners; /* the interface that each row leads to, or -1 */
+    const QList<QStringList> before = std::exchange(shownRoutes, {});
     QString by = tool == Tool::Routes ? lines.value(0).section('|', 1) : QString();
     if (tool == Tool::Routes) {
         titles = {tr("Network"), tr("Next hop"), tr("Interface"), tr("Hop count")};
@@ -614,6 +699,8 @@ void DeviceDialog::fillTable(const QStringList &lines)
             titles.append(tr("Latency"));
         if (by == "throughput")
             titles.append(tr("Throughput"));
+        if (by == "manual")
+            titles[3] = tr("Set by");
     } else if (tool == Tool::Arp) {
         titles = {tr("IP address"), tr("MAC address"), tr("Device"), tr("Interface"), tr("Last heard")};
     } else {
@@ -628,7 +715,12 @@ void DeviceDialog::fillTable(const QStringList &lines)
             QString via = p[2] == "direct" ? tr("(directly connected)") : p[2] == "internet" ? tr("(the internet)") :
                           owner < 0 ? p[2] : QString("%1 (%2)").arg(p[2], text(topology->devices[topology->ifaces[owner].device].label));
             QString to = p[1] == "0.0.0.0/0" ? tr("0.0.0.0/0 (everything else)") : p[1];
-            rows.append(titles.size() == 5 ? QStringList{to, via, p[3], p[4], p[5]} : QStringList{to, via, p[3], p[4]});
+            const bool set = p[5] == "manual" || p[5] == "unusable";
+            shownRoutes.append(set ? QStringList{p[1] == "0.0.0.0/0" ? QString("default") : p[1], p[2]} : QStringList());
+            if (by == "manual")
+                rows.append({to, via, p[3], p[5] == "unusable" ? tr("You, but it is cut off") : set ? tr("You") : tr("Automatic")});
+            else
+                rows.append(titles.size() == 5 ? QStringList{to, via, p[3], p[4], p[5]} : QStringList{to, via, p[3], p[4]});
             owners.append(owner);
             continue;
         }
@@ -660,7 +752,12 @@ void DeviceDialog::fillTable(const QStringList &lines)
         }
     for (int c = 0; c < titles.size(); c++)
         table->horizontalHeader()->setSectionResizeMode(c, c == iconAt ? QHeaderView::Stretch : QHeaderView::ResizeToContents);
-    state->setText(tool == Tool::Routes ? (by == "latency" ? tr("This network chooses the way with the lowest latency.") :
+    if (shownRoutes != before) /* another one may be in the chosen row */
+        table->clearSelection();
+    showRouteButtons();
+    state->setText(tool == Tool::Routes && !complaint.isEmpty() ? complaint :
+                   tool == Tool::Routes ? (by == "manual" ? tr("Routes are set by hand in this network. They are kept when it is turned off.") :
+                                           by == "latency" ? tr("This network chooses the way with the lowest latency.") :
                                            by == "throughput" ? tr("This network chooses the way with the highest throughput.") :
                                                                 tr("This network chooses the way with the lowest hop count.")) :
                    !rows.isEmpty() ? QString() :

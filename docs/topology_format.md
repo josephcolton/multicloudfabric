@@ -24,6 +24,7 @@ A topology file describes devices and how they are connected. It is plain text, 
 | `version=1` | Format version. Required. |
 | `name=` | Display name. |
 | `routing=hops`, `routing=latency` or `routing=throughput` | How connected routers choose the way, for the whole network. Default: `hops`. See [Routing](#routing). |
+| `routing=manual` | Routers know only their own networks and the routes in the file. See [Manual routes](#manual-routes). |
 | `reroute=5s` or `reroute=off` | How long routers take to notice that a link or device failed, or works again. Default: `1s`. At most 600 seconds. See [Failures](#failures). |
 | `mtu=1400` | The MTU of every link and backbone path that does not set its own, from 576 to 9000. Default: 1500. See [MTU](#mtu). |
 
@@ -280,6 +281,42 @@ Routers can be linked to each other, directly or through a switch. Each end need
 - If several routers have `nat`, each uses its own, and other routers use the nearest one, by the same rule.
 - A router that can reach the internet through another one also gives out its own address as the DNS server. The queries it forwards do not cross the lab's links, so their delays do not apply to DNS.
 
+#### Manual routes
+
+With `routing=manual`, each router knows only the networks that it is linked to. All others need a `-route` line below the router, with the network and the address of the next router:
+
+```text
+[global]
+version=1
+routing=manual
+
+[routers]
+r1|Router 1
+-iface|int1|address=10.0.1.1/24
+-iface|int2|address=10.0.12.1/30
+-route|10.0.2.0/24|10.0.12.2
+-route|default|10.0.12.2
+```
+
+- `default` is for every network that no other route fits. If several routes fit, the one to the smallest network counts.
+- The next router's address must be on one of the router's own networks. It can also be a virtual machine that passes on packets.
+- Answers need a way back. If a router on the way does not know the network that a ping came from, the ping gets no answer.
+- Wrong routes are allowed. If routers send a packet in a circle, it is dropped after 64 routers at most, and `net trace` shows the circle.
+- A router with `nat` uses the internet for everything that it has no route for, like a home router. Other routers need a default route that leads to it.
+- Routers do not look for another way when something [fails](#failures). But if a router's own cable is out, it does not use the routes through that, and a route to a larger network can take their place.
+- With other settings of `routing=`, the `-route` lines are kept but not used.
+
+While the network runs, routes can be changed at once. The graphical program keeps the changes in its copy of the file, and `route keep` does so from scripts:
+
+```text
+mcfabric-cli route add missing-route r3 10.0.1.0/24 10.0.23.1
+mcfabric-cli route remove missing-route r3 10.0.1.0/24
+mcfabric-cli route keep missing-route
+mcfabric-cli net routes missing-route r3
+```
+
+#### Limits
+
 Version 1 has these limits, and reports an error when a file breaks one:
 
 - A backbone cannot be connected to a router.
@@ -298,7 +335,7 @@ mcfabric-cli net power three-routers r2 off
 ```
 
 - Until the time in `reroute=` has passed, routers do not know about it, and packets that go there are lost. Then all of them change to the best ways that are left. A repair takes as long to be noticed. Real routers need from much less than a second to a minute, depending on their routing protocol and its settings. This one time stands for all of that.
-- With `reroute=off`, routers never change their ways, like routers that only have static routes.
+- With `reroute=off`, routers never change their ways.
 - If no way is left, routers answer that the network cannot be reached.
 - The network between two routers whose link is down cannot be reached at all, and neither can the addresses that they have there.
 - A device that was turned off has forgotten its ARP or MAC address table when it is turned on again.

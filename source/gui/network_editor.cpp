@@ -36,6 +36,7 @@
 #include "gui/link_form.h"
 #include "gui/networks.h"
 #include "gui/region_table.h"
+#include "gui/route_form.h"
 #include "gui/traffic_forms.h"
 
 enum { GRID = 10, UNDO_STEPS = 200, IconSize = 28 };
@@ -463,6 +464,7 @@ void NetworkEditor::change(const std::function<void(Design &)> &how)
     Design before = design;
     how(design);
     design.tidyEvents();
+    design.tidyRoutes();
     if (design.text() == before.text())
         return;
     done.append(before);
@@ -731,14 +733,34 @@ QWidget *NetworkEditor::networkPanel()
     }));
     auto *routing = new QComboBox;
     routing->setObjectName("routing");
-    routing->addItems({tr("Hop Count"), tr("Latency"), tr("Throughput")}); /* as in mcf_routing_mode */
+    routing->addItems({tr("Hop Count"), tr("Latency"), tr("Throughput"), tr("Manual")}); /* as in mcf_routing_mode */
     routing->setCurrentIndex(design.routing);
-    routing->setToolTip(tr("How routers choose the way when there are several"));
+    routing->setToolTip(tr("How routers find the way to other networks"));
     connect(routing, &QComboBox::activated, this, [this](int i) { change([i](Design &d) { d.routing = mcf_routing_mode(i); }); });
     form->addRow(tr("Routing:"), routing);
     form->addRow(hint(design.routing == MCF_BY_LATENCY ? tr("Routers prefer the way with the least delay in total.") :
                       design.routing == MCF_BY_THROUGHPUT ? tr("Routers prefer the way whose slowest link has the most bandwidth.") :
+                      design.routing == MCF_MANUAL ? tr("Routers do not find any way by themselves. Click a router to set its routes.") :
                                                             tr("Routers prefer the way with the fewest routers.")));
+    if (design.routing == MCF_MANUAL) {
+        auto *fill = new QPushButton(tr("Fill in all routes")), *none = new QPushButton(tr("Remove all routes"));
+        fill->setObjectName("fillRoutes");
+        fill->setToolTip(tr("Set every route that is needed, by the way with the fewest routers"));
+        none->setObjectName("clearRoutes");
+        none->setEnabled(!design.routes.isEmpty());
+        connect(fill, &QPushButton::clicked, this, [this] {
+            auto t = QSharedPointer<mcf_topology>::create();
+            if (mcf_topology_parse(t.data(), design.text().constData()))
+                change([&](Design &d) { d.fillRoutes(*t); });
+        }, Qt::QueuedConnection);
+        connect(none, &QPushButton::clicked, this, [this] { change([](Design &d) { d.routes.clear(); }); }, Qt::QueuedConnection);
+        auto *row = new QHBoxLayout;
+        for (QPushButton *b : {fill, none}) {
+            b->setAutoDefault(false);
+            row->addWidget(b);
+        }
+        form->addRow(row);
+    }
     auto *reroute = new QDoubleSpinBox;
     reroute->setObjectName("reroute");
     reroute->setDecimals(1);
@@ -896,6 +918,8 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
 
     if (d.type == MCF_TEST)
         trafficBoxes(d, layout);
+    if (d.type == MCF_ROUTER && design.routing == MCF_MANUAL)
+        routeBoxes(d, layout);
 
     for (const Design::Iface &i : d.ifaces)
         if (i.nat) {
@@ -1027,6 +1051,68 @@ QWidget *NetworkEditor::cloudPanel(const Design::Device &d)
     layout->addWidget(table);
     layout->addStretch();
     return w;
+}
+
+/* The routes that were set for a router, each in a box. */
+void NetworkEditor::routeBoxes(const Design::Device &d, QVBoxLayout *layout)
+{
+    const int router = d.id;
+    layout->addWidget(heading(tr("Routes")));
+    int count = 0;
+    for (int n = 0; n < design.routes.size(); n++) {
+        const Design::Route &r = design.routes[n];
+        if (r.router != router)
+            continue;
+        const QStringList words = design.routeWords(r);
+        const Design::Device *next = design.find(r.via.device);
+        const QString name = "route-" + words[0], key = QString("%1/%2").arg(router).arg(name);
+        auto *box = new Section(tr("%1 through %2").arg(words[0] == "default" ? tr("Everything else") : words[0], next ? next->label : words[1]),
+                                name, opened.value(key, false));
+        connect(box->header, &QToolButton::toggled, this, [=, this](bool on) { opened[key] = on; });
+        box->form->addRow(hint(tr("Next router: %1").arg(words[1])));
+        auto *edit = new QPushButton(tr("Change...")), *drop = new QPushButton(tr("Remove"));
+        edit->setObjectName("change-" + name);
+        drop->setObjectName("drop-" + name);
+        connect(edit, &QPushButton::clicked, this, [=, this] { editRoute(router, n); }, Qt::QueuedConnection);
+        connect(drop, &QPushButton::clicked, this, [=, this] { change([n](Design &x) { x.routes.removeAt(n); }); }, Qt::QueuedConnection);
+        auto *row = new QHBoxLayout;
+        for (QPushButton *b : {edit, drop}) {
+            b->setAutoDefault(false);
+            row->addWidget(b);
+        }
+        box->form->addRow(row);
+        layout->addWidget(box);
+        count++;
+    }
+    if (!count)
+        layout->addWidget(hint(tr("None yet. This router knows only the networks that it is linked to.")));
+    auto *add = new QPushButton(tr("Add a route..."));
+    add->setObjectName("addRoute");
+    add->setAutoDefault(false);
+    connect(add, &QPushButton::clicked, this, [=, this] { editRoute(router, -1); }, Qt::QueuedConnection);
+    layout->addWidget(add, 0, Qt::AlignLeft);
+}
+
+void NetworkEditor::editRoute(int router, int at)
+{
+    auto t = QSharedPointer<mcf_topology>::create();
+    if (!mcf_topology_parse(t.data(), design.text().constData())) {
+        say(tr("First correct the mistake: %1").arg(design.problem()));
+        return;
+    }
+    QStringList words = at >= 0 ? design.routeWords(design.routes[at]) : QStringList(), taken;
+    for (int i = 0; i < design.routes.size(); i++)
+        if (i != at && design.routes[i].router == router)
+            taken.append(design.routeWords(design.routes[i])[0]);
+    if (!askRoute(this, *t, design.find(router)->name, taken, &words))
+        return;
+    change([&](Design &x) {
+        const Design::Route r = x.route(router, words);
+        if (at >= 0)
+            x.routes[at] = r;
+        else
+            x.routes.append(r);
+    });
 }
 
 /* What a test host sends, and where it listens, each in a box. */

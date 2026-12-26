@@ -464,7 +464,7 @@ static const char *say_learned(const char *name, int arp)
 /* A routing table, after a line that says what routes are chosen by. */
 static const char *say_routes(const char *name)
 {
-    static mcf_route_entry table[MCF_MAX_IFACES + 1];
+    static mcf_route_entry table[MCF_ROUTE_ROWS];
     char line[256], network[16], via[16], hops[16], measure[40];
     int device = find_device(name), mode = topology->routing;
     if (device < 0)
@@ -484,7 +484,9 @@ static const char *say_routes(const char *name)
         mcf_format_ip(network, e->network);
         mcf_format_ip(via, e->way.via);
         snprintf(hops, sizeof hops, e->hops < 0 ? "-" : "%d", e->hops);
-        if (mode == MCF_BY_HOPS || e->direct || e->hops < 0 || e->way.iface < 0)
+        if (mode == MCF_MANUAL)
+            snprintf(measure, sizeof measure, e->unusable ? "unusable" : e->manual ? "manual" : "-");
+        else if (mode == MCF_BY_HOPS || e->direct || e->hops < 0 || e->way.iface < 0)
             snprintf(measure, sizeof measure, "-");
         else if (mode == MCF_BY_LATENCY)
             snprintf(measure, sizeof measure, "%g ms", (double)e->delay_us / 1000);
@@ -498,6 +500,41 @@ static const char *say_routes(const char *name)
         say(line);
     }
     return NULL;
+}
+
+/* route, route|add|r1|10.0.2.0/24|10.0.12.2, or route|remove|r1|10.0.2.0/24. */
+static const char *route_request(char **word, int count)
+{
+    char line[160], to[24], via[16];
+    if (count == 0) {
+        const mcf_manual_routes *all = mcf_fabric_manual(fabric);
+        for (int i = 0; i < all->count; i++) {
+            mcf_format_subnet(to, all->list[i].network, all->list[i].mask);
+            mcf_format_ip(via, all->list[i].via);
+            snprintf(line, sizeof line, "manual|%s|%s|%s\n", topology->devices[all->list[i].device].name, to, via);
+            say(line);
+        }
+        return NULL;
+    }
+    if (count < 3)
+        return "unknown request";
+    const int device = find_device(word[1]);
+    if (device < 0 || topology->devices[device].type != MCF_ROUTER)
+        return "there is no router of that name";
+    if (topology->routing != MCF_MANUAL)
+        return "the routers of this network find their routes themselves; choose manual routing in the editor, or "
+               "write routing=manual in its topology file";
+    if (!strcmp(word[0], "add")) {
+        mcf_manual_route r;
+        const char *wrong = mcf_route_read(topology, &r, device, word + 2, count - 2);
+        return wrong ? wrong : mcf_fabric_add_route(fabric, &r);
+    }
+    uint32_t network = 0, mask = 0;
+    if (count != 3 || strcmp(word[0], "remove") != 0)
+        return "unknown request";
+    if (strcmp(word[2], "default") != 0 && !mcf_read_subnet(word[2], &network, &mask))
+        return "a route leads to a network such as 10.0.2.0/24, or to 'default'";
+    return mcf_fabric_remove_route(fabric, device, network, mask);
 }
 
 /* Describes one direction of a link or path. 'cost' is that of its traffic, or -1. */
@@ -882,6 +919,8 @@ static const char *obey(char **word, int count)
         return power(word[1], word[2]);
     } else if (!strcmp(word[0], "events")) {
         return events_request(word + 1, count - 1);
+    } else if (!strcmp(word[0], "route")) {
+        return route_request(word + 1, count - 1);
     } else if (!strcmp(word[0], "egress")) {
         return egress_request(word + 1, count - 1);
     } else if (!strcmp(word[0], "traffic")) {

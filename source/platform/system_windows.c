@@ -58,6 +58,7 @@ int mcf_remove_dir(const char *path)
 }
 
 int mcf_rename(const char *from, const char *to) { return MoveFileExA(from, to, 0) != 0; }
+int mcf_replace_file(const char *from, const char *to) { return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) != 0; }
 
 int mcf_make_read_only(const char *path)
 {

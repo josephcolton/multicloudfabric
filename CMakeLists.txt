@@ -106,6 +106,7 @@ if(MCF_GUI)
     source/gui/new_network_dialog.cpp
     source/gui/new_vm_dialog.cpp
     source/gui/region_table.cpp
+    source/gui/route_form.cpp
     source/gui/stats_page.cpp
     source/gui/traffic_forms.cpp
     source/gui/traffic_panel.cpp
@@ -134,10 +135,11 @@ if(MCF_GUI)
   target_link_libraries(test-gui PRIVATE Qt6::Test)
   target_compile_definitions(test-gui PRIVATE EXAMPLES="${CMAKE_SOURCE_DIR}/docs/examples")
   add_dependencies(test-gui mcfabric-gui mcfabricd) # both programs copy the same libraries
-  # Two halves that can run at the same time. Both need the VM that newVmForm makes.
+  # Parts that can run at the same time. The first two need the VM that newVmForm makes.
   add_test(NAME gui_network COMMAND test-gui - newVmForm network)
-  add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library traffic egress cloud failures events rememberPage)
-  set_tests_properties(gui_network gui_forms PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
+  add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library traffic egress rememberPage)
+  add_test(NAME gui_live COMMAND test-gui - cloud failures events routes)
+  set_tests_properties(gui_network gui_forms gui_live PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
   foreach(program mcfabric-gui test-gui)
     target_link_libraries(${program} PRIVATE mcfabric-ui)
     target_compile_options(${program} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${gui_warnings}>")

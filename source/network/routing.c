@@ -18,6 +18,7 @@ struct mcf_routing {
     path *next;         /* [from][to], of routers that share a LAN */
     path *best;         /* [to][from], where 'to' is a LAN as in mcf_iface.lan, or the internet */
     uint8_t cut[MCF_MAX_LINKS];
+    const mcf_manual_routes *manual;
 };
 
 static int better(quality a, quality b)
@@ -29,6 +30,9 @@ static quality join(quality a, quality b)
 {
     return (quality){a.width < b.width ? a.width : b.width, a.cost + b.cost};
 }
+
+/* Whether this device is a router that knows only its own networks and what it was told. */
+static int is_manual(const mcf_routing *r, int device) { return r->t->routing == MCF_MANUAL && r->number[device] >= 0; }
 
 static quality of_link(const mcf_topology *t, int link)
 {
@@ -43,6 +47,99 @@ static int usable(const mcf_routing *r, int i)
     const mcf_iface *x = &t->ifaces[i];
     return x->address && x->link >= 0 && !r->cut[x->link] && t->devices[x->device].type == MCF_ROUTER;
 }
+
+/* --- Manual routes ---------------------------------------------------------- */
+
+/* The interface that a manual route uses, or -1 if that is cut off. */
+static int leaves_at(const mcf_routing *r, const mcf_manual_route *m)
+{
+    const int i = mcf_topology_toward(r->t, m->device, m->via);
+    return i >= 0 && usable(r, i) ? i : -1;
+}
+
+/* The smallest network with this address counts, and between equals the router's own. */
+static mcf_route look_up(const mcf_routing *r, int device, uint32_t ip)
+{
+    const mcf_topology *t = r->t;
+    mcf_route way = {-1, 0};
+    uint32_t mask = 0;
+    for (int i = 0; i < t->iface_count; i++) {
+        const mcf_iface *x = &t->ifaces[i];
+        if (x->device == device && usable(r, i) && !((x->address ^ ip) & x->mask) && x->mask > mask) {
+            way = (mcf_route){i, ip};
+            mask = x->mask;
+        }
+    }
+    for (int i = 0; i < r->manual->count; i++) {
+        const mcf_manual_route *m = &r->manual->list[i];
+        if (m->device != device || (m->network ^ ip) & m->mask || (way.iface >= 0 && m->mask <= mask))
+            continue;
+        const int out = leaves_at(r, m);
+        if (out >= 0) {
+            way = (mcf_route){out, m->via};
+            mask = m->mask;
+        }
+    }
+    return way;
+}
+
+static const mcf_manual_route *default_route(const mcf_routing *r, int device)
+{
+    for (int i = 0; i < r->manual->count; i++) {
+        const mcf_manual_route *m = &r->manual->list[i];
+        if (m->device == device && !m->mask && leaves_at(r, m) >= 0)
+            return m;
+    }
+    return NULL;
+}
+
+static int has_internet(const mcf_topology *t, int device)
+{
+    for (int i = 0; i < t->iface_count; i++)
+        if (t->ifaces[i].device == device && t->ifaces[i].nat)
+            return 1;
+    return 0;
+}
+
+/* Follows the default routes to a router whose own one is the internet. */
+static int look_up_exit(const mcf_routing *r, int device, mcf_route *way)
+{
+    const mcf_topology *t = r->t;
+    *way = (mcf_route){-1, 0};
+    for (int at = device, steps = 0; steps <= r->count; steps++) {
+        const mcf_manual_route *m = default_route(r, at);
+        if (!m)
+            return has_internet(t, at) ? at : -1;
+        const int out = leaves_at(r, m);
+        if (at == device && !steps)
+            *way = (mcf_route){out, m->via};
+        int next = -1;
+        for (int i = 0; i < t->iface_count; i++)
+            if (usable(r, i) && t->ifaces[i].lan == t->ifaces[out].lan && t->ifaces[i].address == m->via)
+                next = t->ifaces[i].device;
+        if (next < 0)
+            return -1;
+        at = next;
+    }
+    return -1; /* they lead in a circle */
+}
+
+/* The routes themselves, after the router's own networks. */
+static int list_manual(const mcf_routing *r, int device, mcf_route_entry *out, int count)
+{
+    for (int i = 0; i < r->manual->count; i++) {
+        const mcf_manual_route *m = &r->manual->list[i];
+        if (m->device == device)
+            out[count++] = (mcf_route_entry){.network = m->network, .mask = m->mask, .hops = -1, .manual = 1,
+                                             .way = {mcf_topology_toward(r->t, device, m->via), m->via},
+                                             .unusable = leaves_at(r, m) < 0};
+    }
+    if (!default_route(r, device) && has_internet(r->t, device))
+        out[count++] = (mcf_route_entry){.way = {-1, 0}, .hops = -1};
+    return count;
+}
+
+/* --- Routes that routers find ------------------------------------------------- */
 
 /* The way from an interface to all others on its LAN. A LAN has no loops, so
  * there is only one to each. Those behind a cut link keep a width of 0. */
@@ -117,12 +214,13 @@ static void spread(const mcf_routing *r, path *best, char *done)
     }
 }
 
-mcf_routing *mcf_routing_new(const mcf_topology *t, const uint8_t *cut)
+mcf_routing *mcf_routing_new(const mcf_topology *t, const uint8_t *cut, const mcf_manual_routes *manual)
 {
     mcf_routing *r = calloc(1, sizeof *r);
     if (!r)
         return NULL;
     r->t = t;
+    r->manual = manual;
     if (cut)
         memcpy(r->cut, cut, (size_t)t->link_count);
     r->number = calloc((size_t)t->device_count + 1, sizeof *r->number);
@@ -174,6 +272,8 @@ mcf_route mcf_routing_find(const mcf_routing *r, int device, uint32_t ip)
     const mcf_topology *t = r->t;
     mcf_route none = {-1, 0};
     int lan = -1;
+    if (is_manual(r, device))
+        return look_up(r, device, ip);
     for (int i = 0; i < t->iface_count; i++) {
         const mcf_iface *x = &t->ifaces[i];
         if (x->link < 0 || !x->address || (x->address ^ ip) & x->mask)
@@ -207,6 +307,8 @@ int mcf_routing_exit(const mcf_routing *r, int device, mcf_route *way)
 {
     if (r->number[device] < 0)
         return -1;
+    if (is_manual(r, device))
+        return look_up_exit(r, device, way);
     const path *p = &r->best[r->t->iface_count * r->count + r->number[device]];
     if (p->exit >= 0)
         *way = p->way;
@@ -233,14 +335,15 @@ static int compare_routes(const void *a, const void *b)
         return x->mask ? -1 : 1;
     if (x->direct != y->direct)
         return x->direct ? -1 : 1;
-    return x->network < y->network ? -1 : x->network > y->network;
+    return x->network != y->network ? (x->network < y->network ? -1 : 1) : x->mask < y->mask ? -1 : x->mask > y->mask;
 }
 
 int mcf_routing_list(const mcf_routing *r, int device, mcf_route_entry *out)
 {
     const mcf_topology *t = r->t;
+    const int manual = is_manual(r, device);
     int count = 0, row = r->number[device];
-    for (int own = 1; own >= 0; own--)
+    for (int own = 1; own >= manual; own--)
         for (int i = 0; i < t->iface_count; i++) {
             const mcf_iface *x = &t->ifaces[i];
             int known = 0;
@@ -260,7 +363,9 @@ int mcf_routing_list(const mcf_routing *r, int device, mcf_route_entry *out)
                     out[count++] = describe(r, x, p);
             }
         }
-    if (row >= 0) {
+    if (manual) {
+        count = list_manual(r, device, out, count);
+    } else if (row >= 0) {
         const path *p = &r->best[t->iface_count * r->count + row];
         if (p->exit >= 0)
             out[count++] = describe(r, NULL, p);
@@ -272,4 +377,30 @@ int mcf_routing_list(const mcf_routing *r, int device, mcf_route_entry *out)
         }
     qsort(out, (size_t)count, sizeof *out, compare_routes);
     return count;
+}
+
+int mcf_routing_fill(const mcf_topology *t, mcf_manual_routes *out)
+{
+    mcf_topology *found = malloc(sizeof *found);
+    mcf_route_entry *row = malloc(MCF_ROUTE_ROWS * sizeof *row);
+    if (found) {
+        *found = *t;
+        found->routing = MCF_BY_HOPS;
+    }
+    mcf_routing *r = found && row ? mcf_routing_new(found, NULL, NULL) : NULL;
+    int ok = r != NULL;
+    out->count = 0;
+    for (int d = 0; r && d < t->device_count; d++)
+        for (int i = 0, count = t->devices[d].type == MCF_ROUTER ? mcf_routing_list(r, d, row) : 0; i < count; i++) {
+            if (row[i].direct || row[i].way.iface < 0)
+                continue;
+            if (out->count == MCF_MAX_ROUTES)
+                ok = 0;
+            else
+                out->list[out->count++] = (mcf_manual_route){d, row[i].network, row[i].mask, row[i].way.via};
+        }
+    mcf_routing_free(r);
+    free(found);
+    free(row);
+    return ok;
 }

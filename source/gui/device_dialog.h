@@ -72,6 +72,11 @@ private:
     void readTable();
     void fillTable(const QStringList &lines);
     void clearTable();
+    bool routesByHand() const; /* whether this is a router whose routes can be changed */
+    int chosenRoute() const;   /* a row of the table with a route that was set, or -1 */
+    void showRouteButtons();
+    void editRoute(int row);   /* or a new one if that is -1 */
+    void changeRoutes(const QStringList &requests); /* and keeps them */
     QString name() const; /* of the device, or of the interface of a host */
     const mcf_device *current() const;
     bool hasTraffic(const mcf_device *d) const;
@@ -99,7 +104,9 @@ private:
     void showRegions(const QStringList &lines);
     QTableWidget *table;
     QLabel *about, *state;
-    QPushButton *clear, *turnOn, *power;
+    QString complaint; /* why the last change of a route did not work */
+    QPushButton *clear, *turnOn, *power, *addRoute, *changeRoute, *dropRoute;
+    QList<QStringList> shownRoutes; /* the network and next router of each row, or nothing if nobody has set it */
     QLabel *failed; /* says that the device is turned off */
     void showPower();
     QTimer timer; /* reads a table that changes */

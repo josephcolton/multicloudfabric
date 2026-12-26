@@ -5,6 +5,18 @@
 
 #include <QFileInfo>
 
+/* The text of a topology file without the routes that were set by hand. */
+static QByteArray shapeOf(const QString &path)
+{
+    QFile file(path);
+    QByteArray shape;
+    if (file.open(QIODevice::ReadOnly))
+        while (!file.atEnd())
+            if (const QByteArray line = file.readLine(); !line.trimmed().startsWith("-route"))
+                shape += line;
+    return shape;
+}
+
 static void addName(const char *name, void *context)
 {
     static_cast<QStringList *>(context)->append(QString::fromUtf8(name));
@@ -46,11 +58,19 @@ QList<NetInfo> readNetworks(mcf_vm_manager manager, const QList<NetInfo> &before
         NetInfo net;
         net.id = name;
         net.modified = file.lastModified();
-        for (const NetInfo &old : before)
-            if (old.id == name && old.modified == net.modified) {
+        net.running = !busy.contains(name) && mcf_lab_running(&manager, id.constData());
+        for (const NetInfo &old : before) {
+            if (old.id != name)
+                continue;
+            const bool same = old.modified == net.modified;
+            net.shape = same ? old.shape : shapeOf(file.filePath());
+            if (same || (net.running && old.topology && old.shape == net.shape)) {
                 net.topology = old.topology;
                 net.error = old.error;
             }
+        }
+        if (net.shape.isEmpty())
+            net.shape = shapeOf(file.filePath());
         if (!net.topology && net.error.isEmpty()) {
             auto t = QSharedPointer<mcf_topology>::create();
             if (mcf_lab_load(&manager, id.constData(), t.data()))
@@ -58,10 +78,8 @@ QList<NetInfo> readNetworks(mcf_vm_manager manager, const QList<NetInfo> &before
             else
                 net.error = QString::fromUtf8(manager.message);
         }
-        if (!busy.contains(name) && mcf_lab_running(&manager, id.constData())) {
-            net.running = true;
+        if (net.running)
             net.answering = mcf_lab_request(&manager, id.constData(), "status", readHost, &net) != 0;
-        }
         networks.append(net);
     }
     return networks;
