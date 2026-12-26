@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #pragma once
 
+#include <QList>
 #include <QStringList>
+
+#include "gui/traffic_forms.h"
 
 extern "C" {
 #include "topology/topology.h"
@@ -9,6 +12,8 @@ extern "C" {
 
 class QWidget;
 
+/* The networks of all routers, such as "10.0.1.0/24 (Test Host 1)". */
+QList<FlowTarget> networkChoices(const mcf_topology &t);
 /* Asks for a route of a router. 'words' are its network, or "default", and the address of the
  * next router, or none for a new one. 'taken' are the networks that already have a route.
  * Returns false if it was cancelled. */

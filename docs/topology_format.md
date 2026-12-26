@@ -306,12 +306,12 @@ r1|Router 1
 - Routers do not look for another way when something [fails](#failures). But if a router's own cable is out, it does not use the routes through that, and a route to a larger network can take their place.
 - With other settings of `routing=`, the `-route` lines are kept but not used.
 
-While the network runs, routes can be changed at once. The graphical program keeps the changes in its copy of the file, and `route keep` does so from scripts:
+While the network runs, routes can be changed at once. The graphical program keeps the changes in its copy of the file, and `net keep` does so from scripts:
 
 ```text
 mcfabric-cli route add missing-route r3 10.0.1.0/24 10.0.23.1
 mcfabric-cli route remove missing-route r3 10.0.1.0/24
-mcfabric-cli route keep missing-route
+mcfabric-cli net keep missing-route
 mcfabric-cli net routes missing-route r3
 ```
 
@@ -324,6 +324,50 @@ Version 1 has these limits, and reports an error when a file breaks one:
 - Links must not form a loop.
 - Subnets of different networks must not overlap.
 - A router has at most one `nat` interface.
+
+### Firewalls
+
+A router can have a list of rules for the packets that come to it. Write them below the router:
+
+```text
+[routers]
+r1|Company Router
+-iface|office|address=10.0.1.1/24
+-iface|servers|address=10.0.2.1/24
+-rule|allow|any|web|tcp/80
+-rule|reject|10.0.1.0/24|internet|tcp/25
+-rule|allow|10.0.1.0/24|any|any
+-otherwise|block
+```
+
+A rule is `-rule|action|from|to|what`:
+
+| Field | Choices |
+|---|---|
+| Action | `allow`; `block`, which drops the packet silently; or `reject`, which also tells the sender |
+| From, to | `any`, `internet`, a device, an interface such as `client.int1`, an address, or a subnet |
+| What | `any`, `icmp`, `tcp`, `udp`, a port such as `tcp/80`, or ports such as `udp/5000-5010` |
+
+- The first rule that fits counts. `-otherwise|block` or `-otherwise|reject` is for packets that fit none. Without it, they are allowed.
+- A port is the one that a packet goes to.
+- `internet` is every address that is not on a network of the lab.
+- The firewall remembers what it let through. Answers to that pass, and so do error messages about it, as `traceroute` needs them. It forgets a TCP connection an hour after its last packet or 30 seconds after it was closed, and everything else after two minutes.
+- If answers take another way, past the firewall, it does not see the connection begin. It then judges the next packets like new ones.
+- Rules are for packets to other networks and for those to the router itself, such as pings and DNS queries. DHCP always works, and so do pings from the router itself.
+- Virtual machines ask their router for the addresses of names. If everything else is blocked, allow that with a rule such as `-rule|allow|any|r1|udp/53`, or the internet seems not to work.
+- Packets between devices on the same network do not pass a router, so its rules do not apply to them.
+- A host's name means the address that its virtual machine has now. Until that is known, the rule fits nothing.
+- Clouds have no firewall yet.
+
+While the network runs, rules can be changed at once, also for connections that are open. The graphical program keeps the changes. From scripts:
+
+```text
+mcfabric-cli firewall show firewall r1
+mcfabric-cli firewall add firewall r1 allow visitor web icmp        # or with a number at the end, for its place
+mcfabric-cli firewall remove firewall r1 3
+mcfabric-cli firewall otherwise firewall r1 reject
+mcfabric-cli net keep firewall
+```
 
 ### Failures
 
@@ -365,6 +409,7 @@ DHCP leases are tracked by MAC address, not by the client ID the guest sends. Cl
 ## Not in version 1
 
 - VLANs.
+- Firewalls of clouds.
 - Vegas and BBR for the TCP streams of test hosts.
 
 ## Still to be designed

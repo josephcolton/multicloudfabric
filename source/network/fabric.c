@@ -70,6 +70,7 @@ struct mcf_fabric {
     mcf_probe probe;
     mcf_traffic *traffic;
     mcf_book *egress;
+    mcf_firewall *firewall;
     mcf_relay *relay;
     assembly *assemblies[ASSEMBLIES]; /* made when needed */
     uint16_t next_id; /* for packets that are split */
@@ -378,6 +379,7 @@ static void send_tcp(mcf_fabric *f, int device, int iface, uint32_t source, int 
     mcf_ip_header(p, broadcast, f->t->ifaces[iface].mac, MCF_TCP, source, f->probe_to, length);
     mcf_put16(tcp + 16, mcf_checksum(mcf_sum((uint32_t)(MCF_TCP + length), p + 26, 8 + length)));
     p[22] = (uint8_t)(ttl + 1); /* routing it lowers this, and corrects the checksum */
+    mcf_firewall_sent(f->firewall, device, p, MCF_ETH + MCF_IP_HEADER + length, f->now);
     route(f, device, iface, p, MCF_ETH + MCF_IP_HEADER + length);
 }
 
@@ -788,6 +790,22 @@ static size_t check_packet(const uint8_t *p, size_t n)
     return MCF_ETH + total;
 }
 
+/* Whether a router lets a packet in, also one for itself. DHCP always works. */
+static int let_in(mcf_fabric *f, int device, int iface, const uint8_t *p, size_t n)
+{
+    const size_t l4 = MCF_ETH + (size_t)(p[14] & 15) * 4;
+    const uint32_t dest = mcf_get32(p + 30);
+    if (f->t->devices[device].type != MCF_ROUTER)
+        return 1;
+    if (p[23] == MCF_UDP && !(mcf_get16(p + 20) & 0x1FFF) && n >= l4 + 8 && mcf_get16(p + l4 + 2) == 67 &&
+        (dest == 0xFFFFFFFFu || own_address(f, device, dest)))
+        return 1;
+    const mcf_verdict verdict = mcf_firewall_judge(f->firewall, device, p, n, f->now);
+    if (verdict == MCF_REJECT)
+        send_error(f, device, iface, 3, 13, p, n);
+    return verdict == MCF_ALLOW;
+}
+
 static void router_frame(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
 {
     const mcf_iface *i = &f->t->ifaces[iface];
@@ -814,9 +832,10 @@ static void router_frame(mcf_fabric *f, int iface, const uint8_t *frame, size_t 
     if (is_test(f, i->device)) {
         if (for_me && dest == i->address && source && source >> 28 != 14)
             to_router(f, i->device, iface, p, n);
-    } else if (dest == 0xFFFFFFFFu || dest == (i->address | ~i->mask))
-        to_router(f, i->device, iface, p, n);
-    else if (!for_me || dest >> 28 == 14 || source >> 28 == 14 || source == 0)
+    } else if (dest == 0xFFFFFFFFu || dest == (i->address | ~i->mask)) {
+        if (let_in(f, i->device, iface, p, n))
+            to_router(f, i->device, iface, p, n);
+    } else if (!for_me || dest >> 28 == 14 || source >> 28 == 14 || source == 0 || !let_in(f, i->device, iface, p, n))
         return;
     else if (own_address(f, i->device, dest)) {
         int out = iface_toward(f, i->device, dest);
@@ -905,6 +924,10 @@ static int find_all(void *context, const char *name, uint32_t out[MCF_EGRESS_ADD
 
 mcf_relay *mcf_fabric_relay(mcf_fabric *f) { return f->relay; }
 mcf_book *mcf_fabric_egress(mcf_fabric *f) { return f->egress; }
+mcf_firewall *mcf_fabric_firewall(mcf_fabric *f) { return f->firewall; }
+
+_Static_assert((int)MCF_RULE_ADDRESSES == (int)MCF_EGRESS_ADDRESSES, "find_all is for both");
+static int in_lab(void *context, uint32_t ip) { return mcf_routing_known(((const mcf_fabric *)context)->routing, ip); }
 
 mcf_traffic *mcf_fabric_traffic(mcf_fabric *f, int64_t now)
 {
@@ -931,7 +954,8 @@ mcf_fabric *mcf_fabric_new(const mcf_topology *t, const mcf_fabric_callbacks *ca
     f->traffic = mcf_traffic_new(t, &(mcf_traffic_callbacks){send_traffic, find_for_traffic, f}, 0);
     f->egress = mcf_book_new(t, find_all, f);
     f->relay = mcf_relay_new(t, find_for_traffic, f);
-    if (!f->paths || !f->routing || !f->traffic || !f->egress || !f->relay)
+    f->firewall = mcf_firewall_new(t, &(mcf_firewall_callbacks){find_all, in_lab, f});
+    if (!f->paths || !f->routing || !f->traffic || !f->egress || !f->relay || !f->firewall)
         goto fail;
     for (size_t a = 0; a < regions; a++)
         for (size_t b = 0; b < regions; b++)
@@ -987,6 +1011,7 @@ void mcf_fabric_free(mcf_fabric *f)
     mcf_traffic_free(f->traffic);
     mcf_book_free(f->egress);
     mcf_relay_free(f->relay);
+    mcf_firewall_free(f->firewall);
     mcf_routing_free(f->routing);
     free(f->paths);
     free(f);
@@ -1023,8 +1048,10 @@ void mcf_fabric_from_host(mcf_fabric *f, int iface, const uint8_t *frame, size_t
         ip = mcf_get32(frame + 26);
     if (ip)
         h->ip = ip;
-    if ((h->own_ip ? h->own_ip : h->ip) != was)
+    if ((h->own_ip ? h->own_ip : h->ip) != was) {
         mcf_book_refresh(f->egress);
+        mcf_firewall_refresh(f->firewall);
+    }
     leave(f, iface, frame, n);
 }
 
@@ -1047,6 +1074,8 @@ void mcf_fabric_from_internet(mcf_fabric *f, int device, const uint8_t *frame, s
             device = f->t->ifaces[out].device;
         }
     }
+    if (!let_in(f, device, -1, p, n))
+        return;
     out = iface_toward(f, device, dest);
     if (out >= 0 && own_address(f, device, dest)) /* it answers the router's own ping */
         to_router(f, device, out, p, n);
@@ -1246,6 +1275,7 @@ void mcf_fabric_probe(mcf_fabric *f, int device, uint32_t dest, int ttl, int por
     mcf_put16(icmp + 2, mcf_checksum(mcf_sum(0, icmp, 8 + PROBE_DATA)));
     mcf_ip_header(p, broadcast, x->mac, MCF_ICMP, x->address, dest, 8 + PROBE_DATA);
     p[22] = (uint8_t)(ttl + 1); /* routing it lowers this, and corrects the checksum */
+    mcf_firewall_sent(f->firewall, device, p, sizeof p, f->now);
     route(f, x->device, iface, p, sizeof p);
 }
 

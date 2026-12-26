@@ -83,7 +83,17 @@ static const char route_usage[] =
     "                              TO is a network such as 10.0.2.0/24, or 'default', and NEXT\n"
     "                              the address of the next router\n"
     "  route remove NETWORK ROUTER TO\n"
-    "  route keep NETWORK          keep the routes for the next time the network starts\n";
+    "  firewall show NETWORK ROUTER\n"
+    "                              show a router's firewall rules, and the packets each had\n"
+    "  firewall add NETWORK ROUTER allow|block|reject FROM TO WHAT [NUMBER]\n"
+    "                              add a rule as the last one, or as this number. FROM and TO\n"
+    "                              are a device, address, subnet, 'internet' or 'any', and\n"
+    "                              WHAT is any, icmp, tcp, udp, tcp/80 or udp/5000-5010\n"
+    "  firewall remove NETWORK ROUTER NUMBER\n"
+    "  firewall otherwise NETWORK ROUTER allow|block|reject\n"
+    "                              what happens to packets that fit no rule\n"
+    "  net keep NETWORK            keep the changes to routes and firewalls for the next time\n"
+    "                              the network starts\n";
 static const char more_usage[] = /* a compiler need not take longer strings */
     "  egress show NETWORK         show what the traffic that left cost so far\n"
     "  egress set NETWORK INTERFACE TO PRICE\n"
@@ -619,15 +629,58 @@ static int traffic_command(int argc, char **argv)
     return usage_error("unknown or incomplete 'traffic' command: ", argc ? argv[0] : "");
 }
 
+/* Splits a line at '|' into exactly this many parts. */
+static int split(char *line, char **part, int count)
+{
+    int n = 0;
+    for (char *s = line; s; n++) {
+        if (n < count)
+            part[n] = s;
+        if ((s = strchr(s, '|')) != NULL)
+            *s++ = '\0';
+    }
+    return n == count;
+}
+
 static int route_command(int argc, char **argv)
 {
     if (argc == 5 && !strcmp(argv[0], "add"))
         return finish(request(argv[1], "route|add", argv + 2, 3, NULL), "", "");
     if (argc == 4 && !strcmp(argv[0], "remove"))
         return finish(request(argv[1], "route|remove", argv + 2, 2, NULL), "", "");
-    if (argc == 2 && !strcmp(argv[0], "keep"))
-        return finish(mcf_lab_keep_routes(&manager, argv[1]), "Kept the routes of '%s'.\n", argv[1]);
     return usage_error("unknown or incomplete 'route' command: ", argc ? argv[0] : "");
+}
+
+static void print_rule(void *context, char *line)
+{
+    char *p[7];
+    (void)context;
+    if (!strncmp(line, "otherwise|", 10)) {
+        if (split(line, p, 3))
+            printf("%3s  %-7s %-24s %-24s %-16s %10s\n", "-", p[1], "everything else", "", "", p[2]);
+    } else if (!strcmp(line, "firewall")) {
+        printf("%3s  %-7s %-24s %-24s %-16s %10s\n", "NO", "ACTION", "FROM", "TO", "WHAT", "PACKETS");
+    } else if (split(line, p, 7)) {
+        printf("%3s  %-7s %-24s %-24s %-16s %10s\n", p[1], p[2], p[3], p[4], p[5], p[6]);
+    }
+}
+
+static int firewall_command(int argc, char **argv)
+{
+    char *word[7];
+    if (argc == 3 && !strcmp(argv[0], "show"))
+        return finish(request(argv[1], "firewall|show", argv + 2, 1, print_rule), "", "");
+    if ((argc == 7 || argc == 8) && !strcmp(argv[0], "add")) {
+        word[0] = argv[2];
+        word[1] = argc == 8 ? argv[7] : "0";
+        memcpy(word + 2, argv + 3, 4 * sizeof *word);
+        return finish(request(argv[1], "firewall|add", word, 6, NULL), "", "");
+    }
+    if (argc == 4 && !strcmp(argv[0], "remove"))
+        return finish(request(argv[1], "firewall|remove", argv + 2, 2, NULL), "", "");
+    if (argc == 4 && !strcmp(argv[0], "otherwise"))
+        return finish(request(argv[1], "firewall|otherwise", argv + 2, 2, NULL), "", "");
+    return usage_error("unknown or incomplete 'firewall' command: ", argc ? argv[0] : "");
 }
 
 static int path_command(int argc, char **argv)
@@ -727,19 +780,6 @@ static int capture_command(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[0], "stop"))
         return finish(request(argv[1], "capture", argv + 2, 1, print_captured), "", "");
     return usage_error("unknown or incomplete 'capture' command: ", argc ? argv[0] : "");
-}
-
-/* Splits a line at '|' into exactly this many parts. */
-static int split(char *line, char **part, int count)
-{
-    int n = 0;
-    for (char *s = line; s; n++) {
-        if (n < count)
-            part[n] = s;
-        if ((s = strchr(s, '|')) != NULL)
-            *s++ = '\0';
-    }
-    return n == count;
 }
 
 static void print_route(void *context, char *line)
@@ -915,6 +955,8 @@ static int net_command(int argc, char **argv)
     }
     if (argc == 3 && (!strcmp(argv[0], "routes") || !strcmp(argv[0], "arp") || !strcmp(argv[0], "macs")))
         return finish(request(argv[1], argv[0], argv + 2, 1, argv[0][0] == 'r' ? print_route : print_learned), "", "");
+    if (argc == 2 && !strcmp(argv[0], "keep"))
+        return finish(mcf_lab_keep(&manager, argv[1]), "Kept the routes and firewall rules of '%s'.\n", argv[1]);
     if ((argc == 2 || (argc == 3 && !strcmp(argv[2], "--headless"))) && !strcmp(argv[0], "start-vms"))
         return visit_vms((vm_visit){.network = argv[1], .headless = argc == 3}, 0);
     if (argc == 2 && !strcmp(argv[0], "shutdown-vms"))
@@ -964,6 +1006,8 @@ int main(int argc, char **argv)
         result = link_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "route"))
         result = route_command(argc - first - 1, argv + first + 1);
+    else if (!strcmp(argv[first], "firewall"))
+        result = firewall_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "path"))
         result = path_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "egress"))

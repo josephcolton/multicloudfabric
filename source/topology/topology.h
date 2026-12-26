@@ -11,7 +11,7 @@ enum {
     MCF_MAX_REGIONS = 128, MCF_MAX_METRICS = 8, MCF_MAX_PRICES = 16,
     MCF_LOWEST_MTU = 576, MCF_MTU = 1500 /* the default, and the internet's */, MCF_HIGHEST_MTU = 9000,
     MCF_REROUTE_MS = 1000 /* the default */, MCF_MOST_REROUTE_MS = 600000,
-    MCF_MAX_RESERVATIONS = 256, MCF_MAX_STREAMS = 256, MCF_MAX_LISTENERS = 256, MCF_MAX_FORWARDS = 256, MCF_MAX_EGRESS = 1024, MCF_MAX_EVENTS = 256, MCF_MAX_ROUTES = 1024,
+    MCF_MAX_RESERVATIONS = 256, MCF_MAX_STREAMS = 256, MCF_MAX_LISTENERS = 256, MCF_MAX_FORWARDS = 256, MCF_MAX_EGRESS = 1024, MCF_MAX_EVENTS = 256, MCF_MAX_ROUTES = 1024, MCF_MAX_RULES = 512,
     MCF_LOWEST_SIZE = 64, MCF_TRAFFIC_PORT = 5001 /* unless another is given */, MCF_DEVICE_NAME = 41, MCF_IFACE_NAME = 16
 };
 
@@ -102,10 +102,28 @@ typedef struct {
 } mcf_manual_route;
 typedef struct { int count; mcf_manual_route list[MCF_MAX_ROUTES]; } mcf_manual_routes;
 
+/* What a router's firewall does with packets, by where they come from, where they go, and their
+ * protocol and port. Rejecting is blocking, and telling the sender. */
+typedef enum { MCF_ALLOW, MCF_BLOCK, MCF_REJECT, MCF_VERDICTS } mcf_verdict;
+extern const char *const mcf_verdict_names[MCF_VERDICTS]; /* as in files */
+typedef struct {
+    int router;
+    mcf_verdict verdict;
+    char from[MCF_DEVICE_NAME + MCF_IFACE_NAME], to[MCF_DEVICE_NAME + MCF_IFACE_NAME]; /* a device, interface, address, subnet, "internet" or "any" */
+    int protocol;         /* its number, or 0 for all */
+    unsigned first, last; /* the ports it goes to, or 0 for all */
+} mcf_rule;
+typedef struct {
+    int count;
+    mcf_rule list[MCF_MAX_RULES]; /* the first that fits counts */
+    mcf_verdict otherwise[MCF_MAX_DEVICES];
+} mcf_rules;
+
 typedef struct {
     char name[81];
     mcf_routing_mode routing;
     mcf_manual_routes routes; /* used only with MCF_MANUAL */
+    mcf_rules rules;
     unsigned mtu; /* of links and paths that do not say */
     int reroute_ms; /* how long routers take to notice a failure, or -1 if they never do */
     int device_count, iface_count, link_count, reservation_count, region_count, metrics_count, prices_count;
@@ -163,6 +181,10 @@ void mcf_event_time(char out[24], int64_t at_ms); /* such as "2.5s" */
 /* Reads a way from a router to a network from fields such as "10.0.2.0/24" or "default", and
  * "10.0.12.2". Returns what is wrong, or NULL. */
 const char *mcf_route_read(const mcf_topology *t, mcf_manual_route *r, int router, char **field, int count);
+/* Reads a rule from fields such as "allow", "any", "server", "tcp/80". Returns what is wrong, or NULL. */
+const char *mcf_rule_read(const mcf_topology *t, mcf_rule *r, int router, char **field, int count);
+void mcf_rule_service(char out[24], const mcf_rule *r); /* its last field */
+int mcf_read_verdict(const char *s, mcf_verdict *out); /* 0 if it is none */
 /* The interface of a device on whose network an address is, or -1. */
 int mcf_topology_toward(const mcf_topology *t, int device, uint32_t ip);
 void mcf_format_subnet(char out[24], uint32_t network, uint32_t mask); /* such as "10.0.2.0/24", or "default" */

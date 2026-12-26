@@ -1,0 +1,37 @@
+[global]
+version=1
+name=Firewall
+
+# A small company. Everybody may use its web server, but only the office may use anything
+# else. Its router has these rules, of which the first that fits counts. Answers to what was
+# let through always come back.
+
+[routers]
+r1|Company Router
+-iface|office|address=10.0.1.1/24|dhcp=server
+-iface|servers|address=10.0.2.1/24|dhcp=server
+-iface|outside|address=203.0.113.1/24
+-rule|allow|any|web|tcp/80             # Everybody may see the web pages
+-rule|allow|10.0.1.0/24|any|any        # The office may do everything
+-otherwise|block                       # Nobody else may do anything else
+
+[test-hosts]
+pc|Office PC
+-iface|int1|address=10.0.1.10/24
+web|Web Server
+-iface|int1|address=10.0.2.10/24
+-listen|tcp|80|start=auto
+visitor|Visitor
+-iface|int1|address=203.0.113.50/24
+-send|pages|web|tcp|port=80|total=1mb
+
+[links]
+pc.int1|r1.office
+web.int1|r1.servers
+visitor.int1|r1.outside|delay=10ms
+
+[layout]
+r1|350|60
+pc|120|210
+web|350|210
+visitor|580|210

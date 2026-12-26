@@ -45,6 +45,7 @@ public:
         QPoint at; /* its middle */
         QList<Iface> ifaces; /* a switch has none here, since its ports are made as needed; a cloud has its regions */
         QList<Way> ways; /* only of a cloud, and only those that are not free or unlimited */
+        QString otherwise = "allow"; /* of a router: what its firewall does with packets that fit no rule */
         QList<Flow> flows; /* these three are only for test hosts */
         QList<QStringList> listeners; /* such as "udp", "5001" */
         QList<Flow> forwards; /* ports that go on to 'to'. The words are its name (unused), the name of that, and the rest. */
@@ -80,6 +81,17 @@ public:
         QStringList words; /* these count: the network or "default", and an address */
     };
 
+    /* Where packets of a firewall rule come from or go to. */
+    struct Place {
+        Flow device;  /* only its second word counts */
+        End network;  /* a router's interface on it, whose present address is used instead; or none */
+    };
+    struct Rule {
+        int router = 0;
+        Place from, to;
+        QString verdict, service; /* as in the file, such as "allow" and "tcp/80" */
+    };
+
     QString title, currency = "USD";
     mcf_routing_mode routing = MCF_BY_HOPS;
     unsigned mtu = MCF_MTU; /* of links that do not say */
@@ -89,6 +101,7 @@ public:
     QList<Event> events;
     bool eventsAtStart = false; /* they start together with the network */
     QList<Route> routes; /* used only with manual routing */
+    QList<Rule> rules; /* of all routers together, in the order in which they count */
     QList<Egress> egress; /* in the order of the file, because the first that fits counts */
 
     /* Reads the text of a topology file that has no mistakes. */
@@ -123,6 +136,11 @@ public:
     void tidyRoutes(); /* forgets those that lead nowhere now */
     void fillRoutes(const mcf_topology &t); /* with all that are needed. 't' is this design. */
 
+    Rule rule(int router, const QStringList &words) const; /* from its four words */
+    QStringList ruleWords(const Rule &r) const;
+    QList<int> rulesOf(int router) const; /* their places among all */
+    void tidyRules(); /* forgets those about devices that are gone */
+
     int add(mcf_device_type type, const QPoint &at);
     void remove(int id); /* a device or a link */
     /* Links two devices, at this region if one is a cloud. Returns why that is not possible, or nothing. */
@@ -150,6 +168,8 @@ private:
     void removeLink(const Link &link);
     QString endName(const Link &link) const; /* one end, as in a topology that was read from this */
     void separate();
+    Place place(const QString &name) const;
+    QString placeName(const Place &p) const;
     void tidyEgress();
 
     int next = 1; /* for ids, shared by devices and links */

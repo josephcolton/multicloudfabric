@@ -97,6 +97,7 @@ private:
     QWidget *cloudPanel(const Design::Device &d);
     void trafficBoxes(const Design::Device &d, QVBoxLayout *layout);
     void editEvents();
+    void firewallBox(const Design::Device &d, QVBoxLayout *layout);
     void routeBoxes(const Design::Device &d, QVBoxLayout *layout);
     void editRoute(int router, int at); /* the one at this place among all, or a new one if that is -1 */
     void editFlow(int device, int at); /* the one at this place, or a new one if that is -1 */

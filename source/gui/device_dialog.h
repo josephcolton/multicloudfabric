@@ -11,6 +11,7 @@
 #include "gui/networks.h"
 #include "gui/vms.h"
 
+class FirewallPanel;
 class HostPanel;
 class RegionTable;
 class TrafficPanel;
@@ -24,7 +25,7 @@ class QTableWidget;
 class QToolButton;
 
 /* What can be done at a device. */
-enum class Tool { Ping, Tcp, Trace, Routes, Arp, Macs, Traffic, Regions };
+enum class Tool { Ping, Tcp, Trace, Routes, Arp, Macs, Traffic, Regions, Firewall };
 QList<Tool> toolsOf(const mcf_device &d); /* none for a host, whose VM has its own */
 QString toolText(Tool tool);
 QIcon toolIcon(Tool tool);
@@ -76,7 +77,9 @@ private:
     int chosenRoute() const;   /* a row of the table with a route that was set, or -1 */
     void showRouteButtons();
     void editRoute(int row);   /* or a new one if that is -1 */
-    void changeRoutes(const QStringList &requests); /* and keeps them */
+    /* Changes routes or rules, and keeps them. */
+    void changeAndKeep(const QStringList &requests, const std::function<void(const QString &error)> &done);
+    void showRules(const QStringList &lines);
     QString name() const; /* of the device, or of the interface of a host */
     const mcf_device *current() const;
     bool hasTraffic(const mcf_device *d) const;
@@ -100,6 +103,7 @@ private:
     HostPanel *hostPage;
     TrafficPanel *trafficPage;
     RegionTable *regionPage;
+    FirewallPanel *firewallPage;
     void readRegions();
     void showRegions(const QStringList &lines);
     QTableWidget *table;

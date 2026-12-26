@@ -146,6 +146,7 @@ A **test host** is a simulated machine that answers ping and traceroute. [three-
 | **Ping**, **Traceroute** | Routers, test hosts | Whether another device answers, and the routers on the way to it |
 | **TCP ping** | Routers, test hosts | How long a TCP port of a virtual machine or a server on the internet takes to answer, such as 22 for SSH, and whether it is open or closed |
 | **Routing table** | Routers, test hosts | Where it sends packets for each network |
+| **Firewall** | Routers | Which packets it lets through, and how many fitted each rule |
 | **ARP table** | Routers, test hosts | The MAC address it knows for each IP address nearby |
 | **MAC address table** | Switches | Which MAC addresses are at each port |
 
@@ -176,6 +177,18 @@ Normally, routers find every way themselves. To practice routing, let them know 
 You can also change routes while the network is on: open a router and choose **Routing table**. Changes work at once, and are kept.
 
 In [missing-route.topology](docs/examples/missing-route.topology), Test Host 1 cannot reach Test Host 3, because one route is missing. Use **Traceroute** from both ends to find out where, and add it. See [Manual routes](docs/topology_format.md#manual-routes) for the rules and the commands for scripts.
+
+### Protect a network with a firewall
+
+Every router has a firewall. It lets everything through until you add rules, such as "allow web pages from anyone to the web server".
+
+1. In [firewall.topology](docs/examples/firewall.topology), a company has an office and a web server. Everybody may see its web pages, but only the office may do anything else. Start it, and click **Company Router**.
+2. Choose **Firewall**. The first rule that fits counts, so the order matters: use **Up** and **Down**. **Everything else** says what happens to packets that fit no rule. The table counts the packets of each rule.
+3. Test it. Open **Visitor**, choose **TCP ping**, and try **Web Server** at port 80 and at port 22. Then try **Ping** to **Office PC**.
+
+Answers to what was let through always come back, so a rule is only needed for the side that starts. **Block** drops packets silently, and the sender waits in vain. **Block and tell the sender** answers that it is not allowed.
+
+Rules can also be set in the editor: click a router and open **Firewall**. While the network is on, changes work at once, also for connections that are open, and they are kept. See [Firewalls](docs/topology_format.md#firewalls) for the format and the commands for scripts.
 
 ## Make traffic
 
