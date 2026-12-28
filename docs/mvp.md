@@ -1,6 +1,6 @@
 # MCFabric MVP
 
-**Status:** draft, 2026-12-22. Both scenarios run on Windows and Linux from the command line. The graphical program creates, installs and runs VMs, draws networks, and connects VMs to them. A Windows installer is tested by `tests/package/test_installer.py`, but not yet on a second computer. On Windows, Ubuntu 26.04 Desktop and Server were installed from their ISOs and connected through `small-lan.topology`, where the desktop opened a web page from the server and one from the internet. Not yet tested: VM windows on Linux, a Linux computer other than WSL, and memory use on a 16 GB laptop.
+**Status:** draft, 2026-12-22. Both scenarios run on Windows and Linux from the command line. The graphical program creates, installs and runs VMs, draws networks, and connects VMs to them. A Windows installer is tested by `tests/package/test_installer.py`, and has been used on a second computer. On Windows, Ubuntu 26.04 Desktop and Server were installed from their ISOs and connected through `small-lan.topology`, where the desktop opened a web page from the server and one from the internet. Not yet tested: VM windows on Linux, a Linux computer other than WSL, and memory use on a 16 GB laptop.
 
 This document defines the first usable version of MCFabric. The [development guide](development_guide.md) describes the long-term design; where the two differ about what comes first, this document wins. The file format is defined in [topology_format.md](topology_format.md).
 
