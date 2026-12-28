@@ -251,10 +251,7 @@ static mcf_lock *prepare_lab(mcf_vm_manager *m, const char *id)
 {
     char folder[MCF_PATH], path[MCF_PATH];
     mcf_lock *lock = NULL;
-    int ok = lab_path(m, folder, id, "") && lab_path(m, path, id, "control.sock");
-    if (ok && strlen(path) > 100)
-        ok = mcf_vm_fail(m, "the path %s is too long; use a shorter home folder", path);
-    ok = ok && ((mcf_path(path, "%s/networks", m->home) && mcf_make_dirs(path)) ||
+    int ok = lab_path(m, folder, id, "") && ((mcf_path(path, "%s/networks", m->home) && mcf_make_dirs(path)) ||
                 mcf_vm_fail(m, "cannot create %s", path)) &&
          (lock = lock_lab(m, id)) != NULL &&
          (mcf_make_dirs(folder) || mcf_vm_fail(m, "cannot create %s", folder));

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "platform/net.h"
+#include "platform/system.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #ifdef _WIN32
@@ -127,7 +129,7 @@ mcf_socket mcf_net_listen_file(const char *path)
     return s;
 }
 
-mcf_socket mcf_net_connect_file(const char *path)
+static mcf_socket connect_file(const char *path)
 {
     struct sockaddr_un address;
     if (!file_address(&address, path))
@@ -140,6 +142,24 @@ mcf_socket mcf_net_connect_file(const char *path)
         mcf_net_close(s);
         return MCF_NO_SOCKET;
     }
+    return s;
+}
+
+mcf_socket mcf_net_connect_file(const char *path)
+{
+    struct sockaddr_un address;
+    char folder[MCF_PATH], name[40], brief[sizeof address.sun_path];
+    const char *file = strrchr(path, '/');
+    if (strlen(path) < sizeof address.sun_path)
+        return connect_file(path);
+    if (!file || !mcf_exists(path) || !mcf_path(folder, "%.*s", (int)(file - path), path))
+        return MCF_NO_SOCKET;
+    int number = mcf_short_name(name, folder);
+    if (number < 0)
+        return MCF_NO_SOCKET;
+    int length = snprintf(brief, sizeof brief, "%s%s", name, file);
+    mcf_socket s = length > 0 && (size_t)length < sizeof brief ? connect_file(brief) : MCF_NO_SOCKET;
+    mcf_end_short_name(number, folder);
     return s;
 }
 

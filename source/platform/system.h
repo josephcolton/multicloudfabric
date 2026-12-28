@@ -7,6 +7,13 @@
 
 /* Files, processes and machine information. Paths are UTF-8 and use '/'. */
 #define MCF_PATH 1024
+/* The most characters in the name of the folder for VMs and networks. Windows allows 259 for a
+ * file, and the longest one there is /networks/NETWORK/DEVICE.INTERFACE.sock. */
+#ifdef _WIN32
+#define MCF_HOME_MAX 147
+#else
+#define MCF_HOME_MAX 800
+#endif
 
 /* Formats a path. Returns 0 if it does not fit. */
 int mcf_path(char out[MCF_PATH], const char *format, ...);
@@ -22,6 +29,10 @@ int mcf_replace_file(const char *from, const char *to); /* also if 'to' exists *
 int mcf_copy_file(const char *from, const char *to); /* replaces 'to' */
 /* Reads the start of a text file, or "" if it cannot be read. */
 void mcf_read_text(const char *path, char *out, size_t size);
+/* Gives a folder a second, short name in memory, because socket files need one. Returns a number
+ * for ending that, or -1. The folder must be written as it was when ending it. */
+int mcf_short_name(char out[40], const char *folder);
+void mcf_end_short_name(int number, const char *folder);
 int mcf_program_folder(char out[MCF_PATH]); /* where this program is */
 int mcf_make_read_only(const char *path);
 /* Calls visit for each name in a folder, except "." and "..". */
