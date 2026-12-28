@@ -49,6 +49,10 @@ public:
     void createNetwork(const QString &name, const QByteArray &topology, bool edit);
     /* Keeps VMs in another folder from now on. Returns what went wrong, if anything. */
     QString useFolder(const QString &folder);
+    /* The same for a folder that the user chose, but offers to move everything there. */
+    void offerFolder(const QString &chosen);
+    /* Warns if the disk that holds the VMs is almost full. */
+    void showSpace(qint64 freeMegabytes);
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -109,7 +113,7 @@ private:
     QString placeText(const mcf_vm &vm) const;
     void checkComputer(bool quietly);
     void chooseFolder();
-    void showFolder();
+    void moveTo(const QString &folder);
 
     mcf_vm_manager manager;
     QList<VmInfo> vms;
@@ -139,7 +143,7 @@ private:
     QMenu *recentMenu;
     QStackedWidget *pages;
     QTableWidget *table;
-    QLabel *title, *facts, *advice, *problems, *where;
+    QLabel *title, *facts, *advice, *problems, *lowSpace, *where;
     QPushButton *installed;
     QAction *newAction, *startAction, *shutDownAction, *powerOffAction, *settingsAction,
             *ejectAction, *snapshotsAction, *imageAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction,

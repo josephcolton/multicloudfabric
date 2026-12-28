@@ -41,6 +41,7 @@ int mcf_valid_name(mcf_vm_manager *m, const char *name);
 
 /* home may be NULL for the default. Functions return 1 on success. */
 int mcf_vm_manager_open(mcf_vm_manager *m, const char *home);
+int mcf_home_fits(mcf_vm_manager *m, const char *home); /* or its name is too long */
 
 /* Tests that QEMU can really start with hardware acceleration. */
 int mcf_vm_test_accel(mcf_vm_manager *m, const char *accel);

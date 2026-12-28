@@ -45,6 +45,7 @@
 #include "gui/network_editor.h"
 #include "gui/link_dialog.h"
 #include "gui/link_stats.h"
+#include "gui/move_dialog.h"
 #include "gui/network_page.h"
 #include "gui/snapshot_dialog.h"
 #include "gui/stats_page.h"
@@ -53,7 +54,7 @@
 
 enum Column { NameColumn, StateColumn, MemoryColumn, CpuColumn, NetworkColumn, ColumnCount };
 enum { REFRESH_MS = 1500, ASK_AGAIN_MS = 10000, KEEP_ASKING_MS = 90000, SLOW_SHUTDOWN_MS = 60000, FORGET_SHUTDOWN_MS = 240000 };
-enum { RECENT = 8 };
+enum { RECENT = 8, LOW_SPACE_GB = 10 };
 static const char recentFiles[] = "recentFiles", recentNetworks[] = "recentNetworks";
 
 /* Puts a file or network first in a list of recent ones, or takes it out. */
@@ -183,12 +184,21 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     problems->setTextInteractionFlags(Qt::TextBrowserInteraction);
     problems->setOpenExternalLinks(true);
     problems->setMargin(12);
-    problems->setStyleSheet("background: #fff3cd; color: #4d3800; border: 1px solid #d9b84a;");
-    problems->hide();
+    lowSpace = new QLabel;
+    lowSpace->setObjectName("lowSpace");
+    lowSpace->setWordWrap(true);
+    lowSpace->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+    lowSpace->setMargin(12);
+    connect(lowSpace, &QLabel::linkActivated, folderAction, &QAction::trigger);
+    for (QLabel *warning : {problems, lowSpace}) {
+        warning->setStyleSheet("background: #fff3cd; color: #4d3800; border: 1px solid #d9b84a;");
+        warning->hide();
+    }
 
     auto *all = new QWidget;
     auto *layout = new QVBoxLayout(all);
     layout->addWidget(problems);
+    layout->addWidget(lowSpace);
     networkPage = new NetworkPage;
     connect(networkPage, &NetworkPage::openWanted, openAction, &QAction::trigger);
     connect(networkPage, &NetworkPage::deviceClicked, this, [this](const QString &name) { testNetwork(name); });
@@ -219,7 +229,7 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     setCentralWidget(all);
     where = new QLabel;
     statusBar()->addPermanentWidget(where);
-    showFolder();
+    showSpace(mcf_free_disk(manager.home));
     resize(960, 680);
 
     connect(&timer, &QTimer::timeout, this, &MainWindow::refresh);
@@ -360,7 +370,7 @@ void MainWindow::refresh()
         return;
     reading = true;
     int asOf = changes;
-    using Reading = QPair<QList<VmInfo>, QList<NetInfo>>;
+    struct Reading { QList<VmInfo> vms; QList<NetInfo> networks; qint64 space; };
     auto *watcher = new QFutureWatcher<Reading>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, asOf] {
         reading = false;
@@ -369,8 +379,9 @@ void MainWindow::refresh()
             refresh();
             return;
         }
-        QList<VmInfo> now = watcher->result().first;
-        networks = watcher->result().second;
+        QList<VmInfo> now = watcher->result().vms;
+        networks = watcher->result().networks;
+        showSpace(watcher->result().space);
         for (const VmInfo &vm : std::as_const(vms)) /* one being created has no files yet */
             if (busy.contains(vm.name) &&
                 std::none_of(now.cbegin(), now.cend(), [&vm](const VmInfo &x) { return x.name == vm.name; }))
@@ -384,8 +395,8 @@ void MainWindow::refresh()
         if (busy.contains(networkKey(net.id)))
             busyNetworks.append(net.id);
     watcher->setFuture(QtConcurrent::run([m = manager, names, before = networks, busyNetworks] {
-        return Reading(readVms(m, QSet<QString>(names.begin(), names.end())),
-                       readNetworks(m, before, busyNetworks));
+        return Reading{readVms(m, QSet<QString>(names.begin(), names.end())),
+                       readNetworks(m, before, busyNetworks), mcf_free_disk(m.home)};
     }));
 }
 
@@ -1418,11 +1429,22 @@ void MainWindow::plugIn(QString network, QString iface, QString vm)
     });
 }
 
-void MainWindow::showFolder()
+void MainWindow::showSpace(qint64 freeMegabytes)
 {
-    where->setText(tr("Virtual machines and networks are kept in %1 (%2 GB free)")
-                       .arg(QDir::toNativeSeparators(QString::fromUtf8(manager.home)))
-                       .arg(mcf_free_disk(manager.home) / 1024));
+    const QString text = tr("Virtual machines and networks are kept in %1 (%2 GB free)")
+                             .arg(QDir::toNativeSeparators(QString::fromUtf8(manager.home))).arg(freeMegabytes / 1024);
+    if (where->text() != text)
+        where->setText(text);
+    const bool low = freeMegabytes >= 0 && freeMegabytes < LOW_SPACE_GB * 1024;
+    if (low) {
+        QString warning = tr("<b>The disk is almost full.</b> Only %1 GB are free where your virtual machines are kept. "
+                             "If it fills up, they stop, and what is on them can be damaged.").arg(freeMegabytes / 1024.0, 0, 'f', 1);
+        if (folderAction->isVisible())
+            warning += " " + tr("<a href=\"move\">Move them to another disk...</a>");
+        if (lowSpace->text() != warning)
+            lowSpace->setText(warning);
+    }
+    lowSpace->setVisible(low);
 }
 
 QString MainWindow::useFolder(const QString &folder)
@@ -1440,23 +1462,95 @@ QString MainWindow::useFolder(const QString &folder)
     changes++;
     display({});
     refresh();
-    showFolder();
+    showSpace(mcf_free_disk(manager.home));
     return QString();
+}
+
+/* Whether VMs, images or networks are kept in a folder. */
+static bool isInUse(const QString &folder)
+{
+    for (const char *part : {"/vms", "/images", "/networks"})
+        for (const QFileInfo &x : QDir(folder + part).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot))
+            if (x.suffix() != "lock")
+                return true;
+    return false;
 }
 
 void MainWindow::chooseFolder()
 {
-    QString folder = QFileDialog::getExistingDirectory(this,
+    const QString folder = QFileDialog::getExistingDirectory(this,
         tr("Choose a folder on a disk with plenty of space"), QString::fromUtf8(manager.home));
-    if (folder.isEmpty())
+    if (!folder.isEmpty())
+        offerFolder(folder);
+}
+
+void MainWindow::offerFolder(const QString &chosen)
+{
+    const QString now = QDir::cleanPath(QString::fromUtf8(manager.home));
+    QString folder = QDir::cleanPath(chosen);
+    /* Not among other files, such as all that is on a disk. */
+    if (!isInUse(folder) && QFileInfo(folder) != QFileInfo(now) && !QDir(folder).isEmpty())
+        folder = QDir(folder).filePath("MCFabric");
+    const QString shown = QDir::toNativeSeparators(folder);
+    if (QFileInfo(folder) == QFileInfo(now)) {
+        QMessageBox::information(this, tr("MCFabric"), tr("Virtual machines are kept in %1 already.").arg(shown));
         return;
-    QString problem = useFolder(folder);
-    if (problem.isEmpty())
-        QMessageBox::information(this, tr("Folder changed"),
-            tr("Virtual machines are now kept in %1.\n\nThose in the old folder were not moved. To see "
-               "them, choose the old folder again.").arg(QDir::toNativeSeparators(folder)));
-    else
+    }
+    const bool other = isInUse(folder);
+    int files = 0;
+    mcf_vm_manager m = manager;
+    const double gb = double(mcf_move_size(&m, &files)) / (1 << 30);
+    if (files && !other) {
+        QMessageBox box(QMessageBox::Question, tr("Move your virtual machines?"),
+                        tr("Move all your virtual machines, images and networks (%1 GB) to %2?").arg(gb, 0, 'f', 1).arg(shown),
+                        QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, this);
+        box.setInformativeText(tr("If you leave them, MCFabric starts with nothing in the new folder. To see them "
+                                  "again, choose the old folder."));
+        box.button(QMessageBox::Yes)->setText(tr("&Move them"));
+        box.button(QMessageBox::No)->setText(tr("&Leave them"));
+        box.setDefaultButton(QMessageBox::Yes);
+        const int answer = box.exec();
+        if (answer == QMessageBox::Yes)
+            moveTo(folder);
+        if (answer != QMessageBox::No)
+            return;
+    }
+    const QString problem = useFolder(folder);
+    if (!problem.isEmpty())
         QMessageBox::warning(this, tr("MCFabric"), problem);
+    else if (other)
+        QMessageBox::information(this, tr("Folder changed"),
+            tr("MCFabric now shows the virtual machines that were already in %1.\n\nThose in the old folder were not "
+               "moved. To see them, choose the old folder again.").arg(shown));
+    else
+        QMessageBox::information(this, tr("Folder changed"), tr("Virtual machines are now kept in %1.").arg(shown));
+}
+
+void MainWindow::moveTo(const QString &folder)
+{
+    QStringList on = busy.keys();
+    for (const VmInfo &vm : std::as_const(vms))
+        if (vm.state != MCF_VM_STOPPED && !on.contains(vm.name))
+            on.append(vm.name);
+    for (const NetInfo &net : std::as_const(networks))
+        if (net.running)
+            on.append(tr("the network %1").arg(net.id));
+    if (!on.isEmpty()) {
+        QMessageBox::information(this, tr("Turn everything off first"),
+            tr("Virtual machines and networks can be moved only while they are off. These are not: %1.").arg(on.join(", ")));
+        return;
+    }
+    timer.stop(); /* so that nothing reads the files that are being moved */
+    MoveDialog dialog(manager, folder, this);
+    const bool moved = dialog.exec() == QDialog::Accepted;
+    timer.start(REFRESH_MS);
+    const QString problem = moved ? useFolder(folder) : QString();
+    if (!moved || !problem.isEmpty())
+        QMessageBox::warning(this, tr("Not moved"), problem.isEmpty() ? dialog.message() : problem);
+    else
+        QMessageBox::information(this, tr("Everything was moved"),
+            tr("Your virtual machines and networks are now in %1.").arg(QDir::toNativeSeparators(folder)) +
+            (dialog.message().isEmpty() ? QString() : "\n\n" + tr("Note: %1.").arg(dialog.message())));
 }
 
 void MainWindow::checkComputer(bool quietly)

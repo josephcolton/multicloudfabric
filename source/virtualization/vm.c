@@ -63,6 +63,16 @@ static int find_program(char out[MCF_PATH], const char *name)
     return 0;
 }
 
+int mcf_home_fits(mcf_vm_manager *m, const char *home)
+{
+    size_t length = 0;
+    for (const char *p = home; *p; p++)
+        length += (*p & 0xC0) != 0x80; /* counts characters, not bytes */
+    return length <= MCF_HOME_MAX ||
+           mcf_vm_fail(m, "the folder name is too long. It has %zu characters, and may have up to %d. "
+                          "Choose a folder that is inside fewer others: %s", length, MCF_HOME_MAX, home);
+}
+
 int mcf_vm_manager_open(mcf_vm_manager *m, const char *home)
 {
     char path[MCF_PATH];
@@ -83,12 +93,8 @@ int mcf_vm_manager_open(mcf_vm_manager *m, const char *home)
             return mcf_vm_fail(m, "cannot find your home folder; set MCFABRIC_HOME");
         mcf_absolute_path(m->home, path);
     }
-    size_t length = 0;
-    for (const char *p = m->home; *p; p++)
-        length += (*p & 0xC0) != 0x80; /* counts characters, not bytes */
-    if (length > MCF_HOME_MAX)
-        return mcf_vm_fail(m, "the folder name is too long. It has %zu characters, and may have up to %d. "
-                              "Choose a folder that is inside fewer others: %s", length, MCF_HOME_MAX, m->home);
+    if (!mcf_home_fits(m, m->home))
+        return 0;
     if (!mcf_path(path, "%s/images", m->home) || !mcf_make_dirs(path) ||
         !mcf_path(path, "%s/vms", m->home) || !mcf_make_dirs(path))
         return mcf_vm_fail(m, "cannot create folders in %s", m->home);

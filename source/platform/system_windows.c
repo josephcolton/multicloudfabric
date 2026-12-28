@@ -85,6 +85,31 @@ int mcf_make_read_only(const char *path)
     return SetFileAttributesA(path, FILE_ATTRIBUTE_READONLY) != 0;
 }
 
+int mcf_make_writable(const char *path)
+{
+    return SetFileAttributesA(path, FILE_ATTRIBUTE_NORMAL) != 0;
+}
+
+int mcf_is_read_only(const char *path)
+{
+    DWORD about = GetFileAttributesA(path);
+    return about != INVALID_FILE_ATTRIBUTES && (about & FILE_ATTRIBUTE_READONLY);
+}
+
+mcf_file_kind mcf_file_about(const char *path, int64_t *size)
+{
+    WIN32_FILE_ATTRIBUTE_DATA about;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &about))
+        return MCF_NO_FILE;
+    *size = (int64_t)about.nFileSizeHigh << 32 | about.nFileSizeLow;
+    return about.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT ? MCF_OTHER_FILE
+           : about.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? MCF_FOLDER : MCF_FILE;
+}
+
+int mcf_flush_to_disk(FILE *f) { return fflush(f) == 0 && _commit(_fileno(f)) == 0; }
+
+int mcf_same_path(const char *a, const char *b, size_t n) { return _strnicmp(a, b, n) == 0; }
+
 int mcf_list_dir(const char *path, void (*visit)(const char *, void *), void *context)
 {
     char pattern[MCF_PATH];
