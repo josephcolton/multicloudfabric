@@ -83,6 +83,12 @@ int mcf_vm_manager_open(mcf_vm_manager *m, const char *home)
             return mcf_vm_fail(m, "cannot find your home folder; set MCFABRIC_HOME");
         mcf_absolute_path(m->home, path);
     }
+    size_t length = 0;
+    for (const char *p = m->home; *p; p++)
+        length += (*p & 0xC0) != 0x80; /* counts characters, not bytes */
+    if (length > MCF_HOME_MAX)
+        return mcf_vm_fail(m, "the folder name is too long. It has %zu characters, and may have up to %d. "
+                              "Choose a folder that is inside fewer others: %s", length, MCF_HOME_MAX, m->home);
     if (!mcf_path(path, "%s/images", m->home) || !mcf_make_dirs(path) ||
         !mcf_path(path, "%s/vms", m->home) || !mcf_make_dirs(path))
         return mcf_vm_fail(m, "cannot create folders in %s", m->home);
@@ -522,12 +528,6 @@ int mcf_vm_create(mcf_vm_manager *m, mcf_vm *vm, unsigned disk_gb, const char *p
         return mcf_vm_fail(m, "'%s' is already there; detach it first", file);
     if (!vm->accel[0])
         copy_text(vm->accel, sizeof vm->accel, mcf_vm_default_accel());
-
-    /* Both Windows and Linux allow only short names for socket files. */
-    if (!vm_path(m, path, vm->name, "qmp.sock"))
-        return 0;
-    if (strlen(path) > 100)
-        return mcf_vm_fail(m, "the path %s is too long; use a shorter home folder", path);
 
     mcf_lock *lock = lock_vm(m, vm->name);
     if (!lock)
@@ -1003,7 +1003,7 @@ int mcf_vm_test_accel(mcf_vm_manager *m, const char *accel)
     char socket_path[MCF_PATH], log[MCF_PATH], reply[4096];
     if (!need_qemu(m))
         return 0;
-    if (!mcf_path(socket_path, "%s/check.sock", m->home) || strlen(socket_path) > 100 ||
+    if (!mcf_path(socket_path, "%s/check.sock", m->home) ||
         !mcf_path(log, "%s/check.log", m->home))
         return mcf_vm_fail(m, "the folder name is too long: %s", m->home);
     const char *argv[] = {m->qemu, "-nodefaults", "-machine", "q35", "-accel", accel,

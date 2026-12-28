@@ -185,6 +185,11 @@ foreach(name topology fabric traffic egress relay replay schedule firewall vlan)
   add_test(NAME ${name} COMMAND test-${name} ${CMAKE_SOURCE_DIR}/docs/examples)
 endforeach()
 
+add_executable(test-long-folder tests/unit/test_long_folder.c)
+target_link_libraries(test-long-folder PRIVATE mcfabric)
+add_dependencies(test-long-folder mcfabricd)
+add_test(NAME long_folder COMMAND test-long-folder)
+
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
   add_test(NAME wire COMMAND Python3::Interpreter

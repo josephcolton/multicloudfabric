@@ -24,6 +24,19 @@ int mcf_absolute_path(char out[MCF_PATH], const char *path)
     return getcwd(here, sizeof here) && mcf_path(out, "%s/%s", here, path);
 }
 
+int mcf_short_name(char out[40], const char *folder)
+{
+    int fd = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    snprintf(out, 40, "/proc/self/fd/%d", fd);
+    return fd;
+}
+
+void mcf_end_short_name(int number, const char *folder)
+{
+    (void)folder;
+    close(number);
+}
+
 int mcf_program_folder(char out[MCF_PATH])
 {
     ssize_t n = readlink("/proc/self/exe", out, MCF_PATH - 1);

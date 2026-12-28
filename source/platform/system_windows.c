@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <io.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,6 +18,25 @@ int mcf_absolute_path(char out[MCF_PATH], const char *path)
         if (*p == '\\')
             *p = '/';
     return 1;
+}
+
+int mcf_short_name(char out[40], const char *folder)
+{
+    static volatile LONG last;
+    int number = (int)(InterlockedIncrement(&last) & 0x7fffffff);
+    /* Like the "subst" command, but not with a letter, so it is not shown as a disk. */
+    snprintf(out, 40, "mcfabric-%lu-%d", GetCurrentProcessId(), number);
+    if (!DefineDosDeviceA(DDD_NO_BROADCAST_SYSTEM, out, folder))
+        return -1;
+    snprintf(out, 40, "//./mcfabric-%lu-%d", GetCurrentProcessId(), number);
+    return number;
+}
+
+void mcf_end_short_name(int number, const char *folder)
+{
+    char name[40];
+    snprintf(name, sizeof name, "mcfabric-%lu-%d", GetCurrentProcessId(), number);
+    DefineDosDeviceA(DDD_NO_BROADCAST_SYSTEM | DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE, name, folder);
 }
 
 int mcf_program_folder(char out[MCF_PATH])

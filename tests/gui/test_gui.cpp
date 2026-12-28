@@ -688,6 +688,8 @@ private slots:
         QCOMPARE(w.useFolder(second.path()), QString());
         QTRY_VERIFY(table->rowCount() == 0 && first->isVisible());
         QCOMPARE(QSettings().value("folder").toString(), second.path());
+        QVERIFY(w.useFolder(second.path() + QString("/long").repeated(200)).contains("too long"));
+        QCOMPARE(QSettings().value("folder").toString(), second.path());
         QCOMPARE(w.useFolder(home.path()), QString());
         QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 1, 5000);
         QSettings().clear();

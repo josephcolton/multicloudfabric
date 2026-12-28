@@ -24,7 +24,7 @@ It needs Windows 11, or Windows 10 version 1809 or later, on an Intel or AMD com
 4. Start MCFabric from the Start menu, or from the desktop if you kept **Put an icon on the desktop** on the last page. If Windows Hypervisor Platform or the processor's virtualization is off, it says how to turn it on.
 5. To keep MCFabric on the taskbar, right-click its icon there while it runs, and choose **Pin to taskbar**. Windows does not let an installer do that.
 
-Example networks are put in the `MCFabric` folder in your documents. Installing a newer version keeps them as they are, along with your virtual machines. Removing MCFabric, in Windows **Settings > Apps**, also keeps both. Virtual machines are in `%LOCALAPPDATA%\MCFabric` unless you chose another folder, and can be deleted in MCFabric before removing it.
+Example networks are put in the `MCFabric` folder in your documents. Installing a newer version keeps them as they are, along with your virtual machines. Removing MCFabric, in Windows **Settings > Apps**, also keeps both. Virtual machines are in `%LOCALAPPDATA%\MCFabric` unless you chose another folder, whose full name can have up to 147 characters. They can be deleted in MCFabric before removing it.
 
 ## Install Ubuntu in a virtual machine
 
