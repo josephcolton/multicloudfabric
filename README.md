@@ -21,7 +21,8 @@ It needs Windows 11, or Windows 10 version 1809 or later, on an Intel or AMD com
 1. Download `MCFabric-VERSION-setup.exe` from the [releases page](https://github.com/josephcolton/multicloudfabric/releases), and run it. If no release is listed there yet, [make it](#make-the-windows-installer) from a build.
 2. The installer is not signed, so Windows may say that it protected your PC. Press **More info**, then **Run anyway**. If Windows says that **Smart App Control** blocked it, there is no such button: it runs only after Smart App Control is turned off in Windows Security, which lowers the computer's protection.
 3. If QEMU is missing, the last page opens its download page. Install it in the folder it suggests.
-4. Start MCFabric from the Start menu. If Windows Hypervisor Platform or the processor's virtualization is off, it says how to turn it on.
+4. Start MCFabric from the Start menu, or from the desktop if you kept **Put an icon on the desktop** on the last page. If Windows Hypervisor Platform or the processor's virtualization is off, it says how to turn it on.
+5. To keep MCFabric on the taskbar, right-click its icon there while it runs, and choose **Pin to taskbar**. Windows does not let an installer do that.
 
 Example networks are put in the `MCFabric` folder in your documents. Installing a newer version keeps them as they are, along with your virtual machines. Removing MCFabric, in Windows **Settings > Apps**, also keeps both. Virtual machines are in `%LOCALAPPDATA%\MCFabric` unless you chose another folder, and can be deleted in MCFabric before removing it.
 
@@ -311,7 +312,7 @@ The version comes from `project()` in `CMakeLists.txt`. The installer includes t
 CI makes and tests the installer for every pull request, and keeps it for a week with the results of the run. To publish a version:
 
 1. Set the version in `CMakeLists.txt`, and merge that into `main`.
-2. Tag it: `git tag v0.1.0`, then `git push origin v0.1.0`. The tag must match the version.
+2. Tag it: `git tag v0.1.1`, then `git push origin v0.1.1`. The tag must match the version.
 3. When all tests pass, CI makes a draft release with the installer and its SHA-256 checksum. Only people who can change the repository see it.
 4. Try that installer, then write the notes and press **Publish release**.
 

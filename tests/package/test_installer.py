@@ -45,7 +45,7 @@ def make(scratch, name, version, stage, lists):
     output = scratch / name
     subprocess.run([makensis, "-V2", "-WX", f"-DVERSION={version}", f"-DSTAGE={stage}", f"-DSOURCE={SOURCE}",
                     f"-DLISTS={lists}", f"-DOUTPUT={output}", f"-DUNINSTALL_KEY={KEY}",
-                    f"-DMENU={scratch / 'menu'}", f"-DTOPOLOGIES={scratch / 'documents'}",
+                    f"-DMENU={scratch / 'menu'}", f"-DDESKTOP_FOLDER={scratch / 'desktop'}", f"-DTOPOLOGIES={scratch / 'documents'}",
                     str(SOURCE / "packaging/windows/installer.nsi")], check=True)
     return output
 
@@ -64,6 +64,8 @@ def main(scratch):
     folder = scratch / "Program Files é"
     documents = scratch / "documents"
     (scratch / "menu").mkdir()
+    (scratch / "desktop").mkdir()
+    icon = scratch / "desktop/MCFabric.lnk"
 
     # An earlier version, with a file that later versions do not have.
     old = scratch / "old"
@@ -87,6 +89,8 @@ def main(scratch):
           "Windows lists the new version")
     check((scratch / "menu/MCFabric.lnk").exists(), "it is in the Start menu")
     check((documents / "small-lan.topology").read_text() == "edited", "an edited topology is kept")
+    check(not icon.exists(), "nothing is put on the desktop unasked")
+    shutil.copy(scratch / "menu/MCFabric.lnk", icon)  # as if it had been chosen
 
     home = scratch / "home"
     cli = [str(folder / "mcfabric-cli.exe"), "--home", str(home)]
@@ -112,12 +116,15 @@ def main(scratch):
         check(gui.poll() is None, "the installed graphical program runs")
         check(install(second) == 2, "it is not replaced while that runs")
     finally:
+        # With the QEMU that it may have started to check the computer.
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(gui.pid)], capture_output=True)
         gui.kill()
         messages = "".join(line for line in gui.communicate()[1].decode(errors="replace").splitlines()
                            if "propagateSizeHints" not in line)  # only "offscreen" says this
     check(not messages, "it reports no problems " + messages)
 
     check(install(second) == 0 and files(folder) == expected, "it installs again over itself")
+    check(icon.exists(), "and keeps the icon on the desktop")
     subprocess.run(registered()["UninstallString"] + " /S", check=True)
     for _ in range(100):  # the uninstaller continues in a copy of itself
         if not registered() and files(folder) == {"mine.txt"}:
@@ -126,6 +133,7 @@ def main(scratch):
     check(not registered() and files(folder) == {"mine.txt"}, "removing it leaves only the user's own file")
     check([p.name for p in folder.iterdir()] == ["mine.txt"], "and no empty folders")
     check(not (scratch / "menu/MCFabric.lnk").exists(), "and nothing in the Start menu")
+    check(not icon.exists(), "and nothing on the desktop")
     check((documents / "small-lan.topology").exists() and (home / "vms").is_dir(),
           "topologies and virtual machines stay")
 
