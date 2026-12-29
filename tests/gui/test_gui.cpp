@@ -2724,6 +2724,7 @@ private slots:
         mcf_vm second{};
         qstrcpy(second.name, "far2");
         qstrcpy(second.base, "farimage");
+        qstrcpy(second.accel, "tcg"); /* works on every computer */
         qstrcpy(second.store, (chosen + "/").toUtf8().constData());
         QVERIFY2(mcf_vm_create(&manager, &second, 1, nullptr), manager.message);
         QVERIFY(mcf_vm_load(&manager, "far2", &got));
