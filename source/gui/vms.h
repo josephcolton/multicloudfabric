@@ -8,6 +8,7 @@
 #include <QStringList>
 
 extern "C" {
+#include "virtualization/usb.h"
 #include "virtualization/vm.h"
 }
 
@@ -16,13 +17,15 @@ extern "C" {
 struct VmInfo {
     QString name, error; /* error: why its settings cannot be read */
     mcf_vm settings{};
+    QString usb; /* the folder that is plugged in as a USB drive, or empty */
     mcf_vm_state state = MCF_VM_STOPPED;
 };
 
 /* What can be done with a VM, and whether it can be now. 'busy': something is
  * being done with it already. */
-enum class VmAction { Start, ShutDown, PowerOff, Settings, Eject, Snapshots, Image, Move, Reset, Delete };
+enum class VmAction { Start, ShutDown, PowerOff, Settings, Eject, Usb, Snapshots, Image, Move, Reset, Delete };
 bool vmAllows(const VmInfo &vm, bool busy, VmAction action);
+QString usbText(const VmInfo *vm); /* what the action for its USB drive would do */
 QString gigabytes(unsigned megabytes);
 
 /* How a VM is described to the user. */

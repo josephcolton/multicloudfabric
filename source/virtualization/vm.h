@@ -114,6 +114,15 @@ int mcf_vm_link_image(mcf_vm_manager *m, const mcf_vm *vm);
 void mcf_vm_disk_device(const mcf_vm *vm, unsigned number, char out[12]);
 /* If the folder of its disks is missing, as on a drive that is not connected, they are left there. */
 int mcf_vm_delete(mcf_vm_manager *m, const char *name);
+/* For what works on a VM: the path of a file in its folder; a lock, so that no two commands change
+ * it at once, or NULL; and a connection to a VM that should be running, or NULL. */
+int mcf_vm_file(mcf_vm_manager *m, char out[MCF_PATH], const char *name, const char *file);
+mcf_lock *mcf_vm_lock(mcf_vm_manager *m, const char *name);
+struct mcf_qmp *mcf_vm_connect(mcf_vm_manager *m, const char *name);
+/* Whether a USB drive is plugged in, and what QEMU calls it. See usb.h. */
+int mcf_vm_has_usb(mcf_vm_manager *m, const char *name);
+#define MCF_USB_NODE "usb"
+#define MCF_USB_DEVICE "usb-drive"
 int mcf_vm_screenshot(mcf_vm_manager *m, const char *name, const char *file);
 
 #endif

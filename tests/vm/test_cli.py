@@ -7,6 +7,7 @@
 Uses its own home folder, so it never touches your VMs. The folder's name has
 a space, a comma and an accent, because users' folders do too.
 """
+import hashlib
 import os
 import shutil
 import subprocess
@@ -222,14 +223,111 @@ def disks(vm, kind, letter, *where):
     step(f"/dev/{letter}db was used, went back with a snapshot, and was emptied by a reset")
 
 
+# Whenever a USB drive appears, checks its file system, runs the script on it, and says so until it is unplugged.
+USB_TEST = """#cloud-config
+bootcmd:
+  - |
+    cat >/run/usb.sh <<'END'
+    d=/dev/disk/by-label/MCFABRIC
+    mkdir -p /usb
+    while sleep 0.5; do
+      [ -b $d ] || continue
+      fsck.vfat -n $d >/run/usb.fsck 2>&1; bad=$?
+      mount $d /usb; cd /usb
+      { echo "fsck=$bad root=$(findmnt -no SOURCE /) usb=$(findmnt -no SOURCE /usb) removable=$(lsblk -ndo RM $d)"; cat /run/usb.fsck; } >"report $(hostname).txt"
+      . ./todo.sh
+      cd /; [ $stay ] || umount /usb
+      while [ -b $d ]; do echo "MCF-DONE-$(hostname)-$round-" >/dev/console; sleep 1; done
+      umount /usb 2>/dev/null
+    done
+    END
+    systemd-run --no-block sh /run/usb.sh
+"""
+
+
+def usb():
+    folder = FAR / "my files, é"
+    folder.mkdir(parents=True)
+
+    def put(name, text):
+        (folder / name).parent.mkdir(exist_ok=True)
+        (folder / name).write_text(text, encoding="utf-8", newline="\n")
+
+    def text(name):
+        return (folder / name).read_text(encoding="utf-8")
+
+    def todo(count, commands, stay=""):
+        put("todo.sh", f"round={count}\nstay={stay}\n{commands}\n")
+
+    def wait_done(vm, count):
+        deadline = time.monotonic() + 90
+        while f"MCF-DONE-{vm}-{count}-" not in console(vm):
+            assert time.monotonic() < deadline, f"{vm} did not use its USB drive; see {HOME}"
+            time.sleep(0.5)
+
+    for vm, kind in (("vm-a", "scsi"), ("vm-b", "virtio")):
+        cli("vm", "create", vm, "--base", "ubuntu.img", "--memory", "1024", "--password", PASSWORD, "--disk-type", kind)
+        (HOME / "vms" / vm / "seed" / "user-data").write_text(USB_TEST, newline="\n")
+    for name in ("both.txt", "gone.txt", "same.txt", "Long folder name/éß 你好.txt"):
+        put(name, "from here\n")
+    (folder / "big.bin").write_bytes(bytes(range(256)) * 40000)
+    todo(1, """hostname >>both.txt; rm -f gone.txt; hostname >"new from $(hostname).txt"
+        grep -q here Long*/* && sha256sum big.bin | cut -c1-64 >"sum $(hostname).txt"; mkdir -p "made there/deep"; cp big.bin "made there/deep/$(hostname).bin" """)
+    cli("vm", "usb", "plug", "vm-a", str(folder), says="has a USB drive")  # one while it is off
+    cli("vm", "start", "vm-a", "--headless")
+    cli("vm", "start", "vm-b", "--headless")
+    wait_ready("vm-b")
+    cli("vm", "usb", "plug", "vm-b", str(folder), says="lsblk")  # and one while it runs
+    cli("vm", "usb", "plug", "vm-b", str(folder), ok=False, says="already has")
+    wait_done("vm-a", 1)
+    wait_done("vm-b", 1)
+    cli("vm", "usb", "show", "vm-b", says="my files")
+    cli("vm", "usb", "unplug", "vm-a", "--delete", says="Deleted in the folder: 1")
+    cli("vm", "usb", "unplug", "vm-b", "--delete", says="new name")
+    assert text("both.txt") == "from here\nvm-a\n" and text("both (from vm-b).txt") == "from here\nvm-b\n"
+    assert text("new from vm-a.txt") == "vm-a\n" and text("new from vm-b.txt") == "vm-b\n" and not (folder / "gone.txt").exists()
+    big = (folder / "big.bin").read_bytes()
+    for vm in ("vm-a", "vm-b"):
+        assert text(f"sum {vm}.txt").strip() == hashlib.sha256(big).hexdigest(), "a file came to the VM damaged"
+        assert (folder / "made there" / "deep" / f"{vm}.bin").read_bytes() == big, "a file came back damaged"
+        report = text(f"report {vm}.txt")
+        assert "fsck=0" in report and "removable=1" in report, report
+    # The system must keep the names of its disks.
+    assert "root=/dev/sda1 usb=/dev/sdb1" in text("report vm-a.txt") and "root=/dev/vda1 usb=/dev/sda1" in text("report vm-b.txt")
+    step("two VMs used the same folder at the same time, and nothing was lost")
+
+    todo(2, "echo more >>same.txt; rm both.txt; sync", stay="yes")
+    cli("vm", "usb", "plug", "vm-a", str(folder))
+    wait_done("vm-a", 2)
+    cli("vm", "usb", "unplug", "vm-a", ok=False, says="still using")
+    cli("vm", "usb", "unplug", "vm-a", "--anyway", says="was not unmounted")
+    assert text("same.txt") == "from here\n" and text("same (from vm-a).txt") == "from here\nmore\n" and (folder / "both.txt").exists()
+    step("a drive that was still mounted was refused, then unplugged without replacing a file")
+
+    todo(3, "echo 3 >three.txt")
+    cli("vm", "usb", "plug", "vm-a", str(folder))
+    wait_done("vm-a", 3)
+    cli("vm", "shutdown", "vm-a")
+    cli("vm", "delete", "vm-a", "--yes", ok=False, says="Unplug it first")
+    cli("vm", "usb", "unplug", "vm-a")
+    assert text("three.txt") == "3\n"
+    cli("vm", "usb", "plug", "vm-b", str(folder))
+    cli("vm", "usb", "unplug", "vm-b", "--discard", says="Nothing was copied")
+    cli("vm", "usb", "show", "vm-b", says="No USB drive")
+    cli("vm", "stop", "vm-b")
+    cli("vm", "delete", "vm-a", "--yes")
+    cli("vm", "delete", "vm-b", "--yes")
+    step("a drive was unplugged after its VM was shut down, and one was thrown away")
+
+
 PARTS = {"lifecycle": lifecycle, "images": images, "snapshots": snapshots,
-         "scsi-disks": lambda: disks("vm-a", "scsi", "s"), "virtio-disks": lambda: disks("vm-b", "virtio", "v", "--folder", str(FAR))}
+         "scsi-disks": lambda: disks("vm-a", "scsi", "s"), "virtio-disks": lambda: disks("vm-b", "virtio", "v", "--folder", str(FAR)), "usb": usb}
 PASSWORD = 'a "b" \\c'
 if len(sys.argv) == 1:
     # The parts share nothing, so run some together. Needs about 4 GB of memory. More VMs at the
     # same time start too slowly.
     failed = []
-    for some in (list(PARTS)[:3], list(PARTS)[3:]):
+    for some in (list(PARTS)[:3], list(PARTS)[3:5], list(PARTS)[5:]):
         runs = [subprocess.Popen([sys.executable, __file__, part]) for part in some]
         failed += [r.args[-1] for r in runs if r.wait() != 0]
     print("FAILED: " + ", ".join(failed) if failed else "PASSED")

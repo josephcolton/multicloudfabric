@@ -32,6 +32,9 @@ QList<VmInfo> readVms(mcf_vm_manager manager, const QSet<QString> &busy)
             vm.error = QString::fromUtf8(manager.message);
         else if (!busy.contains(name))
             vm.state = mcf_vm_get_state(&manager, id.constData());
+        char folder[MCF_PATH];
+        if (mcf_usb_folder(&manager, id.constData(), folder))
+            vm.usb = QString::fromUtf8(folder);
         vms.append(vm);
     }
     return vms;
@@ -48,11 +51,18 @@ bool vmAllows(const VmInfo &vm, bool busy, VmAction action)
     case VmAction::ShutDown: return good && vm.state == MCF_VM_RUNNING;
     case VmAction::PowerOff: return good && !off;
     case VmAction::Eject: return good && off && vm.settings.iso[0];
+    case VmAction::Usb: return good && vm.state != MCF_VM_NOT_RESPONDING;
     case VmAction::Snapshots: return good;
     case VmAction::Reset: return good && off && vm.settings.base[0];
     case VmAction::Delete: return !busy && off; /* also when it is damaged */
     }
     return false;
+}
+
+QString usbText(const VmInfo *vm)
+{
+    return vm && !vm->usb.isEmpty() ? QCoreApplication::translate("Units", "Unplug the &USB drive")
+                                    : QCoreApplication::translate("Units", "Plug in a &USB drive...");
 }
 
 QString gigabytes(unsigned megabytes)

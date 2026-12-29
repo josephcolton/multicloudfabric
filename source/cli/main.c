@@ -12,6 +12,7 @@
 #include "network/replay.h"
 #include "platform/net.h"
 #include "platform/system.h"
+#include "virtualization/usb.h"
 #include "virtualization/vm.h"
 
 static const char usage[] =
@@ -103,6 +104,17 @@ static const char disk_usage[] =
     "  vm disk remove NAME NUMBER [--yes]\n"
     "  vm move NAME FOLDER         move the disks of a stopped VM to a new folder there, such as\n"
     "                              on another drive. 'vm move NAME --back' undoes that\n";
+static const char usb_usage[] =
+    "\n"
+    "  vm usb plug NAME FOLDER     make a USB drive from a folder of this computer, and plug it in,\n"
+    "                              also while the VM runs\n"
+    "  vm usb unplug NAME [--anyway] [--delete|--keep]\n"
+    "                              copy what was changed in the VM back to the folder. Unmount it\n"
+    "                              there first, or use --anyway. For files deleted in the VM, say\n"
+    "                              whether to delete them in the folder too, or it asks\n"
+    "  vm usb unplug NAME --discard\n"
+    "                              without copying anything back\n"
+    "  vm usb show NAME            show which folder is plugged in\n";
 static const char snapshot_usage[] =
     "\n"
     "  snapshot list VM            show what can be gone back to\n"
@@ -507,12 +519,91 @@ static int disk_command(int argc, char **argv)
     return usage_error("unknown or incomplete 'vm disk' command: ", command);
 }
 
+static int plug_in(const char *name, const char *folder)
+{
+    mcf_usb_result r;
+    const int ok = mcf_usb_plug(&manager, name, folder, &r);
+    if (ok)
+        printf("%s has a USB drive with the files of %s.\n%s", name, r.folder,
+               mcf_vm_get_state(&manager, name) == MCF_VM_STOPPED ? "" : "In Linux, lsblk shows its name, such as /dev/sdb1.\n");
+    if (ok && r.skipped)
+        printf("Note: %d of them could not be put on it, such as %s\n", r.skipped, r.first);
+    mcf_usb_free(&r);
+    return finish(ok, "", "");
+}
+
+static int unplug(const char *name, mcf_usb_way way, const char *gone)
+{
+    enum { SHOWN = 10 };
+    mcf_usb_result r;
+    const int ok = mcf_usb_unplug(&manager, name, way, &r);
+    if (!ok) {
+        if (r.in_use)
+            mcf_vm_fail(&manager, "'%s' is still using its USB drive. Unmount or eject it there first. With --anyway, it is "
+                                  "unplugged now, but some files may not be complete", name);
+    } else if (way == MCF_USB_DISCARD) {
+        printf("Unplugged the USB drive of %s. Nothing was copied to %s.\n", name, r.folder);
+    } else {
+        printf("Unplugged the USB drive of %s. Files copied to %s: %d\n", name, r.folder, r.written);
+        if (r.careful)
+            printf("Note: it was not unmounted, so some files may not be complete, and none in the folder were replaced.\n");
+        if (r.renamed)
+            printf("Files that got a new name with \"(from %s)\", so that none in the folder was lost: %d\n", name, r.renamed);
+    }
+    if (ok && r.gone.count) {
+        printf("Deleted in %s, but still in the folder:\n", name);
+        for (int i = 0; i < r.gone.count && i < SHOWN; i++)
+            printf("  %s\n", r.gone.items[i].path);
+        if (r.gone.count > SHOWN)
+            printf("  and %d more\n", r.gone.count - SHOWN);
+        if (gone ? !strcmp(gone, "--delete") : confirm("Delete them in %s too?", r.folder))
+            printf("Deleted in the folder: %d\n", mcf_usb_delete_gone(&r));
+    }
+    mcf_usb_free(&r);
+    return finish(ok, "", "");
+}
+
+static int usb_command(int argc, char **argv)
+{
+    char folder[MCF_PATH];
+    if (argc == 3 && !strcmp(argv[0], "plug"))
+        return plug_in(argv[1], argv[2]);
+    if (argc == 2 && !strcmp(argv[0], "show")) {
+        mcf_vm vm;
+        if (!mcf_vm_load(&manager, argv[1], &vm))
+            return finish(0, "", "");
+        if (mcf_usb_folder(&manager, argv[1], folder))
+            printf("%s\n", folder);
+        else
+            printf("No USB drive is plugged in.\n");
+        return 0;
+    }
+    if (argc >= 2 && !strcmp(argv[0], "unplug")) {
+        mcf_usb_way way = MCF_USB_NORMAL;
+        const char *gone = NULL;
+        for (int i = 2; i < argc; i++) {
+            if (!strcmp(argv[i], "--anyway"))
+                way = MCF_USB_ANYWAY;
+            else if (!strcmp(argv[i], "--discard") && argc == 3)
+                way = MCF_USB_DISCARD;
+            else if (!strcmp(argv[i], "--delete") || !strcmp(argv[i], "--keep"))
+                gone = argv[i];
+            else
+                return usage_error("unknown option ", argv[i]);
+        }
+        return unplug(argv[1], way, gone);
+    }
+    return usage_error("unknown or incomplete 'vm usb' command: ", argc ? argv[0] : "");
+}
+
 static int vm_command(int argc, char **argv)
 {
     if (argc == 1 && !strcmp(argv[0], "list"))
         return list_vms();
     if (argc && !strcmp(argv[0], "disk"))
         return disk_command(argc - 1, argv + 1);
+    if (argc && !strcmp(argv[0], "usb"))
+        return usb_command(argc - 1, argv + 1);
     if (argc < 2)
         return usage_error("unknown or incomplete 'vm' command", "");
     const char *command = argv[0], *name = argv[1];
@@ -1249,6 +1340,7 @@ int main(int argc, char **argv)
         fputs(more_usage, first >= argc ? stderr : stdout);
         fputs(replay_usage, first >= argc ? stderr : stdout);
         fputs(disk_usage, first >= argc ? stderr : stdout);
+        fputs(usb_usage, first >= argc ? stderr : stdout);
         fputs(snapshot_usage, first >= argc ? stderr : stdout);
         fputs(move_usage, first >= argc ? stderr : stdout);
         return first >= argc ? 2 : 0;

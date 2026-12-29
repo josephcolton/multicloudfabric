@@ -69,6 +69,15 @@ mcf_file_kind mcf_file_about(const char *path, int64_t *size)
     return S_ISREG(about.st_mode) ? MCF_FILE : S_ISDIR(about.st_mode) ? MCF_FOLDER : MCF_OTHER_FILE;
 }
 
+int64_t mcf_file_time(const char *path)
+{
+    struct stat about;
+    return stat(path, &about) == 0 ? (int64_t)about.st_mtime : 0;
+}
+
+int mcf_seek(FILE *f, int64_t place) { return fseeko(f, (off_t)place, SEEK_SET) == 0; }
+int mcf_set_size(FILE *f, int64_t size) { return ftruncate(fileno(f), (off_t)size) == 0; }
+
 int mcf_flush_to_disk(FILE *f) { return fflush(f) == 0 && fsync(fileno(f)) == 0; }
 
 int mcf_same_path(const char *a, const char *b, size_t n) { return strncmp(a, b, n) == 0; }
