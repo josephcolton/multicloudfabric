@@ -19,6 +19,7 @@ struct VmInfo {
     mcf_vm settings{};
     QString usb; /* the folder that is plugged in as a USB drive, or empty */
     mcf_vm_state state = MCF_VM_STOPPED;
+    bool away = false; /* the folder of its disks was not found, as when its drive is unplugged */
 };
 
 /* What can be done with a VM, and whether it can be now. 'busy': something is

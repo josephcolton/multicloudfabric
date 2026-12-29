@@ -328,6 +328,10 @@ static int list_vms(void)
             printf("%-20s %-15s %5u MB %5u  %-28s %s\n", vm.name,
                    states[mcf_vm_get_state(&manager, vm.name)], vm.memory, vm.cpus, vm.net,
                    vm.base[0] ? vm.base : iso ? iso + 1 : "installer (ejected)");
+            fflush(stdout);
+            if (vm.store[0] && !mcf_exists(vm.store))
+                fprintf(stderr, "Note: the disks of %s were not found in %s. If their drive was unplugged while it ran, nothing "
+                                "is being saved: plug it in, then stop and start %s.\n", vm.name, vm.store, vm.name);
         } else {
             printf("%-20s %s\n", list.names[i], manager.message);
             result = 1;

@@ -32,6 +32,7 @@ QList<VmInfo> readVms(mcf_vm_manager manager, const QSet<QString> &busy)
             vm.error = QString::fromUtf8(manager.message);
         else if (!busy.contains(name))
             vm.state = mcf_vm_get_state(&manager, id.constData());
+        vm.away = vm.settings.store[0] && !mcf_exists(vm.settings.store);
         char folder[MCF_PATH];
         if (mcf_usb_folder(&manager, id.constData(), folder))
             vm.usb = QString::fromUtf8(folder);

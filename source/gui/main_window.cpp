@@ -412,7 +412,9 @@ QString MainWindow::stateText(const VmInfo &vm) const
     if (!vm.error.isEmpty())
         return tr("Damaged");
     if (vm.state == MCF_VM_STOPPED)
-        return tr("Off");
+        return vm.away ? tr("Off, disks missing") : tr("Off");
+    if (lostDisks.contains(vm.name))
+        return vm.away ? tr("Disks missing") : tr("Needs a restart");
     if (shuttingDown.contains(vm.name))
         return tr("Shutting down...");
     return vm.state == MCF_VM_RUNNING ? tr("Running") : vm.state == MCF_VM_PAUSED ? tr("Paused")
@@ -424,6 +426,13 @@ void MainWindow::display(const QList<VmInfo> &now)
     const VmInfo *was = selected();
     QString chosen = was ? was->name : QString();
     vms = now;
+    for (const VmInfo &vm : std::as_const(vms))
+        if (!busy.contains(vm.name)) {
+            if (vm.state == MCF_VM_STOPPED)
+                lostDisks.remove(vm.name);
+            else if (vm.away)
+                lostDisks.insert(vm.name);
+        }
     {
         QSignalBlocker block(table);
         table->setRowCount(int(vms.size()));
@@ -604,7 +613,7 @@ VmView MainWindow::describe(const VmInfo &vm) const
                        odd = light(QColor("#d98b00"), true);
     VmView v;
     v.state = stateText(vm);
-    v.lamp = !vm.error.isEmpty() || busy.contains(vm.name) || shuttingDown.contains(vm.name) ? odd :
+    v.lamp = !vm.error.isEmpty() || busy.contains(vm.name) || shuttingDown.contains(vm.name) || vm.away || lostDisks.contains(vm.name) ? odd :
              vm.state == MCF_VM_STOPPED ? off : vm.state == MCF_VM_RUNNING ? on : odd;
     if (!vm.error.isEmpty()) {
         v.advice = vm.error;
@@ -620,6 +629,16 @@ VmView MainWindow::describe(const VmInfo &vm) const
         v.facts += (v.facts.isEmpty() ? "" : "\n") + tr("Its disks are in %1").arg(QDir::toNativeSeparators(QString::fromUtf8(s.store)));
     if (!vm.usb.isEmpty())
         v.facts += (v.facts.isEmpty() ? "" : "\n") + tr("USB drive: %1").arg(QDir::toNativeSeparators(vm.usb));
+    if (lostDisks.contains(vm.name)) {
+        v.advice = vm.away ? tr("The drive with its disks is missing, so nothing is being saved. Plug it back in, then use Power off and Start.")
+                           : tr("The drive with its disks was unplugged. It is back, but %1 cannot use it again until you restart it, and nothing "
+                                "is being saved. Use Power off, then Start.").arg(vm.name);
+        return v;
+    }
+    if (vm.away) {
+        v.advice = tr("The folder with its disks was not found. If it is on another drive, connect that drive before you press Start.");
+        return v;
+    }
     if (shuttingDown.contains(vm.name)) {
         bool slow = QDateTime::currentMSecsSinceEpoch() - shuttingDown[vm.name] > SLOW_SHUTDOWN_MS;
         v.advice = slow ? tr("It is taking a long time to shut down. It may be waiting for an answer "
