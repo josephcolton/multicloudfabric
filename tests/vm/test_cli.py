@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -20,6 +21,7 @@ BASE = Path("D:/vm/mcfabric") if WINDOWS else Path.home() / "mcfabric-vms"
 IMAGE = BASE / "images" / "ubuntu-26.04-server-cloudimg-amd64.img"
 CLI = ROOT / "build" / ("mingw/mcfabric-cli.exe" if WINDOWS else "linux/mcfabric-cli")
 HOME = BASE / "runs" / "cli test, é"
+FAR = Path(tempfile.gettempdir()).resolve() / "mcfabric far, away"  # where some keep their disks, maybe on another drive
 NEW_KEYS = "Generating public/private"  # only when a disk starts for the first time
 started = time.monotonic()
 
@@ -62,6 +64,8 @@ def clean():
             if path.is_file():
                 path.chmod(0o666)
         shutil.rmtree(HOME)
+    if FAR.exists():
+        shutil.rmtree(FAR)
 
 
 def lifecycle():
@@ -108,7 +112,8 @@ def lifecycle():
 
 
 def images():
-    cli("vm", "create", "vm-a", "--base", "ubuntu.img", "--memory", "1024", "--password", PASSWORD)
+    cli("vm", "create", "vm-a", "--base", "ubuntu.img", "--memory", "1024", "--password", PASSWORD, "--folder", str(FAR))
+    assert (FAR / "vm-a" / "disk.qcow2").exists() and not (HOME / "vms" / "vm-a" / "disk.qcow2").exists()
     cli("vm", "start", "vm-a", "--headless")
     wait_ready("vm-a")
     cli("image", "save", "vm-a", "class", ok=False, says="is running")
@@ -117,7 +122,7 @@ def images():
     cli("image", "save", "vm-a", "class", ok=False, says="already exists")
     step("image saved from a VM")
     cli("image", "add", str(HOME / "images" / "class.qcow2"), "copy")
-    cli("image", "add", str(HOME / "vms" / "vm-a" / "disk.qcow2"), "bad", ok=False,
+    cli("image", "add", str(FAR / "vm-a" / "disk.qcow2"), "bad", ok=False,
         says="depends on another file")
     assert "bad" not in cli("image", "list", says="copy.qcow2")
     step("image copied, and an unsafe one refused")
@@ -176,9 +181,9 @@ bootcmd:
 """
 
 
-def disks(vm, kind, letter):
+def disks(vm, kind, letter, *where):
     def seen(starts):
-        """Starts it, checks what it says, and shuts it down."""
+        """Starts it, and checks what it says."""
         cli("vm", "start", vm, "--headless")
         deadline = time.monotonic() + 90
         while "MCF disk=" not in console(vm):
@@ -187,14 +192,14 @@ def disks(vm, kind, letter):
         line = console(vm).split("MCF ")[-1].split(".")[0]
         assert f"disk=/dev/{letter}db root=/dev/{letter}da1 starts={starts} type=ext3 nic=enp0s1" in line, line
 
-    cli("vm", "create", vm, "--base", "ubuntu.img", "--memory", "1024", "--password", PASSWORD, "--disk-type", kind)
+    cli("vm", "create", vm, "--base", "ubuntu.img", "--memory", "1024", "--password", PASSWORD, "--disk-type", kind, *where)
     (HOME / "vms" / vm / "seed" / "user-data").write_text(DISK_TEST, newline="\n")
     cli("vm", "disk", "add", vm, "1")
     cli("vm", "disk", "list", vm, says=f"/dev/{letter}db")
     seen(1)
     cli("vm", "disk", "add", vm, "1", ok=False, says="is running")
     cli("vm", "disk", "remove", vm, "2", "--yes", ok=False, says="is running")
-    cli("vm", "stop", vm)  # it wrote everything to the disk
+    cli("vm", "shutdown", vm)  # cutting its power could damage its partitions: it enlarges one when new
     cli("snapshot", "take", vm, "one")
     seen(2)
     cli("vm", "stop", vm)
@@ -203,15 +208,16 @@ def disks(vm, kind, letter):
     cli("vm", "stop", vm)
     cli("vm", "reset", vm, "--yes")
     seen(1)
-    cli("vm", "stop", vm)
+    cli("vm", "shutdown", vm)
     cli("vm", "disk", "remove", vm, "2", ok=False, says="Nothing was changed", answer="n\n")
     cli("vm", "disk", "remove", vm, "2", "--yes")
     cli("vm", "delete", vm, "--yes")
+    assert not (FAR / vm).exists()
     step(f"/dev/{letter}db was used, went back with a snapshot, and was emptied by a reset")
 
 
 PARTS = {"lifecycle": lifecycle, "images": images, "snapshots": snapshots,
-         "scsi-disks": lambda: disks("vm-a", "scsi", "s"), "virtio-disks": lambda: disks("vm-b", "virtio", "v")}
+         "scsi-disks": lambda: disks("vm-a", "scsi", "s"), "virtio-disks": lambda: disks("vm-b", "virtio", "v", "--folder", str(FAR))}
 PASSWORD = 'a "b" \\c'
 if len(sys.argv) == 1:
     # The parts share nothing, so run some together. Needs about 4 GB of memory. More VMs at the
@@ -225,6 +231,7 @@ if len(sys.argv) == 1:
 
 PART = sys.argv[1]
 HOME = HOME / PART
+FAR = FAR / PART
 clean()
 (HOME / "images").mkdir(parents=True)
 os.link(IMAGE, HOME / "images" / "ubuntu.img")

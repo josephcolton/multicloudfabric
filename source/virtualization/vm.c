@@ -171,6 +171,8 @@ static int save_config(mcf_vm_manager *m, const mcf_vm *vm)
                "base=%s\niso=%s\n",
             vm->name, vm->memory, vm->cpus, vm->mac, vm->net, vm->accel, vm->base, vm->iso);
     /* Only if used, so that MCFabric 0.1 can read the others. */
+    if (vm->store[0])
+        fprintf(f, "store=%s\n", vm->store);
     if (strcmp(vm->disk_type, "virtio") != 0)
         fprintf(f, "disk-type=%s\n", vm->disk_type);
     for (unsigned i = 0; i < MCF_EXTRA_DISKS; i++)
@@ -207,6 +209,13 @@ static int valid_mac(const char *s)
         if (i % 3 == 2 ? s[i] != ':' : !isxdigit((unsigned char)s[i]))
             return 0;
     return s[17] == '\0';
+}
+
+/* The folder has the VM's name, so that it holds only the disks of this one. */
+static int valid_store(const char *path, const char *name)
+{
+    const char *slash = strrchr(path, '/');
+    return slash && slash != path && !strcmp(slash + 1, name);
 }
 
 static int valid_disk_type(const char *s) { return !strcmp(s, "scsi") || !strcmp(s, "virtio"); }
@@ -263,6 +272,8 @@ int mcf_vm_load(mcf_vm_manager *m, const char *name, mcf_vm *vm)
                 ok = copy_text(vm->base, sizeof vm->base, value);
             else if (!strcmp(line, "iso"))
                 ok = copy_text(vm->iso, sizeof vm->iso, value);
+            else if (!strcmp(line, "store"))
+                ok = valid_store(value, name) && copy_text(vm->store, sizeof vm->store, value);
             else if (!strcmp(line, "disk-type"))
                 ok = valid_disk_type(value) && copy_text(vm->disk_type, sizeof vm->disk_type, value);
             else if (!strncmp(line, "disk", 4) && line[4] >= '2' && line[4] < '2' + MCF_EXTRA_DISKS && !line[5])
@@ -368,7 +379,7 @@ static void image_disk_type(mcf_vm_manager *m, const char *file, char out[8])
 
 /* Copies a disk into images/ as one self-contained read-only file. */
 static int store_image(mcf_vm_manager *m, const char *source, const char *format,
-                       const char *name, const char *disk_type)
+                       const char *name, const char *disk_type, const char *folder)
 {
     char path[MCF_PATH], part[MCF_PATH], note[MCF_PATH], output[4096], file[256];
     size_t n = strlen(name);
@@ -391,7 +402,7 @@ static int store_image(mcf_vm_manager *m, const char *source, const char *format
     /* Compressing makes this several times faster as well as smaller. */
     const char *argv[] = {m->qemu_img, "convert", "-f", format, "-O", "qcow2", "-c",
                           "-o", "compression_type=zstd", "-W", "-m", "16", source, part, NULL};
-    if (mcf_run(argv, NULL, output, sizeof output) != 0) {
+    if (mcf_run(argv, folder, output, sizeof output) != 0) {
         mcf_remove_file(part);
         mcf_remove_file(note);
         return mcf_vm_fail(m, "copying the disk failed: %s", output);
@@ -426,7 +437,7 @@ int mcf_image_add(mcf_vm_manager *m, const char *file, const char *name)
             *dot = '\0';
         name = own_name;
     }
-    return store_image(m, path, info.format, name, "virtio");
+    return store_image(m, path, info.format, name, "virtio", NULL);
 }
 
 /* The file of a disk, which are numbered from 1. */
@@ -436,17 +447,33 @@ static const char *disk_file(unsigned number)
     return files[number - 1];
 }
 
+/* Where a disk is. Commands that also read its image must run in the VM's own folder. */
+static int disk_path(mcf_vm_manager *m, char out[MCF_PATH], const mcf_vm *vm, unsigned number)
+{
+    if (!vm->store[0])
+        return vm_path(m, out, vm->name, disk_file(number));
+    if (!mcf_exists(vm->store))
+        return mcf_vm_fail(m, "the disks of '%s' are in %s, which was not found. If that is on another drive, "
+                              "connect it and try again", vm->name, vm->store);
+    return mcf_path(out, "%s/%s", vm->store, disk_file(number)) ||
+           mcf_vm_fail(m, "the folder name is too long: %s", vm->store);
+}
+
 /* The first disk holds only what differs from the image, if there is one. The others start empty. */
 static int make_disk(mcf_vm_manager *m, const mcf_vm *vm, unsigned number, uint64_t size)
 {
-    char folder[MCF_PATH], backing[MCF_PATH], bytes[32], output[4096];
+    char folder[MCF_PATH], path[MCF_PATH], backing[MCF_PATH], bytes[32], output[4096];
     const char *argv[12];
     int n = 0;
-    if (!vm_path(m, folder, vm->name, ""))
+    if (!vm_path(m, folder, vm->name, "") || !disk_path(m, path, vm, number))
         return 0;
     snprintf(bytes, sizeof bytes, "%llu", (unsigned long long)size);
     /* Relative, so that the whole home folder can be moved. */
-    mcf_path(backing, "../../images/%s", vm->base);
+    if (!vm->store[0])
+        mcf_path(backing, "../../images/%s", vm->base);
+    else /* Written like this, it is looked for from the VM's own folder and not from the disk's. */
+        mcf_path(backing, "json:{\"driver\":\"qcow2\",\"file\":{\"driver\":\"file\","
+                          "\"filename\":\"../../images/%s\"}}", vm->base);
     argv[n++] = m->qemu_img;
     argv[n++] = "create";
     argv[n++] = "-q";
@@ -458,7 +485,7 @@ static int make_disk(mcf_vm_manager *m, const mcf_vm *vm, unsigned number, uint6
         argv[n++] = "-b";
         argv[n++] = backing;
     }
-    argv[n++] = disk_file(number);
+    argv[n++] = path;
     argv[n++] = bytes;
     argv[n] = NULL;
     if (mcf_run(argv, folder, output, sizeof output) != 0)
@@ -484,14 +511,24 @@ static int write_seed(mcf_vm_manager *m, const mcf_vm *vm, const char *password)
                       vm->name, vm->mac + 9, vm->name);
 }
 
-static int remove_vm_files(mcf_vm_manager *m, const char *name)
+static int remove_vm_files(mcf_vm_manager *m, const char *name, const char *store)
 {
     /* vm.conf goes last, so an interrupted delete can be repeated. Only known
      * files are removed; anything the user added keeps the folder in place. */
     static const char *const files[] = {
-        "disk.qcow2", "disk2.qcow2", "disk3.qcow2", "disk4.qcow2", "disk5.qcow2", "seed/user-data", "seed/meta-data", "console.log", "qemu.log",
-        "qmp.sock", "vm.conf.new", "screen.png"};
+        "seed/user-data", "seed/meta-data", "console.log", "qemu.log", "qmp.sock", "vm.conf.new", "screen.png"};
     char path[MCF_PATH];
+    if (store[0] && mcf_exists(store)) {
+        for (unsigned i = 1; i <= MCF_EXTRA_DISKS + 1; i++)
+            if (!mcf_path(path, "%s/%s", store, disk_file(i)) || !mcf_remove_file(path))
+                return mcf_vm_fail(m, "cannot delete %s", path);
+        if (!mcf_remove_dir(store))
+            return mcf_vm_fail(m, "%s holds files that MCFabric did not create; "
+                           "move them, then delete again", store);
+    }
+    for (unsigned i = 1; i <= MCF_EXTRA_DISKS + 1; i++)
+        if (!vm_path(m, path, name, disk_file(i)) || !mcf_remove_file(path))
+            return mcf_vm_fail(m, "cannot delete %s", path);
     for (size_t i = 0; i < sizeof files / sizeof *files; i++)
         if (!vm_path(m, path, name, files[i]) || !mcf_remove_file(path))
             return mcf_vm_fail(m, "cannot delete %s", path);
@@ -536,9 +573,47 @@ static int choose_mac(mcf_vm_manager *m, char out[18])
     return 1;
 }
 
+/* On Windows, QEMU cannot open paths with accented letters, except inside its own folder. */
+static int plain_path(const char *path)
+{
+#ifdef _WIN32
+    for (const char *p = path; *p; p++)
+        if ((unsigned char)*p > 126)
+            return 0;
+#else
+    (void)path;
+#endif
+    return 1;
+}
+
+int mcf_vm_check_store(mcf_vm_manager *m, const char *folder)
+{
+#ifdef _WIN32
+    enum { LONGEST = 200 }; /* Windows allows 259 with the names of the VM and its disk */
+#else
+    enum { LONGEST = 900 };
+#endif
+    char path[MCF_PATH];
+    const size_t n = strlen(m->home);
+    if (!mcf_absolute_path(path, folder) || strlen(path) > LONGEST)
+        return mcf_vm_fail(m, "the folder name is too long: %s", folder);
+    for (const char *p = path; *p; p++)
+        if ((unsigned char)*p < 32)
+            return mcf_vm_fail(m, "that folder has a name that cannot be used");
+    if (!plain_path(path))
+        return mcf_vm_fail(m, "QEMU cannot open disks in a folder whose name has accented or other special "
+                              "letters; choose another one: %s", path);
+    if (mcf_same_path(path, m->home, n) && (!path[n] || path[n] == '/'))
+        return mcf_vm_fail(m, "%s is where virtual machines are kept anyway; choose a folder outside it", path);
+    int64_t size;
+    if (mcf_file_about(path, &size) == MCF_FILE)
+        return mcf_vm_fail(m, "%s is not a folder", path);
+    return 1;
+}
+
 int mcf_vm_create(mcf_vm_manager *m, mcf_vm *vm, unsigned disk_gb, const char *password)
 {
-    char path[MCF_PATH], file[256];
+    char path[MCF_PATH], file[256], parent[MCF_PATH] = "";
     disk_info info;
     uint64_t size = (uint64_t)(disk_gb ? disk_gb : DEFAULT_DISK_GB) << 30;
     if (!need_qemu(m) || !mcf_valid_name(m, vm->name))
@@ -565,12 +640,9 @@ int mcf_vm_create(mcf_vm_manager *m, mcf_vm *vm, unsigned disk_gb, const char *p
             return mcf_vm_fail(m, "the file name is too long: %s", vm->iso);
         if (!mcf_exists(path))
             return mcf_vm_fail(m, "there is no file %s", path);
-#ifdef _WIN32
-        for (const char *p = path; *p; p++)
-            if ((unsigned char)*p > 126)
-                return mcf_vm_fail(m, "QEMU cannot open an installer whose path has accented or "
-                               "other special letters; move it, for example to C:/iso: %s", path);
-#endif
+        if (!plain_path(path))
+            return mcf_vm_fail(m, "QEMU cannot open an installer whose path has accented or "
+                           "other special letters; move it, for example to C:/iso: %s", path);
         copy_text(vm->iso, sizeof vm->iso, path);
     }
     if (!vm->disk_type[0]) /* so that disks have the names that most instructions use */
@@ -588,6 +660,16 @@ int mcf_vm_create(mcf_vm_manager *m, mcf_vm *vm, unsigned disk_gb, const char *p
     if (!vm->accel[0])
         copy_text(vm->accel, sizeof vm->accel, mcf_vm_default_accel());
 
+    if (vm->store[0]) {
+        if (!mcf_vm_check_store(m, vm->store) || !mcf_absolute_path(parent, vm->store))
+            return 0;
+        const size_t n = strlen(parent);
+        if (!mcf_path(vm->store, "%s%s%s", parent, n && parent[n - 1] == '/' ? "" : "/", vm->name))
+            return mcf_vm_fail(m, "the folder name is too long: %s", parent);
+        if (mcf_exists(vm->store))
+            return mcf_vm_fail(m, "there is already a folder %s. Choose another name or another folder", vm->store);
+    }
+
     mcf_lock *lock = lock_vm(m, vm->name);
     if (!lock)
         return 0;
@@ -597,11 +679,15 @@ int mcf_vm_create(mcf_vm_manager *m, mcf_vm *vm, unsigned disk_gb, const char *p
                                  : "cannot create a folder for '%s'", vm->name);
         ok = 0;
     } else if (ok) {
-        ok = choose_mac(m, vm->mac) && make_disk(m, vm, 1, size) &&
+        /* If the folder is not made here, it is not deleted either. */
+        const int stored = !parent[0] || (mcf_make_dirs(parent) && mcf_make_dir(vm->store));
+        if (!stored)
+            mcf_vm_fail(m, "cannot create %s", vm->store);
+        ok = stored && choose_mac(m, vm->mac) && make_disk(m, vm, 1, size) &&
              (!password || write_seed(m, vm, password)) && save_config(m, vm);
         if (!ok) {
             mcf_vm_manager ignored = *m; /* keep the first error message */
-            remove_vm_files(&ignored, vm->name);
+            remove_vm_files(&ignored, vm->name, stored ? vm->store : "");
         }
     }
     mcf_lock_release(lock);
@@ -703,8 +789,8 @@ int mcf_vm_start(mcf_vm_manager *m, const char *name, int headless)
 {
     mcf_vm vm;
     char folder[MCF_PATH], cd[MCF_PATH], path[MCF_PATH], log[MCF_PATH];
-    char nic[128], netdev[MCF_PATH], memory[16], cpus[16];
-    char drives[MCF_EXTRA_DISKS + 1][80], disks[MCF_EXTRA_DISKS + 1][80];
+    char nic[128], netdev[MCF_PATH], memory[16], cpus[16], stored[MCF_PATH], options[64];
+    char drives[MCF_EXTRA_DISKS + 1][MCF_PATH], disks[MCF_EXTRA_DISKS + 1][80];
     const char *argv[96];
     int n = 0, ok = 0;
     if (!need_qemu(m) || !mcf_vm_load(m, name, &vm))
@@ -723,12 +809,17 @@ int mcf_vm_start(mcf_vm_manager *m, const char *name, int headless)
                 "it is no longer needed", vm.iso, name);
         goto done;
     }
-    for (unsigned i = 0; i < MCF_EXTRA_DISKS; i++)
-        if (vm.extra[i] && (!vm_path(m, path, name, disk_file(i + 2)) || !mcf_exists(path))) {
-            mcf_vm_fail(m, "disk %u of '%s' is missing. Put its file back, or remove that disk from the "
-                    "settings: %s", i + 2, name, path);
+    for (unsigned i = 0; i <= MCF_EXTRA_DISKS; i++) {
+        if (i && !vm.extra[i - 1])
+            continue;
+        if (!disk_path(m, path, &vm, i + 1))
+            goto done;
+        if (!mcf_exists(path)) {
+            mcf_vm_fail(m, i ? "disk %u of '%s' is missing. Put its file back, or remove that disk from the settings: %s"
+                             : "disk %u of '%s' is missing. Put its file back: %s", i + 1, name, path);
             goto done;
         }
+    }
     snprintf(memory, sizeof memory, "%u", vm.memory);
     snprintf(cpus, sizeof cpus, "%u", vm.cpus);
     if (!vm_path(m, folder, name, "") || !vm_path(m, log, name, "qemu.log") ||
@@ -752,10 +843,11 @@ int mcf_vm_start(mcf_vm_manager *m, const char *name, int headless)
     for (unsigned i = 0; i <= MCF_EXTRA_DISKS; i++) {
         if (i && !vm.extra[i - 1])
             continue;
-        snprintf(drives[i], sizeof drives[i], "file=%s,format=qcow2,discard=unmap,if=%s", disk_file(i + 1),
-                 scsi ? "none" : "virtio");
-        if (scsi)
-            snprintf(drives[i] + strlen(drives[i]), sizeof drives[i] - strlen(drives[i]), ",id=disk%u", i + 1);
+        snprintf(options, sizeof options, scsi ? ",format=qcow2,discard=unmap,if=none,id=disk%u" :
+                                                 ",format=qcow2,discard=unmap,if=virtio", i + 1);
+        if (!disk_path(m, stored, &vm, i + 1) ||
+            !option_path(drives[i], "file=", vm.store[0] ? stored : disk_file(i + 1), options))
+            goto done;
         argv[n++] = "-drive"; argv[n++] = drives[i];
     }
     if (vm.iso[0]) {
@@ -890,13 +982,13 @@ int mcf_vm_screenshot(mcf_vm_manager *m, const char *name, const char *file)
 
 int mcf_image_save(mcf_vm_manager *m, const char *name, const char *image)
 {
-    char path[MCF_PATH];
+    char path[MCF_PATH], folder[MCF_PATH];
     mcf_vm vm;
     if (!need_qemu(m) || !mcf_vm_load(m, name, &vm))
         return 0;
     mcf_lock *lock = lock_vm(m, name);
-    int ok = lock && need_stopped(m, name) && vm_path(m, path, name, "disk.qcow2") &&
-             store_image(m, path, "qcow2", image, vm.disk_type);
+    int ok = lock && need_stopped(m, name) && disk_path(m, path, &vm, 1) && vm_path(m, folder, name, "") &&
+             store_image(m, path, "qcow2", image, vm.disk_type, folder);
     mcf_lock_release(lock);
     return ok;
 }
@@ -911,7 +1003,7 @@ int mcf_vm_reset(mcf_vm_manager *m, const char *name)
     if (!vm.base[0])
         return mcf_vm_fail(m, "'%s' was installed from an ISO, so it has no image to go back to", name);
     mcf_lock *lock = lock_vm(m, name);
-    int ok = lock && need_stopped(m, name) && vm_path(m, path, name, "disk.qcow2");
+    int ok = lock && need_stopped(m, name) && disk_path(m, path, &vm, 1);
     if (ok) {
         char image[MCF_PATH];
         /* Check everything the new disk needs before removing the old one. */
@@ -944,11 +1036,11 @@ static int valid_snapshot_name(mcf_vm_manager *m, const char *name)
                                        "and simple signs, not only digits", name, MCF_SNAPSHOT_NAME - 1);
 }
 
-static int read_snapshots(mcf_vm_manager *m, const char *name, unsigned disk, mcf_snapshot out[MCF_MAX_SNAPSHOTS])
+static int read_snapshots(mcf_vm_manager *m, const mcf_vm *vm, unsigned disk, mcf_snapshot out[MCF_MAX_SNAPSHOTS])
 {
     enum { LIMIT = 1 << 17 };
     char path[MCF_PATH];
-    if (!need_qemu(m) || !find_vm(m, name) || !vm_path(m, path, name, disk_file(disk)))
+    if (!need_qemu(m) || !disk_path(m, path, vm, disk))
         return -1;
     /* -U: a running VM has the disk open. */
     const char *argv[] = {m->qemu_img, "info", "-U", "--output=json", "-f", "qcow2", path, NULL};
@@ -983,7 +1075,8 @@ static int read_snapshots(mcf_vm_manager *m, const char *name, unsigned disk, mc
 /* The first disk has all snapshots of the VM. */
 int mcf_vm_snapshots(mcf_vm_manager *m, const char *name, mcf_snapshot out[MCF_MAX_SNAPSHOTS])
 {
-    return read_snapshots(m, name, 1, out);
+    mcf_vm vm;
+    return mcf_vm_load(m, name, &vm) ? read_snapshots(m, &vm, 1, out) : -1;
 }
 
 static int has_snapshot(const mcf_snapshot *all, int count, const char *snapshot)
@@ -994,12 +1087,12 @@ static int has_snapshot(const mcf_snapshot *all, int count, const char *snapshot
     return 0;
 }
 
-static int run_snapshot(mcf_vm_manager *m, const char *name, unsigned disk, const char *option, const char *snapshot)
+static int run_snapshot(mcf_vm_manager *m, const mcf_vm *vm, unsigned disk, const char *option, const char *snapshot)
 {
-    char path[MCF_PATH], output[4096];
+    char path[MCF_PATH], folder[MCF_PATH], output[4096];
     const char *argv[] = {m->qemu_img, "snapshot", option, snapshot, path, NULL};
-    return vm_path(m, path, name, disk_file(disk)) &&
-           (mcf_run(argv, NULL, output, sizeof output) == 0 || mcf_vm_fail(m, "QEMU refused: %s", output));
+    return disk_path(m, path, vm, disk) && vm_path(m, folder, vm->name, "") &&
+           (mcf_run(argv, folder, output, sizeof output) == 0 || mcf_vm_fail(m, "QEMU refused: %s", output));
 }
 
 /* Does something to the disks with one snapshot, which must exist or not. The first disk is last,
@@ -1020,15 +1113,15 @@ static int change_snapshot(mcf_vm_manager *m, const char *name, const char *snap
     for (unsigned disk = MCF_EXTRA_DISKS + 1; ok && disk > 1; disk--) {
         if (!vm.extra[disk - 2])
             continue;
-        const int n = read_snapshots(m, name, disk, all);
+        const int n = read_snapshots(m, &vm, disk, all);
         ok = n >= 0;
         const int found = ok && has_snapshot(all, n, snapshot);
         if (ok && take && found) /* left by one that was interrupted */
-            ok = run_snapshot(m, name, disk, "-d", snapshot);
+            ok = run_snapshot(m, &vm, disk, "-d", snapshot);
         if (ok && (take || found))
-            ok = run_snapshot(m, name, disk, option, snapshot);
+            ok = run_snapshot(m, &vm, disk, option, snapshot);
     }
-    ok = ok && run_snapshot(m, name, 1, option, snapshot);
+    ok = ok && run_snapshot(m, &vm, 1, option, snapshot);
     mcf_lock_release(lock);
     free(all);
     return ok;
@@ -1126,7 +1219,7 @@ int mcf_vm_add_disk(mcf_vm_manager *m, const char *name, unsigned number, unsign
         ok = make_disk(m, &vm, number, (uint64_t)gb << 30);
         if (ok && !save_config(m, &vm)) {
             ok = 0;
-            if (vm_path(m, path, name, disk_file(number)))
+            if (disk_path(m, path, &vm, number))
                 mcf_remove_file(path);
         }
     }
@@ -1147,7 +1240,7 @@ int mcf_vm_remove_disk(mcf_vm_manager *m, const char *name, unsigned number)
     if (ok) {
         /* First the settings: a file that is left over does no harm, but a missing one does. */
         vm.extra[number - 2] = 0;
-        ok = save_config(m, &vm) && vm_path(m, path, name, disk_file(number)) &&
+        ok = disk_path(m, path, &vm, number) && save_config(m, &vm) &&
              (mcf_remove_file(path) || mcf_vm_fail(m, "cannot delete %s", path));
     }
     mcf_lock_release(lock);
@@ -1165,10 +1258,12 @@ void mcf_vm_disk_device(const mcf_vm *vm, unsigned number, char out[12])
 
 int mcf_vm_delete(mcf_vm_manager *m, const char *name)
 {
+    mcf_vm vm;
     if (!find_vm(m, name))
         return 0;
+    mcf_vm_load(m, name, &vm); /* also deletes one whose other settings are damaged */
     mcf_lock *lock = lock_vm(m, name);
-    int ok = lock && need_stopped(m, name) && remove_vm_files(m, name);
+    int ok = lock && need_stopped(m, name) && remove_vm_files(m, name, vm.store);
     mcf_lock_release(lock);
     return ok;
 }

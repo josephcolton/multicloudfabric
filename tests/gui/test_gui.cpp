@@ -2682,6 +2682,110 @@ private slots:
         QVERIFY(image.setPermissions(QFile::ReadOwner | QFile::WriteOwner) && image.remove());
     }
 
+    void folders()
+    {
+        QTemporaryDir drive;
+        const QString chosen = QDir::cleanPath(drive.path()) + "/other, drive";
+        QVERIFY(QDir().mkpath(chosen));
+        /* The form offers a folder, remembers it, and refuses one that cannot be used. */
+        QString said;
+        {
+            NewVmDialog d(manager, {}, {});
+            auto *folder = find<QComboBox>(d, "folder");
+            QVERIFY(folder->count() == 2 && folder->currentIndex() == 0 && folder->currentText().contains("GB free"));
+            QCOMPARE(QString(d.settings().store), "");
+            answer(QMessageBox::Ok, &said);
+            QVERIFY(!d.addFolder(home.path() + "/vms") && said.contains("outside") && folder->count() == 2);
+            QVERIFY(d.addFolder(home.path()) && folder->currentIndex() == 0); /* the usual one */
+#ifdef _WIN32
+            answer(QMessageBox::Ok, &said);
+            QVERIFY(!d.addFolder(drive.path() + QString::fromUtf8("/caf\u00e9")) && said.contains("accented"));
+#endif
+            QVERIFY(d.addFolder(chosen) && d.addFolder(chosen) && folder->count() == 3);
+            QCOMPARE(QString(d.settings().store), chosen);
+            find<QLineEdit>(d, "name")->setText("web1");
+            d.setInstaller(iso);
+            picture(d, "new-folder");
+        }
+        NewVmDialog again(manager, {}, {});
+        QVERIFY(find<QComboBox>(again, "folder")->count() == 3 && find<QComboBox>(again, "folder")->currentIndex() == 0);
+        QVERIFY(find<QComboBox>(again, "folder")->itemText(1).contains("other, drive"));
+
+        /* An image, and a VM made from it there. */
+        mcf_vm vm{}, got{};
+        mcf_snapshot all[MCF_MAX_SNAPSHOTS];
+        qstrcpy(vm.name, "far1");
+        qstrcpy(vm.iso, iso.toUtf8().constData());
+        qstrcpy(vm.store, chosen.toUtf8().constData());
+        QVERIFY2(mcf_vm_create(&manager, &vm, 1, nullptr), manager.message);
+        const auto there = [&](const char *name) { return QFileInfo::exists(chosen + "/" + name); };
+        QVERIFY(there("far1/disk.qcow2") && !QFileInfo::exists(home.path() + "/vms/far1/disk.qcow2"));
+        QVERIFY2(mcf_image_save(&manager, "far1", "farimage"), manager.message);
+        mcf_vm second{};
+        qstrcpy(second.name, "far2");
+        qstrcpy(second.base, "farimage");
+        qstrcpy(second.accel, "tcg"); /* works on every computer */
+        qstrcpy(second.store, (chosen + "/").toUtf8().constData());
+        QVERIFY2(mcf_vm_create(&manager, &second, 1, nullptr), manager.message);
+        QVERIFY(mcf_vm_load(&manager, "far2", &got));
+        QCOMPARE(QString(got.store), chosen + "/far2");
+        QVERIFY2(mcf_vm_add_disk(&manager, "far2", 0, 1) && there("far2/disk2.qcow2"), manager.message);
+        QVERIFY2(mcf_vm_snapshot_take(&manager, "far2", "one") && mcf_vm_snapshot_restore(&manager, "far2", "one"), manager.message);
+        QCOMPARE(mcf_vm_snapshots(&manager, "far2", all), 1);
+        QVERIFY2(mcf_image_save(&manager, "far2", "farimage2"), manager.message); /* reads its image too */
+        QVERIFY2(mcf_vm_reset(&manager, "far2") && mcf_vm_snapshots(&manager, "far2", all) == 0, manager.message);
+        QVERIFY2(mcf_vm_start(&manager, "far2", 1) && mcf_vm_stop(&manager, "far2"), manager.message);
+
+        /* A folder that is there already is never used, nor deleted. */
+        QVERIFY(QDir().mkpath(chosen + "/mine"));
+        QFile mine(chosen + "/mine/disk.qcow2");
+        QVERIFY(mine.open(QIODevice::WriteOnly) && mine.write("x") == 1);
+        mine.close();
+        mcf_vm third{};
+        qstrcpy(third.name, "mine");
+        qstrcpy(third.iso, iso.toUtf8().constData());
+        qstrcpy(third.store, chosen.toUtf8().constData());
+        QVERIFY(!mcf_vm_create(&manager, &third, 1, nullptr) && QString(manager.message).contains("already a folder"));
+        QVERIFY(mine.size() == 1 && !QFileInfo::exists(home.path() + "/vms/mine"));
+
+        /* The drive is not connected. */
+        const QString away = drive.path() + "/away";
+        QVERIFY(QDir().rename(chosen, away));
+        QVERIFY(!mcf_vm_start(&manager, "far2", 1) && QString(manager.message).contains("connect it"));
+        QVERIFY(mcf_vm_snapshots(&manager, "far2", all) < 0 && !mcf_vm_reset(&manager, "far2") && !mcf_vm_add_disk(&manager, "far2", 0, 1) && !mcf_vm_remove_disk(&manager, "far2", 2));
+        QVERIFY(mcf_vm_load(&manager, "far2", &got) && got.extra[0] == 1);
+        QVERIFY(QDir().rename(away, chosen));
+
+        /* Deleting: with a file that is not ours, after damage to the settings, and without the drive. */
+        QFile note(chosen + "/far2/note.txt");
+        QVERIFY(note.open(QIODevice::WriteOnly));
+        note.close();
+        QVERIFY(!mcf_vm_delete(&manager, "far2") && QString(manager.message).contains("did not create") && note.exists());
+        QVERIFY(note.remove());
+        QFile conf(home.path() + "/vms/far2/vm.conf");
+        QVERIFY(conf.open(QIODevice::Append) && conf.write("nonsense=1\n") > 0);
+        conf.close();
+        QVERIFY(!mcf_vm_load(&manager, "far2", &got));
+        QVERIFY2(mcf_vm_delete(&manager, "far2") && !there("far2") && there("far1/disk.qcow2"), manager.message);
+        MainWindow w(manager);
+        w.show();
+        find<QTabWidget>(w, "tabs")->setCurrentIndex(0);
+        auto *table = find<QTableWidget>(w, "table");
+        QTRY_VERIFY((w.selectVm("far1"), table->currentRow() >= 0 && table->item(table->currentRow(), 0)->text() == "far1"));
+        QTRY_VERIFY(find<QAction>(w, "delete")->isEnabled());
+        QVERIFY(QDir().rename(chosen, away));
+        answer(QMessageBox::Yes, &said);
+        find<QAction>(w, "delete")->trigger();
+        QVERIFY(said.contains("was not found") && said.contains("stay there"));
+        QTRY_VERIFY(!QFileInfo::exists(home.path() + "/vms/far1"));
+        QVERIFY(QFileInfo::exists(away + "/far1/disk.qcow2"));
+        for (const char *name : {"farimage", "farimage2"}) {
+            QFile image(home.path() + "/images/" + name + ".qcow2");
+            QVERIFY(image.setPermissions(QFile::ReadOwner | QFile::WriteOwner) && image.remove());
+        }
+        QSettings().remove("diskFolders");
+    }
+
     void snapshots()
     {
         mcf_vm vm{};

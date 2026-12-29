@@ -12,6 +12,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSettings>
@@ -104,6 +105,19 @@ NewVmDialog::NewVmDialog(const mcf_vm_manager &m, const QStringList &names, cons
     disk->setSuffix(tr(" GB"));
     disk->setToolTip(tr("The most it can grow to. An empty disk takes almost no space."));
     form->addRow(tr("&Disk:"), disk);
+    folder = new QComboBox;
+    folder->setObjectName("folder");
+    folder->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    folder->setMinimumContentsLength(20);
+    folder->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    folder->setToolTip(tr("Where its disks are stored. They grow as they fill, so a drive with plenty of space is best."));
+    folder->addItem(tr("Another folder..."));
+    insertFolder(0, QString());
+    folder->setCurrentIndex(0);
+    for (const QString &f : QSettings().value("diskFolders").toStringList())
+        if (mcf_vm_manager m = manager; QFileInfo(f).isDir() && mcf_vm_check_store(&m, f.toUtf8().constData()))
+            insertFolder(folder->count() - 1, f);
+    form->addRow(tr("St&ore it in:"), folder);
     start = new QCheckBox(tr("&Start it now"));
     start->setObjectName("start");
     start->setChecked(true);
@@ -134,6 +148,7 @@ NewVmDialog::NewVmDialog(const mcf_vm_manager &m, const QStringList &names, cons
     connect(installer, &QLineEdit::textChanged, this, &NewVmDialog::update);
     connect(network, &QComboBox::currentIndexChanged, this, &NewVmDialog::update);
     connect(fromInstaller, &QRadioButton::toggled, this, &NewVmDialog::update);
+    connect(folder, &QComboBox::activated, this, &NewVmDialog::chooseFolder);
     connect(memory, &QDoubleSpinBox::valueChanged, this, [this] { memoryChosen = true; });
     update();
     resize(560, sizeHint().height());
@@ -150,6 +165,50 @@ void NewVmDialog::browse()
         return;
     saved.setValue("installerFolder", QFileInfo(file).absolutePath());
     setInstaller(file);
+}
+
+/* An empty name is the folder of all virtual machines. */
+void NewVmDialog::insertFolder(int index, const QString &path)
+{
+    const QString shown = QDir::toNativeSeparators(path.isEmpty() ? QString::fromUtf8(manager.home) : path);
+    const qint64 free = mcf_free_disk(path.isEmpty() ? manager.home : path.toUtf8().constData());
+    folder->insertItem(index, free < 0 ? shown : tr("%1 (%2 GB free)").arg(shown).arg(free / 1024), path);
+}
+
+void NewVmDialog::chooseFolder(int index)
+{
+    if (index != folder->count() - 1) {
+        folderBefore = index;
+        return;
+    }
+    folder->setCurrentIndex(folderBefore);
+    const QString chosen = QFileDialog::getExistingDirectory(this, tr("Choose a folder for its disks"),
+                                                             folder->itemData(folderBefore).toString());
+    if (!chosen.isEmpty())
+        addFolder(chosen);
+}
+
+bool NewVmDialog::addFolder(const QString &chosen)
+{
+    const QString path = QDir::cleanPath(QDir(chosen).absolutePath());
+    int index = path.compare(QDir::cleanPath(QString::fromUtf8(manager.home)), Qt::CaseInsensitive) ? folder->findData(path) : 0;
+    if (index < 0) {
+        mcf_vm_manager m = manager;
+        if (!mcf_vm_check_store(&m, path.toUtf8().constData())) {
+            QMessageBox::warning(this, tr("Choose another folder"), QString::fromUtf8(m.message));
+            return false;
+        }
+        index = 1;
+        insertFolder(index, path);
+        QSettings saved;
+        QStringList all = saved.value("diskFolders").toStringList();
+        all.removeAll(path);
+        all.prepend(path);
+        saved.setValue("diskFolders", all.mid(0, 5));
+    }
+    folder->setCurrentIndex(index);
+    folderBefore = index;
+    return true;
 }
 
 void NewVmDialog::setInstaller(const QString &file)
@@ -220,6 +279,7 @@ mcf_vm NewVmDialog::settings() const
         qstrncpy(vm.base, image->currentText().toUtf8().constData(), sizeof vm.base);
     if (int place = network->currentIndex() - 1; place >= 0)
         qstrncpy(vm.net, places[place].net.toUtf8().constData(), sizeof vm.net);
+    qstrncpy(vm.store, folder->currentData().toString().toUtf8().constData(), sizeof vm.store);
     vm.memory = unsigned(memory->value() * 1024);
     vm.cpus = unsigned(cpus->value());
     return vm;

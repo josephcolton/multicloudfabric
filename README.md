@@ -36,6 +36,15 @@ Example networks are put in the `MCFabric` folder in your documents. Installing 
 
 **File > Keep virtual machines in another folder** chooses where they are kept, such as a bigger disk, and can move everything there. Turn all virtual machines and networks off first. The old files are deleted only after everything was copied and checked, so it can be canceled until then. If the disk is almost full, MCFabric warns you. `MCFABRIC_HOME` or `mcfabric --home FOLDER` does the same, and `mcfabric-cli` uses only `MCFABRIC_HOME` or its own `--home`. `mcfabric-cli move FOLDER` moves everything too.
 
+### Keep a virtual machine on another drive
+
+When you create a virtual machine, **Store it in** offers the folder of all virtual machines, and **Another folder**. Its disks then go in a new folder there, with its name. Folders that you used before stay in the list.
+
+- The drive must be connected when you use that virtual machine. It must allow big files, as NTFS and exFAT do, but FAT32 does not.
+- Its settings stay with the others, and so does its image. If you move everything to another folder later, these disks stay where they are.
+- Do not move or rename the folder yourself. **Delete** also deletes the disks there. If the drive is not connected then, they stay on it.
+- On Windows, the name of the folder cannot have accented letters.
+
 ### Add a disk
 
 To practice partitions and file systems, give a virtual machine more disks, up to four:
@@ -348,6 +357,8 @@ mcfabric-cli vm eject master
 mcfabric-cli image save master ubuntu-server
 mcfabric-cli vm create server1 --base ubuntu-server
 ```
+
+`vm create --folder E:/VMs` keeps the disks of the new VM in a folder there, such as on another drive.
 
 Add empty disks to a VM that is off, and see what Linux calls them:
 

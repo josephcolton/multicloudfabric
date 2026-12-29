@@ -33,10 +33,13 @@ public:
     QByteArray password() const; /* empty for none */
     bool startNow() const;
     void setInstaller(const QString &file);
+    bool addFolder(const QString &folder); /* offers it for the disk, and chooses it */
     void setNetwork(const QString &net); /* chooses one of the places */
 
 private:
     void browse();
+    void chooseFolder(int index);
+    void insertFolder(int index, const QString &folder);
     void update();
     QString problem() const; /* why it cannot be created yet */
 
@@ -48,7 +51,8 @@ private:
     QLineEdit *installer, *passwordEdit;
     QRadioButton *fromInstaller, *fromImage;
     QPushButton *browseButton, *create;
-    QComboBox *image, *network;
+    QComboBox *image, *network, *folder;
+    int folderBefore = 0;
     QDoubleSpinBox *memory;
     QSpinBox *cpus, *disk;
     QCheckBox *start;
