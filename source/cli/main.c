@@ -29,6 +29,7 @@ static const char usage[] =
     "      --memory MB        default 2048\n"
     "      --cpus N           default 2\n"
     "      --disk GB          default 25, uses space only as it fills\n"
+    "      --disk-type NAME   scsi (/dev/sda), the default with --iso, or virtio (/dev/vda)\n"
     "      --net nat|none     default nat, which gives internet access\n"
     "      --accel NAME       default whpx on Windows, kvm on Linux; tcg is slow\n"
     "      --password TEXT    for Ubuntu cloud images: log in as 'ubuntu'\n"
@@ -93,10 +94,15 @@ static const char replay_usage[] =
     "  replay jump NETWORK TIME    go on from another hour\n"
     "  replay pause|continue|stop NETWORK\n"
     "                              stop also gives the paths the delays from before\n";
+static const char disk_usage[] =
+    "\n"
+    "  vm disk list NAME\n"
+    "  vm disk add NAME GB         add an empty disk to a stopped VM, up to 4\n"
+    "  vm disk remove NAME NUMBER [--yes]\n";
 static const char snapshot_usage[] =
     "\n"
     "  snapshot list VM            show what can be gone back to\n"
-    "  snapshot take VM NAME       remember what is on the disk of a stopped VM\n"
+    "  snapshot take VM NAME       remember what is on the disks of a stopped VM\n"
     "  snapshot restore VM NAME [--yes]\n"
     "                              go back to that; everything changed since is lost\n"
     "  snapshot delete VM NAME [--yes]\n";
@@ -254,7 +260,7 @@ static int check(void)
 static void print_image(const char *name, void *count)
 {
     size_t n = strlen(name);
-    if (n > 5 && !strcmp(name + n - 5, ".part"))
+    if (name[0] == '.' || (n > 5 && !strcmp(name + n - 5, ".part")))
         return;
     printf("%s\n", name);
     ++*(int *)count;
@@ -349,6 +355,8 @@ static int create(const char *name, char **options, int count)
             ok = number_option(value, 1, 64, &vm.cpus);
         else if (!strcmp(option, "--disk"))
             ok = number_option(value, 1, 65536, &disk);
+        else if (!strcmp(option, "--disk-type"))
+            ok = (!strcmp(value, "scsi") || !strcmp(value, "virtio")) && strcpy(vm.disk_type, value);
         else if (!strcmp(option, "--net"))
             ok = (!strcmp(value, "nat") || !strcmp(value, "none")) && strcpy(vm.net, value);
         else if (!strcmp(option, "--accel"))
@@ -439,10 +447,40 @@ static int snapshot_command(int argc, char **argv)
     return usage_error("unknown or incomplete 'snapshot' command: ", argc ? argv[0] : "");
 }
 
+static int disk_command(int argc, char **argv)
+{
+    unsigned number = 0;
+    const char *command = argc ? argv[0] : "", *name = argc > 1 ? argv[1] : "";
+    if (argc == 2 && !strcmp(command, "list")) {
+        mcf_vm vm;
+        char device[12];
+        if (!mcf_vm_load(&manager, name, &vm))
+            return finish(0, "", "");
+        printf("%-7s %-9s %s\n", "NUMBER", "IN LINUX", "SIZE");
+        mcf_vm_disk_device(&vm, 1, device);
+        printf("%-7d %-9s (the system)\n", 1, device);
+        for (unsigned i = 0; i < MCF_EXTRA_DISKS; i++)
+            if (vm.extra[i]) {
+                mcf_vm_disk_device(&vm, i + 2, device);
+                printf("%-7u %-9s %u GB\n", i + 2, device, vm.extra[i]);
+            }
+        return 0;
+    }
+    if (argc == 3 && !strcmp(command, "add") && number_option(argv[2], 1, 65536, &number))
+        return finish(mcf_vm_add_disk(&manager, name, 0, number), "Added an empty disk to %s.\n", name);
+    const int yes = argc == 4 && !strcmp(argv[3], "--yes");
+    if ((argc == 3 || yes) && !strcmp(command, "remove") && number_option(argv[2], 1, 99, &number))
+        return !yes && !confirm("Delete disk %s and everything on it, also in snapshots?", argv[2]) ? 1 :
+               finish(mcf_vm_remove_disk(&manager, name, number), "Removed the disk from %s.\n", name);
+    return usage_error("unknown or incomplete 'vm disk' command: ", command);
+}
+
 static int vm_command(int argc, char **argv)
 {
     if (argc == 1 && !strcmp(argv[0], "list"))
         return list_vms();
+    if (argc && !strcmp(argv[0], "disk"))
+        return disk_command(argc - 1, argv + 1);
     if (argc < 2)
         return usage_error("unknown or incomplete 'vm' command", "");
     const char *command = argv[0], *name = argv[1];
@@ -455,10 +493,10 @@ static int vm_command(int argc, char **argv)
     int yes = argc == 3 && !strcmp(argv[2], "--yes");
     if (argc == 2 || yes) {
         if (!strcmp(command, "reset"))
-            return !yes && !confirm("Erase everything changed in %s, and its snapshots?", name) ? 1 :
+            return !yes && !confirm("Erase everything changed in %s, also on its other disks, and its snapshots?", name) ? 1 :
                    finish(mcf_vm_reset(&manager, name), "%s is back to its image.\n", name);
         if (!strcmp(command, "delete"))
-            return !yes && !confirm("Delete %s and its disk?", name) ? 1 :
+            return !yes && !confirm("Delete %s and its disks?", name) ? 1 :
                    finish(mcf_vm_delete(&manager, name), "Deleted %s.\n", name);
     }
     if (argc == 2) {
@@ -1181,6 +1219,7 @@ int main(int argc, char **argv)
         fputs(route_usage, first >= argc ? stderr : stdout);
         fputs(more_usage, first >= argc ? stderr : stdout);
         fputs(replay_usage, first >= argc ? stderr : stdout);
+        fputs(disk_usage, first >= argc ? stderr : stdout);
         fputs(snapshot_usage, first >= argc ? stderr : stdout);
         fputs(move_usage, first >= argc ? stderr : stdout);
         return first >= argc ? 2 : 0;

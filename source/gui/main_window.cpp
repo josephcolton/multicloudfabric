@@ -47,6 +47,7 @@
 #include "gui/link_stats.h"
 #include "gui/move_dialog.h"
 #include "gui/network_page.h"
+#include "gui/settings_dialog.h"
 #include "gui/snapshot_dialog.h"
 #include "gui/stats_page.h"
 #include "gui/new_network_dialog.h"
@@ -269,14 +270,14 @@ void MainWindow::makeActions()
     shutDownAction = addVm(tr("S&hut down"), "shutDown", tr("Ask it to shut down normally"), VmAction::ShutDown);
     powerOffAction = addVm(tr("&Power off"), "powerOff", tr("Cut its power, for when it does not respond"),
                            VmAction::PowerOff);
-    settingsAction = addVm(tr("S&ettings..."), "settings", tr("Change its memory and processors"), VmAction::Settings);
+    settingsAction = addVm(tr("S&ettings..."), "settings", tr("Change its memory, processors and disks"), VmAction::Settings);
     ejectAction = addVm(tr("&Remove the installer"), "eject", tr("Take out the ISO file it was installed from"),
                         VmAction::Eject);
-    snapshotsAction = addVm(tr("S&napshots..."), "snapshots", tr("Remember what is on its disk, and go back to it later"), VmAction::Snapshots);
+    snapshotsAction = addVm(tr("S&napshots..."), "snapshots", tr("Remember what is on its disks, and go back to it later"), VmAction::Snapshots);
     imageAction = addVm(tr("Save as an &image..."), "image",
                         tr("Make an image, from which new virtual machines can be made quickly"), VmAction::Image);
     resetAction = addVm(tr("Go &back to the image..."), "reset", tr("Undo everything done in it"), VmAction::Reset);
-    deleteAction = addVm(tr("&Delete..."), "delete", tr("Delete it and its disk"), VmAction::Delete);
+    deleteAction = addVm(tr("&Delete..."), "delete", tr("Delete it and its disks"), VmAction::Delete);
     newNetAction = add(tr("New net&work..."), "newNet", tr("Create a network"), [this] { newNetwork(); });
     openAction = add(tr("&Open topology..."), "open", tr("Add a network described by a topology file"),
                      [this] { chooseTopology(); });
@@ -850,30 +851,11 @@ void MainWindow::editSettings(QString name)
     const VmInfo *vm = findVm(name);
     if (!vm)
         return;
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("Settings of %1").arg(name));
-    auto *form = new QFormLayout(&dialog);
-    auto *memory = new QDoubleSpinBox;
-    memory->setRange(0.5, 256);
-    memory->setSingleStep(0.5);
-    memory->setDecimals(1);
-    memory->setSuffix(tr(" GB"));
-    memory->setValue(vm->settings.memory / 1024.0);
-    auto *cpus = new QSpinBox;
-    cpus->setRange(1, qMax(int(vm->settings.cpus), qBound(1, QThread::idealThreadCount(), 64)));
-    cpus->setValue(int(vm->settings.cpus));
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    form->addRow(tr("&Memory:"), memory);
-    form->addRow(tr("&Processors:"), cpus);
-    form->addRow(buttons);
-    if (dialog.exec() != QDialog::Accepted)
-        return;
-    unsigned megabytes = unsigned(memory->value() * 1024), count = unsigned(cpus->value());
-    run(name, tr("Changing..."), [name, megabytes, count](mcf_vm_manager &m) {
-        return mcf_vm_set_hardware(&m, name.toUtf8().constData(), megabytes, count) != 0;
-    });
+    SettingsDialog dialog(*vm, this);
+    if (dialog.exec() == QDialog::Accepted)
+        run(name, tr("Changing..."), [id = name.toUtf8(), changes = dialog.changes()](mcf_vm_manager &m) {
+            return SettingsDialog::save(m, id, changes);
+        });
 }
 
 void MainWindow::ejectInstaller(QString name)
@@ -885,10 +867,14 @@ void MainWindow::ejectInstaller(QString name)
 
 void MainWindow::saveImage(QString name)
 {
-    bool ok = false;
+    bool ok = false, more = false;
+    if (const VmInfo *vm = findVm(name))
+        more = std::any_of(std::begin(vm->settings.extra), std::end(vm->settings.extra), [](unsigned gb) { return gb != 0; });
     QString image = QInputDialog::getText(this, tr("Save %1 as an image").arg(name),
         tr("New virtual machines can be made from the image, with everything now in %1,\n"
-           "including its users and host name. This can take several minutes.\n\nName of the image:").arg(name),
+           "including its users and host name. This can take several minutes.%2\n\nName of the image:")
+            .arg(name, more ? tr("\n\nOnly the disk with the system is saved. If %1 mounts its other disks when it starts,\n"
+                                 "remove their lines from /etc/fstab first.").arg(name) : QString()),
         QLineEdit::Normal, name, &ok).trimmed();
     if (ok && !image.isEmpty())
         run(name, tr("Saving an image..."), [name, image](mcf_vm_manager &m) {
@@ -945,7 +931,7 @@ void MainWindow::showSnapshots(const QString &name)
 void MainWindow::resetVm(QString name)
 {
     if (QMessageBox::warning(this, tr("Go back to the image?"),
-            tr("Everything done in %1 since it was created will be erased, and its snapshots too. This cannot be undone.").arg(name),
+            tr("Everything done in %1 since it was created will be erased, also on its other disks, and its snapshots too. This cannot be undone.").arg(name),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes)
         run(name, tr("Erasing changes..."), [name](mcf_vm_manager &m) {
             return mcf_vm_reset(&m, name.toUtf8().constData()) != 0;
@@ -955,7 +941,7 @@ void MainWindow::resetVm(QString name)
 void MainWindow::deleteVm(QString name)
 {
     if (QMessageBox::warning(this, tr("Delete %1?").arg(name),
-            tr("%1 and everything on its disk will be deleted. This cannot be undone.").arg(name),
+            tr("%1 and everything on its disks will be deleted. This cannot be undone.").arg(name),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes)
         run(name, tr("Deleting..."), [name](mcf_vm_manager &m) {
             return mcf_vm_delete(&m, name.toUtf8().constData()) != 0;

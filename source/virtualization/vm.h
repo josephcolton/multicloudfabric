@@ -10,13 +10,14 @@
  * Manages QEMU virtual machines kept in folders:
  *
  *   <home>/images/          disks that new VMs can start from
- *   <home>/vms/<name>/      vm.conf (settings), disk.qcow2, logs
+ *   <home>/vms/<name>/      vm.conf (settings), disk.qcow2, other disks, logs
  *
  * A VM made from an image stores only its changes, so its image must stay in
  * place and unmodified. QEMU keeps running after the calling program exits;
  * whether a VM is running is found by asking QEMU itself.
  */
 #define MCF_NAME 41
+enum { MCF_EXTRA_DISKS = 4 };
 
 typedef struct {
     char message[1536]; /* why the last call failed */
@@ -30,7 +31,9 @@ typedef struct {
     char iso[MCF_PATH];  /* installer in the CD drive, or empty */
     char mac[18], accel[8];
     char net[104];       /* "nat", "none", or network/host.interface */
+    char disk_type[8];   /* "scsi": /dev/sda, sdb... or "virtio": /dev/vda, vdb... */
     unsigned memory, cpus; /* memory in MB */
+    unsigned extra[MCF_EXTRA_DISKS]; /* other disks, disk2.qcow2 and so on: GB, or 0 if none */
 } mcf_vm;
 
 typedef enum { MCF_VM_STOPPED, MCF_VM_RUNNING, MCF_VM_PAUSED, MCF_VM_NOT_RESPONDING } mcf_vm_state;
@@ -49,7 +52,7 @@ const char *mcf_vm_default_accel(void);
 
 /* Copies a disk into images/. 'name' may be NULL to use the file's own name. */
 int mcf_image_add(mcf_vm_manager *m, const char *file, const char *name);
-/* Makes an image from a stopped VM's disk. */
+/* Makes an image from a stopped VM's first disk. */
 int mcf_image_save(mcf_vm_manager *m, const char *vm, const char *name);
 
 /* Empty or zero settings get defaults. disk_gb is a minimum size. password,
@@ -65,7 +68,7 @@ int mcf_vm_shutdown(mcf_vm_manager *m, const char *name, unsigned wait_seconds);
 int mcf_vm_stop(mcf_vm_manager *m, const char *name); /* like pulling the plug */
 int mcf_vm_reset(mcf_vm_manager *m, const char *name); /* back to its image, without its snapshots */
 
-/* A snapshot keeps what was on the disk at some time. It is inside the disk's file, and takes
+/* A snapshot keeps what was on the disks at some time. It is inside their files, and takes
  * space only for what is changed later. Settings such as the memory are not part of it. */
 enum { MCF_SNAPSHOT_NAME = 61, MCF_MAX_SNAPSHOTS = 100 };
 typedef struct {
@@ -74,7 +77,8 @@ typedef struct {
 } mcf_snapshot;
 /* Lists them, oldest first, also while the VM runs. Returns how many there are, or -1. */
 int mcf_vm_snapshots(mcf_vm_manager *m, const char *name, mcf_snapshot out[MCF_MAX_SNAPSHOTS]);
-/* For the others, the VM must be off. Going back loses everything since, but no snapshots. */
+/* For the others, the VM must be off. Going back loses everything since, but no snapshots.
+ * A disk that was added after the snapshot stays as it is. */
 int mcf_vm_snapshot_take(mcf_vm_manager *m, const char *name, const char *snapshot);
 int mcf_vm_snapshot_restore(mcf_vm_manager *m, const char *name, const char *snapshot);
 int mcf_vm_snapshot_delete(mcf_vm_manager *m, const char *name, const char *snapshot);
@@ -86,6 +90,12 @@ int mcf_vm_find_by_net(mcf_vm_manager *m, const char *net, const char *except,
 /* Changes a stopped VM. */
 int mcf_vm_set_hardware(mcf_vm_manager *m, const char *name, unsigned memory, unsigned cpus);
 int mcf_vm_eject(mcf_vm_manager *m, const char *name);
+/* Adds an empty disk to a stopped VM, or deletes one. They are numbered from 2; adding
+ * number 0 takes the first that is free. */
+int mcf_vm_add_disk(mcf_vm_manager *m, const char *name, unsigned number, unsigned gb);
+int mcf_vm_remove_disk(mcf_vm_manager *m, const char *name, unsigned number);
+/* What Linux in the VM calls a disk, such as /dev/sdb. Disk 1 is the one it starts from. */
+void mcf_vm_disk_device(const mcf_vm *vm, unsigned number, char out[12]);
 int mcf_vm_delete(mcf_vm_manager *m, const char *name);
 int mcf_vm_screenshot(mcf_vm_manager *m, const char *name, const char *file);
 

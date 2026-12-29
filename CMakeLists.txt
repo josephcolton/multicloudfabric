@@ -114,6 +114,7 @@ if(MCF_GUI)
     source/gui/region_table.cpp
     source/gui/replay_panel.cpp
     source/gui/route_form.cpp
+    source/gui/settings_dialog.cpp
     source/gui/snapshot_dialog.cpp
     source/gui/stats_page.cpp
     source/gui/traffic_forms.cpp
@@ -147,7 +148,7 @@ if(MCF_GUI)
   add_test(NAME gui_network COMMAND test-gui - newVmForm network)
   add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library moveFolder traffic egress rememberPage)
   add_test(NAME gui_live COMMAND test-gui - cloud failures events routes firewall)
-  add_test(NAME gui_vlans COMMAND test-gui - snapshots vlans replay)
+  add_test(NAME gui_vlans COMMAND test-gui - disks snapshots vlans replay)
   set_tests_properties(gui_network gui_forms gui_live gui_vlans PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
   foreach(program mcfabric-gui test-gui)
     target_link_libraries(${program} PRIVATE mcfabric-ui)

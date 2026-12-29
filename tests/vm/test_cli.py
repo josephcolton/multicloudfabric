@@ -165,12 +165,61 @@ def snapshots():
     step("a snapshot was deleted, the disk had no errors, and the others went with the VM")
 
 
-PARTS = {"lifecycle": lifecycle, "images": images, "snapshots": snapshots}
+# Runs early in every start: uses the second disk as a student would, and counts the starts on it.
+DISK_TEST = """#cloud-config
+bootcmd:
+  - |
+    d=$(lsblk -dpno NAME,SIZE | grep ' 1G' | cut -d' ' -f1)
+    [ -b ${d}1 ] || { printf 'n\\np\\n1\\n\\n\\nw\\n' | fdisk $d; udevadm settle; mkfs.ext2 -q ${d}1; tune2fs -j ${d}1; }
+    mkdir -p /data; mount -t ext3 ${d}1 /data; echo x >>/data/starts; sync
+    echo "MCF disk=$d root=$(findmnt -no SOURCE /) starts=$(wc -l </data/starts) type=$(findmnt -no FSTYPE /data) nic=$(ls /sys/class/net | grep -v lo)." >/dev/console
+"""
+
+
+def disks(vm, kind, letter):
+    def seen(starts):
+        """Starts it, checks what it says, and shuts it down."""
+        cli("vm", "start", vm, "--headless")
+        deadline = time.monotonic() + 90
+        while "MCF disk=" not in console(vm):
+            assert time.monotonic() < deadline, f"{vm} did not start; see {HOME}"
+            time.sleep(0.5)
+        line = console(vm).split("MCF ")[-1].split(".")[0]
+        assert f"disk=/dev/{letter}db root=/dev/{letter}da1 starts={starts} type=ext3 nic=enp0s1" in line, line
+
+    cli("vm", "create", vm, "--base", "ubuntu.img", "--memory", "1024", "--password", PASSWORD, "--disk-type", kind)
+    (HOME / "vms" / vm / "seed" / "user-data").write_text(DISK_TEST, newline="\n")
+    cli("vm", "disk", "add", vm, "1")
+    cli("vm", "disk", "list", vm, says=f"/dev/{letter}db")
+    seen(1)
+    cli("vm", "disk", "add", vm, "1", ok=False, says="is running")
+    cli("vm", "disk", "remove", vm, "2", "--yes", ok=False, says="is running")
+    cli("vm", "stop", vm)  # it wrote everything to the disk
+    cli("snapshot", "take", vm, "one")
+    seen(2)
+    cli("vm", "stop", vm)
+    cli("snapshot", "restore", vm, "one", "--yes")
+    seen(2)
+    cli("vm", "stop", vm)
+    cli("vm", "reset", vm, "--yes")
+    seen(1)
+    cli("vm", "stop", vm)
+    cli("vm", "disk", "remove", vm, "2", ok=False, says="Nothing was changed", answer="n\n")
+    cli("vm", "disk", "remove", vm, "2", "--yes")
+    cli("vm", "delete", vm, "--yes")
+    step(f"/dev/{letter}db was used, went back with a snapshot, and was emptied by a reset")
+
+
+PARTS = {"lifecycle": lifecycle, "images": images, "snapshots": snapshots,
+         "scsi-disks": lambda: disks("vm-a", "scsi", "s"), "virtio-disks": lambda: disks("vm-b", "virtio", "v")}
 PASSWORD = 'a "b" \\c'
 if len(sys.argv) == 1:
-    # The parts share nothing, so run them together. Needs about 4 GB of memory.
-    runs = [subprocess.Popen([sys.executable, __file__, part]) for part in PARTS]
-    failed = [r.args[-1] for r in runs if r.wait() != 0]
+    # The parts share nothing, so run some together. Needs about 4 GB of memory. More VMs at the
+    # same time start too slowly.
+    failed = []
+    for some in (list(PARTS)[:3], list(PARTS)[3:]):
+        runs = [subprocess.Popen([sys.executable, __file__, part]) for part in some]
+        failed += [r.args[-1] for r in runs if r.wait() != 0]
     print("FAILED: " + ", ".join(failed) if failed else "PASSED")
     sys.exit(bool(failed))
 
