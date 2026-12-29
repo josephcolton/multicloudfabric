@@ -17,6 +17,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSettings>
@@ -2545,6 +2546,140 @@ private slots:
         answer(QMessageBox::Yes, &said);
         find<QAction>(w, "deleteNet")->trigger();
         QTRY_VERIFY(!page->selected());
+    }
+
+    void disks()
+    {
+        mcf_vm vm{}, got{};
+        mcf_snapshot all[MCF_MAX_SNAPSHOTS];
+        char device[12];
+        const auto file = [this](const char *name) { return QFileInfo(home.path() + "/vms/store/" + name); };
+        qstrcpy(vm.name, "store");
+        qstrcpy(vm.iso, iso.toUtf8().constData());
+        QVERIFY2(mcf_vm_create(&manager, &vm, 1, nullptr), manager.message);
+        QVERIFY(mcf_vm_load(&manager, "store", &got) && QString(got.disk_type) == "scsi" && !got.extra[0]);
+        QVERIFY(!mcf_vm_add_disk(&manager, "store", 0, 0) && !mcf_vm_add_disk(&manager, "store", 1, 1) && !mcf_vm_add_disk(&manager, "store", 6, 1));
+        QVERIFY(!mcf_vm_add_disk(&manager, "nobody", 0, 1) && !mcf_vm_remove_disk(&manager, "store", 1) && !mcf_vm_remove_disk(&manager, "store", 2));
+        QVERIFY(mcf_vm_snapshot_take(&manager, "store", "alone"));
+
+        /* In the window: two disks are added, and nothing is changed before OK. */
+        MainWindow w(manager);
+        w.show();
+        find<QTabWidget>(w, "tabs")->setCurrentIndex(0);
+        QTRY_VERIFY((w.selectVm("store"), find<QTableWidget>(w, "table")->currentRow() >= 0 && find<QTableWidget>(w, "table")->item(find<QTableWidget>(w, "table")->currentRow(), 0)->text() == "store"));
+        QString said;
+        const auto open = [&](std::function<void(QDialog &)> work) {
+            QTRY_VERIFY(find<QAction>(w, "settings")->isEnabled());
+            bool done = false;
+            QTimer::singleShot(300, [&] {
+                auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!d || d->objectName() != "vmSettings")
+                    qFatal("the settings did not open");
+                work(*d);
+                done = true;
+            });
+            find<QAction>(w, "settings")->trigger();
+            QVERIFY(done);
+        };
+        const auto text = [this](QDialog &d) {
+            auto *t = find<QTableWidget>(d, "disks");
+            QStringList rows;
+            for (int r = 0; r < t->rowCount(); r++)
+                rows.append(t->item(r, 0)->text() + " " + t->item(r, 1)->text());
+            return rows.join(", ");
+        };
+        const auto press = [this](QDialog &d, const char *button) { QTest::mouseClick(find<QPushButton>(d, button), Qt::LeftButton); };
+        const auto disk = [&](unsigned i) { return mcf_vm_load(&manager, "store", &got) ? got.extra[i] : 999u; };
+        open([&](QDialog &d) {
+            QCOMPARE(text(d), "/dev/sda (holds the system)");
+            press(d, "diskAdd");
+            find<QSpinBox>(d, "diskSize")->setValue(3);
+            press(d, "diskAdd");
+            QCOMPARE(text(d), "/dev/sda (holds the system), /dev/sdb 1 GB, /dev/sdc 3 GB");
+            QVERIFY(find<QLabel>(d, "diskNote")->text().contains("empty") && !find<QPushButton>(d, "diskRemove")->isEnabled());
+            picture(d, "settings-disks");
+            d.reject();
+        });
+        QVERIFY(disk(0) == 0 && !file("disk2.qcow2").exists());
+        open([&](QDialog &d) {
+            press(d, "diskAdd");
+            find<QSpinBox>(d, "diskSize")->setValue(3);
+            press(d, "diskAdd");
+            d.accept(); /* asks nothing */
+        });
+        QTRY_VERIFY(disk(0) == 1 && disk(1) == 3 && file("disk2.qcow2").exists() && file("disk3.qcow2").exists());
+
+        /* Snapshots hold all disks, except those added later. */
+        QVERIFY2(mcf_vm_snapshot_take(&manager, "store", "three"), manager.message);
+        QVERIFY(mcf_vm_add_disk(&manager, "store", 0, 2) && disk(2) == 2);
+        QVERIFY(mcf_vm_add_disk(&manager, "store", 5, 1) && !mcf_vm_add_disk(&manager, "store", 5, 1) && !mcf_vm_add_disk(&manager, "store", 0, 1));
+        const auto qemuImg = [&](QStringList args) {
+            QProcess p;
+            p.setWorkingDirectory(home.path() + "/vms/store");
+            p.start(QString::fromUtf8(manager.qemu_img), args);
+            return p.waitForFinished() ? QString::fromUtf8(p.readAllStandardOutput()) : QString();
+        };
+        QVERIFY(qemuImg({"snapshot", "-l", "disk2.qcow2"}).contains("three") && qemuImg({"snapshot", "-l", "disk3.qcow2"}).contains("three"));
+        QVERIFY(!qemuImg({"snapshot", "-l", "disk4.qcow2"}).contains("three"));
+        QVERIFY2(mcf_vm_snapshot_restore(&manager, "store", "three"), manager.message);
+        QVERIFY2(mcf_vm_snapshot_restore(&manager, "store", "alone"), manager.message);
+        QVERIFY2(mcf_vm_snapshot_delete(&manager, "store", "three"), manager.message);
+        QVERIFY(!qemuImg({"snapshot", "-l", "disk2.qcow2"}).contains("three") && mcf_vm_snapshots(&manager, "store", all) == 1);
+        /* One that was interrupted leaves a snapshot only on the others. It can be taken again. */
+        qemuImg({"snapshot", "-c", "again", "disk2.qcow2"});
+        QVERIFY2(mcf_vm_snapshot_take(&manager, "store", "again"), manager.message);
+        QCOMPARE(qemuImg({"snapshot", "-l", "disk2.qcow2"}).count("again"), 1);
+
+        /* The names close up when a disk is removed, but each keeps its file. A new one can take the place. */
+        QTRY_VERIFY(find<QAction>(w, "settings")->isEnabled());
+        QTest::qWait(2500); /* until the window has read this */
+        open([&](QDialog &d) {
+            QVERIFY(!find<QPushButton>(d, "diskAdd")->isEnabled());
+            auto *t = find<QTableWidget>(d, "disks");
+            t->selectRow(0);
+            QVERIFY(!find<QPushButton>(d, "diskRemove")->isEnabled());
+            t->selectRow(1);
+            press(d, "diskRemove");
+            QCOMPARE(text(d), "/dev/sda (holds the system), /dev/sdb 3 GB, /dev/sdc 2 GB, /dev/sdd 1 GB");
+            answer(QMessageBox::Cancel, &said);
+            d.accept();
+            QVERIFY(d.isVisible() && said.contains("/dev/sdb (1 GB)") && said.contains("fstab"));
+            find<QSpinBox>(d, "diskSize")->setValue(7);
+            press(d, "diskAdd");
+            answer(QMessageBox::Yes, &said);
+            d.accept();
+        });
+        QTRY_VERIFY(disk(0) == 7);
+        QVERIFY(disk(1) == 3 && !qemuImg({"snapshot", "-l", "disk2.qcow2"}).contains("again"));
+        QVERIFY(mcf_vm_remove_disk(&manager, "store", 2) && !file("disk2.qcow2").exists() && disk(0) == 0);
+        mcf_vm_disk_device(&got, 3, device);
+        QCOMPARE(QString(device), "/dev/sdb");
+
+        /* A missing file is explained, and an image remembers the type of its disk. */
+        QVERIFY(QFile::rename(file("disk3.qcow2").filePath(), file("away").filePath()));
+        QVERIFY(!mcf_vm_start(&manager, "store", 1) && QString(manager.message).contains("disk 3 of 'store' is missing"));
+        QVERIFY(QFile::rename(file("away").filePath(), file("disk3.qcow2").filePath()));
+        QVERIFY2(mcf_image_save(&manager, "store", "saved"), manager.message);
+        QCOMPARE(readImages(manager), QStringList("saved.qcow2"));
+        mcf_vm copy{};
+        qstrcpy(copy.name, "store2");
+        qstrcpy(copy.base, "saved");
+        QVERIFY2(mcf_vm_create(&manager, &copy, 1, nullptr), manager.message);
+        QVERIFY(mcf_vm_load(&manager, "store2", &got) && QString(got.disk_type) == "scsi" && !got.extra[1]);
+        QVERIFY(mcf_vm_add_disk(&manager, "store2", 0, 1) && mcf_vm_reset(&manager, "store2") && mcf_vm_delete(&manager, "store2"));
+        /* The settings of an older version, which has only the other type. */
+        QFile conf(file("vm.conf").filePath());
+        QVERIFY(conf.open(QIODevice::ReadOnly));
+        QByteArray old = conf.readAll();
+        conf.close();
+        QVERIFY(old.contains("disk-type=scsi") && conf.open(QIODevice::WriteOnly) && conf.write(old.replace("disk-type=scsi", "")) > 0);
+        conf.close();
+        QVERIFY(mcf_vm_load(&manager, "store", &got) && QString(got.disk_type) == "virtio");
+        mcf_vm_disk_device(&got, 1, device);
+        QCOMPARE(QString(device), "/dev/vda");
+        QVERIFY(mcf_vm_delete(&manager, "store") && !QFileInfo::exists(home.path() + "/vms/store"));
+        QFile image(home.path() + "/images/saved.qcow2");
+        QVERIFY(image.setPermissions(QFile::ReadOwner | QFile::WriteOwner) && image.remove());
     }
 
     void snapshots()

@@ -50,7 +50,7 @@ HostPanel::HostPanel(QWidget *parent) : QWidget(parent)
     add(VmAction::Start, tr("Start"), "start", tr("Turn it on"));
     add(VmAction::ShutDown, tr("Shut down"), "shutdown", tr("Ask it to shut down normally"));
     add(VmAction::PowerOff, tr("Power off"), "poweroff", tr("Cut its power, for when it does not respond"));
-    add(VmAction::Settings, tr("Settings"), "settings", tr("Change its memory and processors, while it is off"));
+    add(VmAction::Settings, tr("Settings"), "settings", tr("Change its memory, processors and disks, while it is off"));
     QToolButton *more = bigButton(tr("More"), "more");
     more->setObjectName("host-more");
     auto *menu = new QMenu(more);

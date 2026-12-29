@@ -62,7 +62,7 @@ QString gigabytes(unsigned megabytes)
 QStringList readImages(const mcf_vm_manager &manager)
 {
     QStringList names = listFolder(manager, "images");
-    names.removeIf([](const QString &name) { return name.endsWith(".part"); });
+    names.removeIf([](const QString &name) { return name.startsWith('.') || name.endsWith(".part"); });
     return names;
 }
 

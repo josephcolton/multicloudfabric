@@ -36,18 +36,31 @@ Example networks are put in the `MCFabric` folder in your documents. Installing 
 
 **File > Keep virtual machines in another folder** chooses where they are kept, such as a bigger disk, and can move everything there. Turn all virtual machines and networks off first. The old files are deleted only after everything was copied and checked, so it can be canceled until then. If the disk is almost full, MCFabric warns you. `MCFABRIC_HOME` or `mcfabric --home FOLDER` does the same, and `mcfabric-cli` uses only `MCFABRIC_HOME` or its own `--home`. `mcfabric-cli move FOLDER` moves everything too.
 
+### Add a disk
+
+To practice partitions and file systems, give a virtual machine more disks, up to four:
+
+1. Shut it down. Choose it, and press **Settings**.
+2. Choose a size, press **Add a disk**, and then **OK**. The list shows what Linux will call it, such as `/dev/sdb`.
+3. Start it. The new disk is empty, so partition it, format it and mount it.
+
+- The first disk is `/dev/sda` in virtual machines installed from an ISO, as in most instructions. In those made from a cloud image or by MCFabric 0.1, it is `/dev/vda`, and the next is `/dev/vdb`.
+- Before removing a disk, delete its line from `/etc/fstab`, or the virtual machine may not start.
+- An image is made only from the disk that holds the system.
+
 ### Go back when something breaks
 
-A snapshot remembers everything on the disk of a virtual machine. Take one before you try something risky:
+A snapshot remembers everything on the disks of a virtual machine. Take one before you try something risky:
 
 1. Shut the virtual machine down. Choose it, and press **Snapshots**.
 2. Write a name, such as "Before the firewall lab", and press **Take a snapshot**. This takes a moment and hardly any space.
 3. If something breaks, open **Snapshots** again, choose the snapshot, and press **Go back to it**. Everything done since then is erased. If the virtual machine is on, it is started again by itself.
 
 - You can go back to the same snapshot any number of times, and to an older or newer one.
-- A snapshot is only of the disk, not of running programs. Memory, processors and the network stay as they are set now.
+- A snapshot is only of the disks, not of running programs. Memory, processors and the network stay as they are set now.
 - The disk's file grows as you change things after a snapshot. Deleting a snapshot makes room inside that file, but does not make the file smaller.
-- Snapshots are inside the virtual machine's disk, so they are no backup if that is lost. **Go back to the image** and **Delete** erase them too.
+- A disk that was added after a snapshot stays as it is when you go back.
+- Snapshots are inside the virtual machine's disks, so they are no backup if those are lost. **Go back to the image** and **Delete** erase them too, and everything on the other disks.
 
 ## Connect virtual machines to a network
 
@@ -335,6 +348,16 @@ mcfabric-cli vm eject master
 mcfabric-cli image save master ubuntu-server
 mcfabric-cli vm create server1 --base ubuntu-server
 ```
+
+Add empty disks to a VM that is off, and see what Linux calls them:
+
+```text
+mcfabric-cli vm disk add server1 1                      # 1 GB
+mcfabric-cli vm disk list server1
+mcfabric-cli vm disk remove server1 2
+```
+
+`vm create --disk-type virtio` or `scsi` chooses between `/dev/vda` and `/dev/sda`. The default is `scsi` with `--iso`, and for an image what the VM it was saved from had.
 
 To go back to an earlier state of a VM, also from scripts that repeat an experiment:
 

@@ -20,7 +20,7 @@ SnapshotDialog::SnapshotDialog(const mcf_vm_manager &m, const VmInfo &v, QWidget
 {
     setObjectName("snapshots");
     setWindowTitle(tr("Snapshots of %1").arg(vm.name));
-    auto *about = new QLabel(tr("A snapshot remembers everything on the disk. If something breaks later, go back to it."));
+    auto *about = new QLabel(tr("A snapshot remembers everything on the disks. If something breaks later, go back to it."));
     about->setWordWrap(true);
     name = new QLineEdit;
     name->setObjectName("snapshotName");
