@@ -43,6 +43,8 @@ When you create a virtual machine, **Store it in** offers the folder of all virt
 To move one that exists, shut it down and choose **Machine > Move to another folder**. The old files are deleted only after the copy was checked. In the same way you can move it back.
 
 - The drive must be connected when you use that virtual machine. It must allow big files, as NTFS and exFAT do, but FAT32 does not.
+- Do not unplug the drive while the virtual machine is on. Nothing is saved from then on, and MCFabric warns you. Plug it back in, then use **Power off** and **Start**.
+- Old USB drives are very slow for this. Use a fast one, or move the virtual machine to the disk of your computer to run it.
 - Its settings stay with the others, and so does its image. If you move everything to another folder later, these disks stay where they are.
 - Do not move or rename the folder yourself. **Delete** also deletes the disks there. If the drive is not connected then, they stay on it.
 - On Windows, the name of the folder cannot have accented letters.

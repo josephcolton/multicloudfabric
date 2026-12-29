@@ -9,6 +9,7 @@
 #include <QMainWindow>
 #include <QMap>
 #include <QPointer>
+#include <QSet>
 #include <QTimer>
 
 #include "gui/networks.h"
@@ -125,6 +126,7 @@ private:
     QList<NetInfo> networks;
     QMap<QString, QString> busy;         /* VM, or networkKey(), to what is being done */
     QMap<QString, qint64> shuttingDown;  /* VM to when it was asked */
+    QSet<QString> lostDisks; /* VMs whose drive was unplugged while they ran. They cannot go on, even if it is back */
     QTimer timer, repeat;
     QString networkFolder;
     QString chooseNext; /* a network to select once it is listed */

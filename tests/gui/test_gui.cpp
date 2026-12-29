@@ -2812,6 +2812,40 @@ private slots:
             find<QAction>(w, "moveVm")->trigger();
             QVERIFY(there("far2/disk.qcow2") && !close("disk.qcow2"));
             QTRY_VERIFY(find<QAction>(w, "start")->isEnabled());
+
+            /* Its drive is unplugged. Here the settings name another folder instead, because Windows
+             * does not let a folder in use disappear. */
+            const auto setStore = [&](const QString &from, const QString &to) {
+                QFile conf(home.path() + "/vms/far2/vm.conf");
+                if (!conf.open(QIODevice::ReadOnly))
+                    return false;
+                const QByteArray text = conf.readAll().replace(("store=" + from).toUtf8(), ("store=" + to).toUtf8());
+                conf.close();
+                return conf.open(QIODevice::WriteOnly) && conf.write(text) == text.size();
+            };
+            const QString missing = drive.path() + "/unplugged";
+            const auto state = [&] { return table->item(table->currentRow(), 1)->text(); };
+            const auto says = [&](const char *text) {
+                for (auto *label : w.findChildren<QLabel *>())
+                    if (label->isVisible() && label->text().contains(text))
+                        return true;
+                return false;
+            };
+            const auto off = qScopeGuard([this] { mcf_vm_stop(&manager, "far2"); }); /* also after a failure */
+            QVERIFY(setStore(chosen, missing));
+            QTRY_COMPARE(state(), "Off, disks missing");
+            QVERIFY(says("connect that drive") && setStore(missing, chosen));
+            QTRY_COMPARE(state(), "Off");
+            QVERIFY2(mcf_vm_start(&manager, "far2", 1), manager.message);
+            QTRY_COMPARE(state(), "Running");
+            QVERIFY(setStore(chosen, missing));
+            QTRY_COMPARE(state(), "Disks missing");
+            QVERIFY(says("nothing is being saved") && find<QAction>(w, "powerOff")->isEnabled());
+            picture(w, "disks-missing");
+            QVERIFY(setStore(missing, chosen));
+            QTRY_COMPARE(state(), "Needs a restart");
+            QVERIFY(says("It is back") && mcf_vm_stop(&manager, "far2"));
+            QTRY_COMPARE(state(), "Off");
         }
         QVERIFY2(works(1), manager.message);
         const QString other = drive.path() + "/third/deeper";
