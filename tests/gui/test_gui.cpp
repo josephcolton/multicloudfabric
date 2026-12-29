@@ -46,6 +46,7 @@
 #include "gui/route_form.h"
 
 extern "C" {
+#include "core/move.h"
 #include "platform/net.h"
 }
 
@@ -2716,6 +2717,11 @@ private slots:
         mcf_snapshot all[MCF_MAX_SNAPSHOTS];
         qstrcpy(vm.name, "far1");
         qstrcpy(vm.iso, iso.toUtf8().constData());
+        /* Folders that do not exist yet, written as Windows does. */
+        const QString deep = QDir::toNativeSeparators(drive.path() + "/not/yet");
+        qstrcpy(vm.store, deep.toUtf8().constData());
+        QVERIFY2(mcf_vm_create(&manager, &vm, 1, nullptr) && QFileInfo::exists(drive.path() + "/not/yet/far1/disk.qcow2"), manager.message);
+        QVERIFY(mcf_vm_delete(&manager, "far1") && !QFileInfo::exists(drive.path() + "/not/yet/far1"));
         qstrcpy(vm.store, chosen.toUtf8().constData());
         QVERIFY2(mcf_vm_create(&manager, &vm, 1, nullptr), manager.message);
         const auto there = [&](const char *name) { return QFileInfo::exists(chosen + "/" + name); };
@@ -2735,6 +2741,66 @@ private slots:
         QVERIFY2(mcf_image_save(&manager, "far2", "farimage2"), manager.message); /* reads its image too */
         QVERIFY2(mcf_vm_reset(&manager, "far2") && mcf_vm_snapshots(&manager, "far2", all) == 0, manager.message);
         QVERIFY2(mcf_vm_start(&manager, "far2", 1) && mcf_vm_stop(&manager, "far2"), manager.message);
+
+        /* Moving it back, away again, and what goes wrong. */
+        struct Story { int64_t stopAt = 0, last = 0, total = 0; int uses = 0; } story;
+        const auto move = [&](const QString &to, int64_t stopAt = 0) {
+            story = {stopAt, 0, 0, 0};
+            const mcf_move_steps steps = {
+                [](void *c, int64_t done, int64_t total) { auto *s = static_cast<Story *>(c); s->last = done; s->total = total; return int(!s->stopAt || done < s->stopAt); },
+                [](void *c, const char *) { return ++static_cast<Story *>(c)->uses; }, &story};
+            return mcf_move_vm(&manager, "far2", to.isEmpty() ? nullptr : to.toUtf8().constData(), &steps) != 0;
+        };
+        const auto close = [&](const char *name) { return QFileInfo::exists(home.path() + "/vms/far2/" + name); };
+        const auto works = [&](int snapshots) {
+            return mcf_vm_snapshots(&manager, "far2", all) == snapshots && mcf_vm_start(&manager, "far2", 1) && mcf_vm_stop(&manager, "far2");
+        };
+        QVERIFY(mcf_vm_snapshot_take(&manager, "far2", "kept"));
+        QVERIFY(!move(chosen) && QString(manager.message).contains("there already") && there("far2/disk2.qcow2"));
+        QVERIFY2(move(QString()) && !manager.message[0] && story.uses == 1 && story.last == story.total, manager.message);
+        QVERIFY(close("disk.qcow2") && close("disk2.qcow2") && !there("far2") && there("far1/disk.qcow2"));
+        QVERIFY2(works(1), manager.message);
+        QVERIFY(!move(home.path()) && QString(manager.message).contains("there already"));
+        for (int part = 1; part < 6; part++) { /* canceled while copying or checking either disk */
+            QVERIFY(!move(chosen, part * 190000) && QString(manager.message).contains("canceled") && !story.uses);
+            QVERIFY(close("disk.qcow2") && close("disk2.qcow2") && !there("far2"));
+        }
+        QVERIFY(QDir().mkpath(chosen + "/far2"));
+        QVERIFY(!move(chosen) && QString(manager.message).contains("already a folder") && there("far2"));
+        QVERIFY(QDir().rmdir(chosen + "/far2") && works(1));
+        QVERIFY2(mcf_vm_start(&manager, "far2", 1), manager.message);
+        QVERIFY(!move(chosen) && QString(manager.message).contains("is running") && mcf_vm_stop(&manager, "far2") && !there("far2"));
+        {   /* In the window. */
+            MainWindow w(manager);
+            w.show();
+            find<QTabWidget>(w, "tabs")->setCurrentIndex(0);
+            auto *table = find<QTableWidget>(w, "table");
+            QTRY_VERIFY((w.selectVm("far2"), table->currentRow() >= 0 && table->item(table->currentRow(), 0)->text() == "far2"));
+            QTRY_VERIFY(find<QAction>(w, "moveVm")->isEnabled());
+            QTimer::singleShot(300, [&] {
+                auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!d || d->objectName() != "moveVm")
+                    qFatal("the window for moving did not open");
+                QPushButton *go = nullptr;
+                for (auto *b : d->findChildren<QPushButton *>())
+                    if (b->text() == "&Move")
+                        go = b;
+                auto *folder = find<QComboBox>(*d, "folder");
+                QVERIFY(go && !go->isEnabled()); /* it is there now */
+                folder->setCurrentIndex(1);
+                QVERIFY(go->isEnabled());
+                picture(*d, "move-vm");
+                QTest::mouseClick(go, Qt::LeftButton);
+            });
+            find<QAction>(w, "moveVm")->trigger();
+            QVERIFY(there("far2/disk.qcow2") && !close("disk.qcow2"));
+            QTRY_VERIFY(find<QAction>(w, "start")->isEnabled());
+        }
+        QVERIFY2(works(1), manager.message);
+        const QString other = drive.path() + "/third/deeper";
+        QVERIFY2(move(other) && QFileInfo::exists(other + "/far2/disk2.qcow2") && !there("far2") && works(1), manager.message);
+        QVERIFY2(move(chosen) && works(1), manager.message);
+        QVERIFY2(mcf_vm_reset(&manager, "far2") && works(0), manager.message);
 
         /* A folder that is there already is never used, nor deleted. */
         QVERIFY(QDir().mkpath(chosen + "/mine"));

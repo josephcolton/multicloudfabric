@@ -13,6 +13,7 @@ class QLineEdit;
 class QPushButton;
 class QRadioButton;
 class QSpinBox;
+class FolderBox;
 class NameField;
 
 /* A free place for a VM in a network. */
@@ -38,8 +39,6 @@ public:
 
 private:
     void browse();
-    void chooseFolder(int index);
-    void insertFolder(int index, const QString &folder);
     void update();
     QString problem() const; /* why it cannot be created yet */
 
@@ -51,8 +50,8 @@ private:
     QLineEdit *installer, *passwordEdit;
     QRadioButton *fromInstaller, *fromImage;
     QPushButton *browseButton, *create;
-    QComboBox *image, *network, *folder;
-    int folderBefore = 0;
+    QComboBox *image, *network;
+    FolderBox *folder;
     QDoubleSpinBox *memory;
     QSpinBox *cpus, *disk;
     QCheckBox *start;

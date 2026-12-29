@@ -85,6 +85,7 @@ private:
     void ejectInstaller(QString name);
     void saveImage(QString name);
     void showSnapshots(const QString &name);
+    void moveVm(QString name);
     void resetVm(QString name);
     void deleteVm(QString name);
     void doVm(VmAction action, const QString &name); /* one of these, if it is possible now */
@@ -146,7 +147,7 @@ private:
     QLabel *title, *facts, *advice, *problems, *lowSpace, *where;
     QPushButton *installed;
     QAction *newAction, *startAction, *shutDownAction, *powerOffAction, *settingsAction,
-            *ejectAction, *snapshotsAction, *imageAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction,
+            *ejectAction, *snapshotsAction, *imageAction, *moveAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction,
             *editNetAction, *exportNetAction, *eventsAction,
             *startNetAction, *startVmsAction, *shutDownVmsAction, *stopNetAction, *deleteNetAction;
 };

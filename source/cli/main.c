@@ -100,7 +100,9 @@ static const char disk_usage[] =
     "\n"
     "  vm disk list NAME\n"
     "  vm disk add NAME GB         add an empty disk to a stopped VM, up to 4\n"
-    "  vm disk remove NAME NUMBER [--yes]\n";
+    "  vm disk remove NAME NUMBER [--yes]\n"
+    "  vm move NAME FOLDER         move the disks of a stopped VM to a new folder there, such as\n"
+    "                              on another drive. 'vm move NAME --back' undoes that\n";
 static const char snapshot_usage[] =
     "\n"
     "  snapshot list VM            show what can be gone back to\n"
@@ -451,6 +453,28 @@ static int snapshot_command(int argc, char **argv)
     return usage_error("unknown or incomplete 'snapshot' command: ", argc ? argv[0] : "");
 }
 
+static int show_move(void *context, int64_t done, int64_t total)
+{
+    int *shown = context, percent = total ? (int)(100 * done / total) : 100;
+    if (percent != *shown) {
+        printf("\r%d%%", percent);
+        fflush(stdout);
+        *shown = percent;
+    }
+    return 1;
+}
+
+static int move_vm(const char *name, const char *folder)
+{
+    int shown = -1;
+    const mcf_move_steps steps = {show_move, NULL, &shown};
+    const int ok = mcf_move_vm(&manager, name, strcmp(folder, "--back") ? folder : NULL, &steps);
+    printf(shown >= 0 ? "\n" : "");
+    if (ok && manager.message[0])
+        printf("Note: %s.\n", manager.message);
+    return finish(ok, "Moved the disks of %s.\n", name);
+}
+
 static int disk_command(int argc, char **argv)
 {
     unsigned number = 0;
@@ -494,6 +518,8 @@ static int vm_command(int argc, char **argv)
     const char *command = argv[0], *name = argv[1];
     if (!strcmp(command, "create"))
         return create(name, argv + 2, argc - 2);
+    if (!strcmp(command, "move") && argc == 3)
+        return move_vm(name, argv[2]);
     if (!strcmp(command, "screenshot") && argc == 3)
         return finish(mcf_vm_screenshot(&manager, name, argv[2]), "Saved %s.\n", argv[2]);
     if (!strcmp(command, "start") && (argc == 2 || (argc == 3 && !strcmp(argv[2], "--headless"))))
@@ -1192,17 +1218,6 @@ static int net_command(int argc, char **argv)
     if (argc == 4 && !strcmp(argv[0], "attach"))
         return finish(mcf_lab_attach(&manager, argv[1], argv[2], argv[3]), "Attached %s.\n", argv[3]);
     return usage_error("unknown or incomplete 'net' command: ", argc ? argv[0] : "");
-}
-
-static int show_move(void *context, int64_t done, int64_t total)
-{
-    int *shown = context, percent = total ? (int)(100 * done / total) : 100;
-    if (percent != *shown) {
-        printf("\r%d%%", percent);
-        fflush(stdout);
-        *shown = percent;
-    }
-    return 1;
 }
 
 static int move_home(const char *folder)

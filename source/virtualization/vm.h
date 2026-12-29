@@ -64,6 +64,8 @@ int mcf_image_save(mcf_vm_manager *m, const char *vm, const char *name);
 int mcf_vm_create(mcf_vm_manager *m, mcf_vm *vm, unsigned disk_gb, const char *password);
 /* Whether disks can be kept in a folder. */
 int mcf_vm_check_store(mcf_vm_manager *m, const char *folder);
+/* Sets vm->store to a folder for this VM there, or to none if that is NULL or m->home. */
+int mcf_vm_choose_store(mcf_vm_manager *m, mcf_vm *vm, const char *folder);
 int mcf_vm_load(mcf_vm_manager *m, const char *name, mcf_vm *vm);
 mcf_vm_state mcf_vm_get_state(mcf_vm_manager *m, const char *name);
 int mcf_vm_start(mcf_vm_manager *m, const char *name, int headless);
@@ -100,6 +102,14 @@ int mcf_vm_eject(mcf_vm_manager *m, const char *name);
  * number 0 takes the first that is free. */
 int mcf_vm_add_disk(mcf_vm_manager *m, const char *name, unsigned number, unsigned gb);
 int mcf_vm_remove_disk(mcf_vm_manager *m, const char *name, unsigned number);
+/* The file of a disk that the VM has. */
+int mcf_vm_disk_path(mcf_vm_manager *m, const mcf_vm *vm, unsigned number, char out[MCF_PATH]);
+/* Makes the folder vm->store, which may not exist yet, and those above it. */
+int mcf_vm_make_store(mcf_vm_manager *m, const mcf_vm *vm);
+/* For moving disks, by who holds the lock of the VM: writes its settings, and after its disk was
+ * copied to where they say, tells the copy where its image is. */
+int mcf_vm_save(mcf_vm_manager *m, const mcf_vm *vm);
+int mcf_vm_link_image(mcf_vm_manager *m, const mcf_vm *vm);
 /* What Linux in the VM calls a disk, such as /dev/sdb. Disk 1 is the one it starts from. */
 void mcf_vm_disk_device(const mcf_vm *vm, unsigned number, char out[12]);
 /* If the folder of its disks is missing, as on a drive that is not connected, they are left there. */

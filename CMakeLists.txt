@@ -96,6 +96,7 @@ if(MCF_GUI)
     source/gui/event_form.cpp
     source/gui/events_panel.cpp
     source/gui/firewall_panel.cpp
+    source/gui/folder_box.cpp
     source/gui/graph.cpp
     source/gui/host_panel.cpp
     source/gui/link_dialog.cpp

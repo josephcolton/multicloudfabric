@@ -14,12 +14,15 @@
 
 enum { STEPS = 1000 };
 
-MoveDialog::MoveDialog(const mcf_vm_manager &manager, const QString &folder, QWidget *parent) : QDialog(parent)
+MoveDialog::MoveDialog(const mcf_vm_manager &manager, const QString &folder, QWidget *parent, const QString &name)
+    : QDialog(parent), vm(name)
 {
     setObjectName("move");
     setWindowTitle(tr("Moving"));
-    auto *about = new QLabel(tr("Everything is copied to %1 and checked. Only then is it deleted from the old folder.")
-                                 .arg(QDir::toNativeSeparators(folder).toHtmlEscaped()));
+    const QString to = folder.isEmpty() ? QString::fromUtf8(manager.home) : folder; /* back with the others */
+    auto *about = new QLabel((vm.isEmpty() ? tr("Everything is copied to %1 and checked. Only then is it deleted from the old folder.") :
+                              tr("The disks of %2 are copied to %1 and checked. Only then are they deleted from the old folder."))
+                                 .arg(QDir::toNativeSeparators(to).toHtmlEscaped(), vm));
     about->setWordWrap(true);
     bar = new QProgressBar;
     bar->setRange(0, STEPS);
@@ -49,9 +52,10 @@ MoveDialog::MoveDialog(const mcf_vm_manager &manager, const QString &folder, QWi
         copied = size.load();
         QDialog::done(watcher->result().first ? Accepted : Rejected);
     });
-    watcher->setFuture(QtConcurrent::run([this, m = manager, to = folder.toUtf8()]() mutable {
+    watcher->setFuture(QtConcurrent::run([this, m = manager, to = folder.toUtf8(), one = vm.toUtf8()]() mutable {
         const mcf_move_steps steps = {progress, use, this};
-        bool ok = mcf_move_home(&m, to.constData(), &steps) != 0;
+        bool ok = (one.isEmpty() ? mcf_move_home(&m, to.constData(), &steps) :
+                                   mcf_move_vm(&m, one.constData(), to.constData(), &steps)) != 0;
         return Result(ok, QString::fromUtf8(m.message));
     }));
 }
@@ -68,11 +72,13 @@ int MoveDialog::progress(void *context, int64_t done, int64_t total)
 int MoveDialog::use(void *context, const char *folder)
 {
     auto *d = static_cast<MoveDialog *>(context);
-    QSettings settings;
-    settings.setValue("folder", QString::fromUtf8(folder));
-    settings.sync();
-    if (settings.status() != QSettings::NoError)
-        return 0;
+    if (d->vm.isEmpty()) {
+        QSettings settings;
+        settings.setValue("folder", QString::fromUtf8(folder));
+        settings.sync();
+        if (settings.status() != QSettings::NoError)
+            return 0;
+    }
     d->deleting = true;
     return 1;
 }

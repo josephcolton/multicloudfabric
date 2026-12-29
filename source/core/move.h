@@ -26,4 +26,8 @@ typedef struct {
  * m->home is the new folder, and m->message is empty or says what could not be deleted. */
 int mcf_move_home(mcf_vm_manager *m, const char *folder, const mcf_move_steps *steps);
 
+/* Moves the disks of one VM, which must be off, to a new folder in 'folder', or back to the others
+ * if that is NULL or m->home. The steps are the same. If it fails, nothing has changed. */
+int mcf_move_vm(mcf_vm_manager *m, const char *name, const char *folder, const mcf_move_steps *steps);
+
 #endif
