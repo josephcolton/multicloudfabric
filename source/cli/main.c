@@ -30,6 +30,7 @@ static const char usage[] =
     "      --cpus N           default 2\n"
     "      --disk GB          default 25, uses space only as it fills\n"
     "      --disk-type NAME   scsi (/dev/sda), the default with --iso, or virtio (/dev/vda)\n"
+    "      --folder FOLDER    keep its disks in a new folder there, such as on another drive\n"
     "      --net nat|none     default nat, which gives internet access\n"
     "      --accel NAME       default whpx on Windows, kvm on Linux; tcg is slow\n"
     "      --password TEXT    for Ubuntu cloud images: log in as 'ubuntu'\n"
@@ -39,7 +40,8 @@ static const char usage[] =
     "  vm reset NAME [--yes]       erase its changes and snapshots, and go back to its image\n"
     "  vm eject NAME               remove the installer after installing\n"
     "  vm delete NAME [--yes]\n"
-    "  vm screenshot NAME FILE.png\n"
+    "  vm screenshot NAME FILE.png\n";
+static const char net_usage[] =
     "\n"
     "  net check FILE              look for mistakes in a topology file\n"
     "  net start FILE              start the network described by a topology file\n"
@@ -355,6 +357,8 @@ static int create(const char *name, char **options, int count)
             ok = number_option(value, 1, 64, &vm.cpus);
         else if (!strcmp(option, "--disk"))
             ok = number_option(value, 1, 65536, &disk);
+        else if (!strcmp(option, "--folder"))
+            ok = value[0] && strlen(value) < sizeof vm.store && strcpy(vm.store, value);
         else if (!strcmp(option, "--disk-type"))
             ok = (!strcmp(value, "scsi") || !strcmp(value, "virtio")) && strcpy(vm.disk_type, value);
         else if (!strcmp(option, "--net"))
@@ -464,6 +468,10 @@ static int disk_command(int argc, char **argv)
                 mcf_vm_disk_device(&vm, i + 2, device);
                 printf("%-7u %-9s %u GB\n", i + 2, device, vm.extra[i]);
             }
+        if (vm.store[0])
+            printf("Their files are in %s%s\n", vm.store, mcf_exists(vm.store) ? "" : ", which was not found");
+        else
+            printf("Their files are in %s/vms/%s\n", manager.home, name);
         return 0;
     }
     if (argc == 3 && !strcmp(command, "add") && number_option(argv[2], 1, 65536, &number))
@@ -495,9 +503,14 @@ static int vm_command(int argc, char **argv)
         if (!strcmp(command, "reset"))
             return !yes && !confirm("Erase everything changed in %s, also on its other disks, and its snapshots?", name) ? 1 :
                    finish(mcf_vm_reset(&manager, name), "%s is back to its image.\n", name);
-        if (!strcmp(command, "delete"))
+        if (!strcmp(command, "delete")) {
+            mcf_vm vm;
+            if (mcf_vm_load(&manager, name, &vm) && vm.store[0] && !mcf_exists(vm.store))
+                fprintf(stderr, "Note: its disks are in %s, which was not found. If that is on a drive that is not "
+                                "connected, they will stay there.\n", vm.store);
             return !yes && !confirm("Delete %s and its disks?", name) ? 1 :
                    finish(mcf_vm_delete(&manager, name), "Deleted %s.\n", name);
+        }
     }
     if (argc == 2) {
         if (!strcmp(command, "shutdown")) {
@@ -1216,6 +1229,7 @@ int main(int argc, char **argv)
     }
     if (first >= argc || !strcmp(argv[first], "help") || !strcmp(argv[first], "--help")) {
         fputs(usage, first >= argc ? stderr : stdout);
+        fputs(net_usage, first >= argc ? stderr : stdout);
         fputs(route_usage, first >= argc ? stderr : stdout);
         fputs(more_usage, first >= argc ? stderr : stdout);
         fputs(replay_usage, first >= argc ? stderr : stdout);

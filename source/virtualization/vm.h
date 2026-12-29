@@ -12,6 +12,8 @@
  *   <home>/images/          disks that new VMs can start from
  *   <home>/vms/<name>/      vm.conf (settings), disk.qcow2, other disks, logs
  *
+ * The disks of a VM can be in a folder elsewhere, such as on another drive.
+ *
  * A VM made from an image stores only its changes, so its image must stay in
  * place and unmodified. QEMU keeps running after the calling program exits;
  * whether a VM is running is found by asking QEMU itself.
@@ -29,6 +31,7 @@ typedef struct {
     char name[MCF_NAME];
     char base[256];      /* file in images/, or empty */
     char iso[MCF_PATH];  /* installer in the CD drive, or empty */
+    char store[MCF_PATH]; /* folder of its disks if they are elsewhere, or empty */
     char mac[18], accel[8];
     char net[104];       /* "nat", "none", or network/host.interface */
     char disk_type[8];   /* "scsi": /dev/sda, sdb... or "virtio": /dev/vda, vdb... */
@@ -56,8 +59,11 @@ int mcf_image_add(mcf_vm_manager *m, const char *file, const char *name);
 int mcf_image_save(mcf_vm_manager *m, const char *vm, const char *name);
 
 /* Empty or zero settings get defaults. disk_gb is a minimum size. password,
- * if given, sets up a cloud image: login "ubuntu" and the VM's name as host. */
+ * if given, sets up a cloud image: login "ubuntu" and the VM's name as host.
+ * If vm->store is given, its disks go in a new folder there, with the VM's name. */
 int mcf_vm_create(mcf_vm_manager *m, mcf_vm *vm, unsigned disk_gb, const char *password);
+/* Whether disks can be kept in a folder. */
+int mcf_vm_check_store(mcf_vm_manager *m, const char *folder);
 int mcf_vm_load(mcf_vm_manager *m, const char *name, mcf_vm *vm);
 mcf_vm_state mcf_vm_get_state(mcf_vm_manager *m, const char *name);
 int mcf_vm_start(mcf_vm_manager *m, const char *name, int headless);
@@ -96,6 +102,7 @@ int mcf_vm_add_disk(mcf_vm_manager *m, const char *name, unsigned number, unsign
 int mcf_vm_remove_disk(mcf_vm_manager *m, const char *name, unsigned number);
 /* What Linux in the VM calls a disk, such as /dev/sdb. Disk 1 is the one it starts from. */
 void mcf_vm_disk_device(const mcf_vm *vm, unsigned number, char out[12]);
+/* If the folder of its disks is missing, as on a drive that is not connected, they are left there. */
 int mcf_vm_delete(mcf_vm_manager *m, const char *name);
 int mcf_vm_screenshot(mcf_vm_manager *m, const char *name, const char *file);
 

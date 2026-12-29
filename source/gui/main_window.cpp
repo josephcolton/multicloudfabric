@@ -609,6 +609,8 @@ VmView MainWindow::describe(const VmInfo &vm) const
               s.base[0] ? tr("Made from the image %1").arg(QString::fromUtf8(s.base)) : QString();
     if (busy.contains(vm.name))
         return v;
+    if (s.store[0])
+        v.facts += (v.facts.isEmpty() ? "" : "\n") + tr("Its disks are in %1").arg(QDir::toNativeSeparators(QString::fromUtf8(s.store)));
     if (shuttingDown.contains(vm.name)) {
         bool slow = QDateTime::currentMSecsSinceEpoch() - shuttingDown[vm.name] > SLOW_SHUTDOWN_MS;
         v.advice = slow ? tr("It is taking a long time to shut down. It may be waiting for an answer "
@@ -940,8 +942,12 @@ void MainWindow::resetVm(QString name)
 
 void MainWindow::deleteVm(QString name)
 {
+    QString left;
+    if (const VmInfo *vm = findVm(name); vm && vm->settings.store[0] && !mcf_exists(vm->settings.store))
+        left = "\n\n" + tr("Its disks are in %1, which was not found. If that is on a drive that is not connected, they will "
+                           "stay there.").arg(QDir::toNativeSeparators(QString::fromUtf8(vm->settings.store)));
     if (QMessageBox::warning(this, tr("Delete %1?").arg(name),
-            tr("%1 and everything on its disks will be deleted. This cannot be undone.").arg(name),
+            tr("%1 and everything on its disks will be deleted. This cannot be undone.").arg(name) + left,
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes)
         run(name, tr("Deleting..."), [name](mcf_vm_manager &m) {
             return mcf_vm_delete(&m, name.toUtf8().constData()) != 0;
