@@ -8,6 +8,7 @@
 
 #include "core/lab.h"
 #include "core/measurements.h"
+#include "core/move.h"
 #include "network/replay.h"
 #include "platform/net.h"
 #include "platform/system.h"
@@ -99,6 +100,10 @@ static const char snapshot_usage[] =
     "  snapshot restore VM NAME [--yes]\n"
     "                              go back to that; everything changed since is lost\n"
     "  snapshot delete VM NAME [--yes]\n";
+static const char move_usage[] =
+    "\n"
+    "  move FOLDER                 move all VMs, images and networks to another folder, such as\n"
+    "                              one on a bigger disk. All must be off\n";
 static const char route_usage[] =
     "  route add NETWORK ROUTER TO NEXT\n"
     "                              set a route by hand, where the network has manual routing:\n"
@@ -1138,6 +1143,31 @@ static int net_command(int argc, char **argv)
     return usage_error("unknown or incomplete 'net' command: ", argc ? argv[0] : "");
 }
 
+static int show_move(void *context, int64_t done, int64_t total)
+{
+    int *shown = context, percent = total ? (int)(100 * done / total) : 100;
+    if (percent != *shown) {
+        printf("\r%d%%", percent);
+        fflush(stdout);
+        *shown = percent;
+    }
+    return 1;
+}
+
+static int move_home(const char *folder)
+{
+    int shown = -1;
+    mcf_move_steps steps = {show_move, NULL, &shown};
+    int ok = mcf_move_home(&manager, folder, &steps);
+    printf(shown >= 0 ? "\n" : "");
+    if (!ok)
+        return finish(0, "", "");
+    if (manager.message[0])
+        printf("Note: %s.\n", manager.message);
+    printf("Everything is in %s now. Use that folder from now on, with --home or MCFABRIC_HOME.\n", manager.home);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *home = NULL;
@@ -1152,6 +1182,7 @@ int main(int argc, char **argv)
         fputs(more_usage, first >= argc ? stderr : stdout);
         fputs(replay_usage, first >= argc ? stderr : stdout);
         fputs(snapshot_usage, first >= argc ? stderr : stdout);
+        fputs(move_usage, first >= argc ? stderr : stdout);
         return first >= argc ? 2 : 0;
     }
     if (!mcf_net_start()) {
@@ -1165,6 +1196,8 @@ int main(int argc, char **argv)
         result = check();
     else if (!strcmp(argv[first], "image"))
         result = image_command(argc - first - 1, argv + first + 1);
+    else if (!strcmp(argv[first], "move") && first + 2 == argc)
+        result = move_home(argv[first + 1]);
     else if (!strcmp(argv[first], "snapshot"))
         result = snapshot_command(argc - first - 1, argv + first + 1);
     else if (!strcmp(argv[first], "vm"))

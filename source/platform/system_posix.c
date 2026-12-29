@@ -53,6 +53,26 @@ int mcf_remove_file(const char *path) { return unlink(path) == 0 || errno == ENO
 int mcf_remove_dir(const char *path) { return rmdir(path) == 0 || errno == ENOENT; }
 int mcf_make_read_only(const char *path) { return chmod(path, 0444) == 0; }
 
+int mcf_make_writable(const char *path) { return chmod(path, 0644) == 0; }
+int mcf_is_read_only(const char *path)
+{
+    struct stat about;
+    return stat(path, &about) == 0 && !(about.st_mode & 0200);
+}
+
+mcf_file_kind mcf_file_about(const char *path, int64_t *size)
+{
+    struct stat about;
+    if (lstat(path, &about) != 0)
+        return MCF_NO_FILE;
+    *size = about.st_size;
+    return S_ISREG(about.st_mode) ? MCF_FILE : S_ISDIR(about.st_mode) ? MCF_FOLDER : MCF_OTHER_FILE;
+}
+
+int mcf_flush_to_disk(FILE *f) { return fflush(f) == 0 && fsync(fileno(f)) == 0; }
+
+int mcf_same_path(const char *a, const char *b, size_t n) { return strncmp(a, b, n) == 0; }
+
 int mcf_rename(const char *from, const char *to)
 {
     return link(from, to) == 0 && unlink(from) == 0;

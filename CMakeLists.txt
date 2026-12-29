@@ -33,6 +33,7 @@ add_library(mcfabric STATIC
   source/virtualization/qmp.c
   source/virtualization/vm.c
   source/core/lab.c
+  source/core/move.c
   source/core/measurements.c)
 target_include_directories(mcfabric PUBLIC source)
 target_compile_options(mcfabric PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror)
@@ -102,6 +103,7 @@ if(MCF_GUI)
     source/gui/link_graphs.cpp
     source/gui/link_stats.cpp
     source/gui/main_window.cpp
+    source/gui/move_dialog.cpp
     source/gui/name_field.cpp
     source/gui/network_editor.cpp
     source/gui/network_map.cpp
@@ -143,7 +145,7 @@ if(MCF_GUI)
   add_dependencies(test-gui mcfabric-gui mcfabricd) # both programs copy the same libraries
   # Parts that can run at the same time. The first two need the VM that newVmForm makes.
   add_test(NAME gui_network COMMAND test-gui - newVmForm network)
-  add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library traffic egress rememberPage)
+  add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library moveFolder traffic egress rememberPage)
   add_test(NAME gui_live COMMAND test-gui - cloud failures events routes firewall)
   add_test(NAME gui_vlans COMMAND test-gui - snapshots vlans replay)
   set_tests_properties(gui_network gui_forms gui_live gui_vlans PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
@@ -189,6 +191,10 @@ add_executable(test-long-folder tests/unit/test_long_folder.c)
 target_link_libraries(test-long-folder PRIVATE mcfabric)
 add_dependencies(test-long-folder mcfabricd)
 add_test(NAME long_folder COMMAND test-long-folder)
+add_executable(test-move tests/unit/test_move.c)
+target_link_libraries(test-move PRIVATE mcfabric)
+add_dependencies(test-move mcfabricd)
+add_test(NAME move COMMAND test-move)
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)

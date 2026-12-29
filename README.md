@@ -34,7 +34,7 @@ Example networks are put in the `MCFabric` folder in your documents. Installing 
 4. Follow the installer in the window that opens. The host name, user and password are chosen there.
 5. When it asks to restart, let it, and press Enter if it says to remove the installation medium. After it has started again, shut it down and press **The installation is finished**.
 
-**File > Keep virtual machines in another folder** chooses where they are kept, such as a bigger disk. `MCFABRIC_HOME` or `mcfabric --home FOLDER` does the same, and `mcfabric-cli` uses only `MCFABRIC_HOME` or its own `--home`.
+**File > Keep virtual machines in another folder** chooses where they are kept, such as a bigger disk, and can move everything there. Turn all virtual machines and networks off first. The old files are deleted only after everything was copied and checked, so it can be canceled until then. If the disk is almost full, MCFabric warns you. `MCFABRIC_HOME` or `mcfabric --home FOLDER` does the same, and `mcfabric-cli` uses only `MCFABRIC_HOME` or its own `--home`. `mcfabric-cli move FOLDER` moves everything too.
 
 ### Go back when something breaks
 

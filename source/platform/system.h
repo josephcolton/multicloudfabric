@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 /* Files, processes and machine information. Paths are UTF-8 and use '/'. */
 #define MCF_PATH 1024
@@ -35,6 +36,14 @@ int mcf_short_name(char out[40], const char *folder);
 void mcf_end_short_name(int number, const char *folder);
 int mcf_program_folder(char out[MCF_PATH]); /* where this program is */
 int mcf_make_read_only(const char *path);
+int mcf_make_writable(const char *path);
+int mcf_is_read_only(const char *path);
+typedef enum { MCF_NO_FILE, MCF_FILE, MCF_FOLDER, MCF_OTHER_FILE /* such as a link */ } mcf_file_kind;
+mcf_file_kind mcf_file_about(const char *path, int64_t *size);
+/* Waits until what was written to a file is on the disk. */
+int mcf_flush_to_disk(FILE *f);
+/* Whether the first n characters of two paths name the same place. */
+int mcf_same_path(const char *a, const char *b, size_t n);
 /* Calls visit for each name in a folder, except "." and "..". */
 int mcf_list_dir(const char *path, void (*visit)(const char *name, void *context),
                  void *context);

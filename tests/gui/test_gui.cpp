@@ -695,6 +695,93 @@ private slots:
         QSettings().clear();
     }
 
+    /* Moves all that is kept, and warns when the disk is almost full. */
+    void moveFolder()
+    {
+        QTemporaryDir place;
+        const QString from = place.filePath("old"), disk = place.filePath("disk"), to = disk + "/MCFabric";
+        mcf_vm_manager m;
+        QVERIFY(QDir().mkpath(disk) && mcf_vm_manager_open(&m, from.toUtf8().constData()));
+        QFile photo(disk + "/photo.jpg");
+        QVERIFY(photo.open(QIODevice::WriteOnly) && photo.write("x") == 1);
+        photo.close();
+        mcf_vm vm{};
+        qstrcpy(vm.name, "server1");
+        qstrcpy(vm.iso, iso.toUtf8().constData());
+        QVERIFY2(mcf_vm_create(&m, &vm, 5, nullptr), m.message);
+
+        QString said;
+        MainWindow w(m, false);
+        w.show();
+        auto *table = find<QTableWidget>(w, "table");
+        QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 1, 5000);
+        w.createNetwork("lab", "[global]\nversion=1\nname=Lab\n[routers]\nr1|R\n-iface|int1|address=10.0.0.1/24\n", false);
+        auto *page = w.findChild<NetworkPage *>();
+        QTRY_VERIFY(page->selected() && find<QAction>(w, "startNet")->isEnabled());
+
+        /* It must be off. */
+        find<QAction>(w, "startNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(page->selected()->running && find<QAction>(w, "stopNet")->isEnabled(), 15000);
+        QStringList heard;
+        const auto reply = [&heard](QList<QMessageBox::StandardButton> with) { /* to one message after another */
+            auto *timer = new QTimer(qApp);
+            heard.clear();
+            QObject::connect(timer, &QTimer::timeout, [=, &heard]() mutable {
+                if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                    heard.append(box->text());
+                    const auto button = with.takeFirst();
+                    if (with.isEmpty()) {
+                        timer->stop();
+                        timer->deleteLater();
+                    }
+                    box->button(button)->click();
+                }
+            });
+            timer->start(50);
+        };
+        reply({QMessageBox::Yes, QMessageBox::Ok});
+        w.offerFolder(disk);
+        QVERIFY(heard.value(0).contains("Move all") && heard[0].contains(QDir::toNativeSeparators(to)) && heard.value(1).contains("the network lab"));
+        QVERIFY(QFile::exists(from + "/vms/server1/vm.conf") && !QFile::exists(to));
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "startNet")->isEnabled(), 15000);
+
+        reply({QMessageBox::Cancel});
+        w.offerFolder(disk);
+        QVERIFY(QFile::exists(from + "/vms/server1/vm.conf") && !QFile::exists(to));
+
+        reply({QMessageBox::Yes, QMessageBox::Ok});
+        w.offerFolder(disk);
+        QVERIFY2(heard.value(1).contains("are now in"), qPrintable(heard.join("; ")));
+        QVERIFY(!QFile::exists(from + "/vms") && QFile::exists(to + "/vms/server1/disk.qcow2") && QFile::exists(disk + "/photo.jpg"));
+        QCOMPARE(QSettings().value("folder").toString(), to);
+        QTRY_VERIFY(table->rowCount() == 1 && table->item(0, 1)->text() == "Off");
+        page->select("lab");
+        QTRY_VERIFY(page->selected() && find<QAction>(w, "startNet")->isEnabled());
+        find<QAction>(w, "startNet")->trigger(); /* it works in the new place */
+        QTRY_VERIFY_WITH_TIMEOUT(page->selected()->running && find<QAction>(w, "stopNet")->isEnabled(), 15000);
+        find<QAction>(w, "stopNet")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>(w, "startNet")->isEnabled(), 15000);
+
+        /* Leaving them begins with nothing, and choosing their folder shows them again. */
+        reply({QMessageBox::No, QMessageBox::Ok});
+        w.offerFolder(from);
+        QTRY_VERIFY(table->rowCount() == 0 && QFile::exists(to + "/vms/server1/vm.conf"));
+        reply({QMessageBox::Ok});
+        w.offerFolder(to);
+        QVERIFY(heard.value(0).contains("already"));
+        QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 1, 5000);
+
+        auto *low = find<QLabel>(w, "lowSpace");
+        w.showSpace(3 * 1024);
+        QVERIFY(low->isVisible() && low->text().contains("3.0 GB") && low->text().contains("href"));
+        picture(w, "low-space");
+        w.showSpace(300 * 1024);
+        QVERIFY(!low->isVisible());
+        QTest::qWait(100);
+        QSettings().clear();
+    }
+
     void network()
     {
         QString said;
