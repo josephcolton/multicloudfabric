@@ -41,7 +41,7 @@ UsbDialog::UsbDialog(const QString &vm, bool running, QWidget *parent) : QDialog
     auto *row = new QHBoxLayout;
     row->addWidget(folders, 1);
     row->addWidget(browse);
-    auto *more = new QLabel(running ? tr("Ubuntu Desktop opens the drive by itself. On a server, find it with <b>lsblk</b>, then mount it, for "
+    auto *more = new QLabel(running ? tr("Ubuntu Desktop shows the drive in the dock and in Files. Click it to see your files. On a server, find it with <b>lsblk</b>, then mount it, for "
                                          "example with <b>sudo mount /dev/sdb1 /mnt</b>.") :
                                       tr("%1 is off, so it finds the drive when you start it.").arg(vm));
     more->setTextInteractionFlags(Qt::TextSelectableByMouse);
