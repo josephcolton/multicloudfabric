@@ -4,6 +4,7 @@
 
 #include <windows.h>
 #include <bcrypt.h>
+#include <winioctl.h>
 #include <io.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -104,6 +105,29 @@ mcf_file_kind mcf_file_about(const char *path, int64_t *size)
     *size = (int64_t)about.nFileSizeHigh << 32 | about.nFileSizeLow;
     return about.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT ? MCF_OTHER_FILE
            : about.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? MCF_FOLDER : MCF_FILE;
+}
+
+int64_t mcf_file_time(const char *path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA about;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &about))
+        return 0;
+    /* Windows counts tenths of microseconds since 1601. */
+    const int64_t t = (int64_t)about.ftLastWriteTime.dwHighDateTime << 32 | about.ftLastWriteTime.dwLowDateTime;
+    return t / 10000000 - 11644473600;
+}
+
+int mcf_seek(FILE *f, int64_t place) { return _fseeki64(f, place, SEEK_SET) == 0; }
+
+int mcf_set_size(FILE *f, int64_t size)
+{
+    HANDLE h = (HANDLE)_get_osfhandle(_fileno(f));
+    LARGE_INTEGER end;
+    DWORD n;
+    end.QuadPart = size;
+    /* Not every file system has this. Then all of its space is taken at once. */
+    DeviceIoControl(h, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &n, NULL);
+    return SetFilePointerEx(h, end, NULL, FILE_BEGIN) && SetEndOfFile(h) && mcf_seek(f, 0);
 }
 
 int mcf_flush_to_disk(FILE *f) { return fflush(f) == 0 && _commit(_fileno(f)) == 0; }

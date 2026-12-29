@@ -40,6 +40,10 @@ int mcf_make_writable(const char *path);
 int mcf_is_read_only(const char *path);
 typedef enum { MCF_NO_FILE, MCF_FILE, MCF_FOLDER, MCF_OTHER_FILE /* such as a link */ } mcf_file_kind;
 mcf_file_kind mcf_file_about(const char *path, int64_t *size);
+int64_t mcf_file_time(const char *path); /* when it was changed, in seconds since 1970, or 0 */
+int mcf_seek(FILE *f, int64_t place); /* also beyond 2 GB */
+/* Makes an empty file this long. If the disk can do that, it uses space only as it fills. */
+int mcf_set_size(FILE *f, int64_t size);
 /* Waits until what was written to a file is on the disk. */
 int mcf_flush_to_disk(FILE *f);
 /* Whether the first n characters of two paths name the same place. */

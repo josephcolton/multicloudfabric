@@ -57,6 +57,7 @@ HostPanel::HostPanel(QWidget *parent) : QWidget(parent)
     auto addOther = [this, menu](VmAction action, const QString &text) {
         others[action] = menu->addAction(text, this, [this, action] { emit actionWanted(action, name); });
     };
+    addOther(VmAction::Usb, usbText(nullptr));
     addOther(VmAction::Snapshots, tr("S&napshots..."));
     addOther(VmAction::Eject, tr("&Remove the installer"));
     addOther(VmAction::Image, tr("Save as an &image..."));
@@ -137,6 +138,7 @@ void HostPanel::display(const NetInfo &net, const QString &iface, const QList<Vm
         b.value()->setEnabled(vmAllows(*vm, working, b.key()));
     for (auto a = others.cbegin(); a != others.cend(); ++a)
         a.value()->setEnabled(vmAllows(*vm, working, a.key()));
+    others[VmAction::Usb]->setText(usbText(vm));
     const VmView view = describe(*vm);
     const HostStatus status = net.hosts.value(iface);
     lamp->setPixmap(view.lamp.pixmap(LampSize, LampSize));

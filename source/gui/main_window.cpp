@@ -50,6 +50,7 @@
 #include "gui/network_page.h"
 #include "gui/settings_dialog.h"
 #include "gui/snapshot_dialog.h"
+#include "gui/usb_dialog.h"
 #include "gui/stats_page.h"
 #include "gui/new_network_dialog.h"
 #include "gui/new_vm_dialog.h"
@@ -274,6 +275,7 @@ void MainWindow::makeActions()
     settingsAction = addVm(tr("S&ettings..."), "settings", tr("Change its memory, processors and disks"), VmAction::Settings);
     ejectAction = addVm(tr("&Remove the installer"), "eject", tr("Take out the ISO file it was installed from"),
                         VmAction::Eject);
+    usbAction = addVm(usbText(nullptr), "usb", tr("Give it a folder of this computer as a USB drive"), VmAction::Usb);
     snapshotsAction = addVm(tr("S&napshots..."), "snapshots", tr("Remember what is on its disks, and go back to it later"), VmAction::Snapshots);
     imageAction = addVm(tr("Save as an &image..."), "image",
                         tr("Make an image, from which new virtual machines can be made quickly"), VmAction::Image);
@@ -324,7 +326,7 @@ void MainWindow::makeActions()
     auto *machine = menuBar()->addMenu(tr("&Machine"));
     machine->addActions({startAction, shutDownAction, powerOffAction});
     machine->addSeparator();
-    machine->addActions({settingsAction, snapshotsAction, ejectAction, imageAction, moveAction, resetAction});
+    machine->addActions({settingsAction, usbAction, snapshotsAction, ejectAction, imageAction, moveAction, resetAction});
     machine->addSeparator();
     machine->addAction(deleteAction);
     auto *network = menuBar()->addMenu(tr("&Network"));
@@ -361,7 +363,7 @@ void MainWindow::fillToolbar()
     bar->addActions(vmPage ? QList<QAction *>{startAction, shutDownAction, powerOffAction}
                            : QList<QAction *>{startNetAction, startVmsAction, shutDownVmsAction, stopNetAction});
     bar->addSeparator();
-    bar->addActions(vmPage ? QList<QAction *>{settingsAction, snapshotsAction, deleteAction} : QList<QAction *>{eventsAction, editNetAction, deleteNetAction});
+    bar->addActions(vmPage ? QList<QAction *>{settingsAction, usbAction, snapshotsAction, deleteAction} : QList<QAction *>{eventsAction, editNetAction, deleteNetAction});
     updateActions();
 }
 
@@ -575,11 +577,14 @@ void MainWindow::updateActions()
     const VmInfo *vm = tabs->currentIndex() == 0 ? selected() : nullptr;
     const QPair<QAction *, VmAction> actions[] = {
         {startAction, VmAction::Start}, {shutDownAction, VmAction::ShutDown}, {powerOffAction, VmAction::PowerOff},
-        {settingsAction, VmAction::Settings}, {ejectAction, VmAction::Eject}, {snapshotsAction, VmAction::Snapshots},
+        {settingsAction, VmAction::Settings}, {ejectAction, VmAction::Eject}, {usbAction, VmAction::Usb}, {snapshotsAction, VmAction::Snapshots},
         {imageAction, VmAction::Image}, {moveAction, VmAction::Move},
         {resetAction, VmAction::Reset}, {deleteAction, VmAction::Delete}};
     for (const auto &[action, what] : actions)
         action->setEnabled(vm && vmAllows(*vm, busy.contains(vm->name), what));
+    usbAction->setText(usbText(vm));
+    usbAction->setToolTip(vm && !vm->usb.isEmpty() ? tr("Copy what was changed on it back to %1").arg(QDir::toNativeSeparators(vm->usb)) :
+                                                     tr("Give it a folder of this computer as a USB drive"));
     updateAdvice(selected());
 }
 
@@ -613,6 +618,8 @@ VmView MainWindow::describe(const VmInfo &vm) const
         return v;
     if (s.store[0])
         v.facts += (v.facts.isEmpty() ? "" : "\n") + tr("Its disks are in %1").arg(QDir::toNativeSeparators(QString::fromUtf8(s.store)));
+    if (!vm.usb.isEmpty())
+        v.facts += (v.facts.isEmpty() ? "" : "\n") + tr("USB drive: %1").arg(QDir::toNativeSeparators(vm.usb));
     if (shuttingDown.contains(vm.name)) {
         bool slow = QDateTime::currentMSecsSinceEpoch() - shuttingDown[vm.name] > SLOW_SHUTDOWN_MS;
         v.advice = slow ? tr("It is taking a long time to shut down. It may be waiting for an answer "
@@ -636,6 +643,10 @@ VmView MainWindow::describe(const VmInfo &vm) const
     } else if (vm.state == MCF_VM_NOT_RESPONDING) {
         v.advice = tr("It does not answer. If this does not change in a minute, use Power off.");
     }
+    if (!vm.usb.isEmpty() && vm.state == MCF_VM_STOPPED)
+        v.advice += "\n\n" + tr("Its USB drive is still plugged in. Unplug it to copy what was changed on it back to the folder.");
+    else if (!vm.usb.isEmpty() && vm.state == MCF_VM_RUNNING)
+        v.advice += "\n\n" + tr("What is changed on the USB drive is copied to the folder when you unplug it. Eject or unmount it inside first.");
     return v;
 }
 
@@ -809,6 +820,7 @@ void MainWindow::doVm(VmAction action, const QString &name)
     case VmAction::PowerOff: powerOff(name); break;
     case VmAction::Settings: editSettings(name); break;
     case VmAction::Eject: ejectInstaller(name); break;
+    case VmAction::Usb: plugOrUnplug(name); break;
     case VmAction::Snapshots: showSnapshots(name); break;
     case VmAction::Image: saveImage(name); break;
     case VmAction::Move: moveVm(name); break;
@@ -885,6 +897,107 @@ void MainWindow::saveImage(QString name)
         run(name, tr("Saving an image..."), [name, image](mcf_vm_manager &m) {
             return mcf_image_save(&m, name.toUtf8().constData(), image.toUtf8().constData()) != 0;
         });
+}
+
+/* Results are freed with their last user. */
+static std::shared_ptr<mcf_usb_result> newUsbResult()
+{
+    return {new mcf_usb_result{}, [](mcf_usb_result *r) { mcf_usb_free(r); delete r; }};
+}
+
+void MainWindow::plugOrUnplug(QString name)
+{
+    const VmInfo *vm = findVm(name);
+    if (!vm)
+        return;
+    if (!vm->usb.isEmpty()) {
+        unplug(name, MCF_USB_NORMAL);
+        return;
+    }
+    UsbDialog dialog(name, vm->state != MCF_VM_STOPPED, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    auto result = newUsbResult();
+    run(name, tr("Plugging in..."), [name, result, folder = dialog.folder().toUtf8()](mcf_vm_manager &m) {
+        return mcf_usb_plug(&m, name.toUtf8().constData(), folder.constData(), result.get()) != 0;
+    }, [this, result] {
+        if (result->skipped)
+            QMessageBox::information(this, tr("USB drive"), tr("The USB drive is ready, but %1 could not be put on it, such as %2. A USB drive cannot "
+                "hold files of 4 GB or more, some special names, or files that cannot be read.")
+                    .arg(result->skipped == 1 ? tr("1 file") : tr("%1 files").arg(result->skipped)).arg(QDir::toNativeSeparators(QString::fromUtf8(result->first))));
+    });
+}
+
+void MainWindow::unplug(QString name, mcf_usb_way way)
+{
+    auto result = newUsbResult();
+    auto problem = std::make_shared<QString>();
+    run(name, tr("Unplugging..."), [=](mcf_vm_manager &m) {
+        if (!mcf_usb_unplug(&m, name.toUtf8().constData(), way, result.get()))
+            *problem = QString::fromUtf8(m.message);
+        return true; /* what went wrong is a question here */
+    }, [=] {
+        if (problem->isEmpty()) {
+            if (way != MCF_USB_DISCARD)
+                showUnplugged(name, result);
+            return;
+        }
+        QMessageBox ask(QMessageBox::Warning, tr("USB drive"), *problem + ".", QMessageBox::Cancel, this);
+        if (result->in_use) {
+            ask.setInformativeText(tr("On Ubuntu Desktop, press the eject button beside the drive in Files. On a server, type sudo umount and "
+                                      "the name of the folder where you mounted it."));
+            ask.addButton(QMessageBox::Retry);
+            ask.setDefaultButton(QMessageBox::Retry);
+            ask.addButton(QMessageBox::Ignore)->setText(tr("Unplug &anyway"));
+        } else {
+            ask.addButton(QMessageBox::Retry);
+            ask.setDefaultButton(QMessageBox::Retry);
+            ask.addButton(QMessageBox::Discard)->setText(tr("&Throw its files away..."));
+        }
+        const int chosen = ask.exec();
+        if (chosen == QMessageBox::Retry)
+            unplug(name, way);
+        else if (chosen == QMessageBox::Ignore)
+            unplug(name, MCF_USB_ANYWAY);
+        else if (chosen == QMessageBox::Discard &&
+                 QMessageBox::warning(this, tr("Throw its files away?"),
+                     tr("Everything that was changed on the USB drive of %1 and not copied to the folder yet will be lost. The folder itself stays as it is.").arg(name),
+                     QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes)
+            unplug(name, MCF_USB_DISCARD);
+    });
+}
+
+/* Says what was copied, and asks about files that were deleted in the VM. */
+void MainWindow::showUnplugged(const QString &name, std::shared_ptr<mcf_usb_result> r)
+{
+    enum { Shown = 8 };
+    const QString folder = QDir::toNativeSeparators(QString::fromUtf8(r->folder));
+    QStringList text{r->written == 0 ? tr("The USB drive is unplugged. No files had to be copied to %1.").arg(folder) :
+                     r->written == 1 ? tr("The USB drive is unplugged. 1 file was copied to %1.").arg(folder) :
+                                       tr("The USB drive is unplugged. %1 files were copied to %2.").arg(r->written).arg(folder)};
+    if (r->careful)
+        text.append(tr("It was not unmounted in %1, so some files may not be complete, and none in the folder were replaced.").arg(name));
+    if (r->renamed)
+        text.append(tr("Some files were changed in the folder too, or could not be replaced. Both are kept: the ones from the drive have \"(from %1)\" in "
+                       "their names. There are %2.").arg(name).arg(r->renamed));
+    if (!r->gone.count) {
+        QMessageBox::information(this, tr("USB drive"), text.join("\n\n"));
+        return;
+    }
+    QStringList names;
+    for (int i = 0; i < r->gone.count && i < Shown; i++)
+        names.append(QDir::toNativeSeparators(QString::fromUtf8(r->gone.items[i].path)));
+    if (r->gone.count > Shown)
+        names.append(tr("and %1 more").arg(r->gone.count - Shown));
+    text.append(tr("These were deleted on the drive, but are still in the folder:\n%1").arg(names.join("\n")));
+    text.append(tr("Delete them in the folder too?"));
+    QMessageBox ask(QMessageBox::Question, tr("USB drive"), text.join("\n\n"), QMessageBox::Yes | QMessageBox::No, this);
+    ask.button(QMessageBox::Yes)->setText(tr("&Delete them"));
+    ask.button(QMessageBox::No)->setText(tr("&Keep them"));
+    ask.setDefaultButton(QMessageBox::No);
+    ask.setEscapeButton(QMessageBox::No);
+    if (ask.exec() == QMessageBox::Yes)
+        mcf_usb_delete_gone(r.get());
 }
 
 void MainWindow::showSnapshots(const QString &name)

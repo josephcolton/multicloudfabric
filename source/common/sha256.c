@@ -43,20 +43,48 @@ static void block(uint32_t h[8], const uint8_t *p)
         h[i] += v[i];
 }
 
+void mcf_sha256_begin(mcf_sha256_state *s)
+{
+    static const uint32_t first[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                      0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    memcpy(s->h, first, sizeof first);
+    s->length = 0;
+}
+
+void mcf_sha256_add(mcf_sha256_state *s, const void *data, size_t length)
+{
+    const uint8_t *p = data;
+    while (length) {
+        const size_t used = (size_t)(s->length % 64), n = length < 64 - used ? length : 64 - used;
+        if (n == 64) {
+            block(s->h, p);
+        } else {
+            memcpy(s->rest + used, p, n);
+            if (used + n == 64)
+                block(s->h, s->rest);
+        }
+        s->length += n;
+        p += n;
+        length -= n;
+    }
+}
+
+void mcf_sha256_end(mcf_sha256_state *s, uint8_t out[32])
+{
+    const uint64_t bits = s->length * 8;
+    uint8_t end[72] = {0x80};
+    size_t n = 1 + (size_t)((119 - s->length % 64) % 64);
+    for (int i = 0; i < 8; i++)
+        end[n++] = (uint8_t)(bits >> (56 - i * 8));
+    mcf_sha256_add(s, end, n);
+    for (int i = 0; i < 32; i++)
+        out[i] = (uint8_t)(s->h[i / 4] >> (24 - i % 4 * 8));
+}
+
 void mcf_sha256(const void *data, size_t length, uint8_t out[32])
 {
-    uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                     0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-    uint8_t message[1088] = {0};
-    if (length > 1000)
-        length = 1000;
-    memcpy(message, data, length);
-    message[length] = 0x80;
-    size_t total = (length + 9 + 63) / 64 * 64;
-    message[total - 1] = (uint8_t)(length * 8);
-    message[total - 2] = (uint8_t)(length * 8 >> 8);
-    for (size_t i = 0; i < total; i += 64)
-        block(h, message + i);
-    for (int i = 0; i < 32; i++)
-        out[i] = (uint8_t)(h[i / 4] >> (24 - i % 4 * 8));
+    mcf_sha256_state s;
+    mcf_sha256_begin(&s);
+    mcf_sha256_add(&s, data, length);
+    mcf_sha256_end(&s, out);
 }

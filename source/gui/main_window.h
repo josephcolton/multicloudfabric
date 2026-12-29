@@ -4,6 +4,7 @@
 #include <optional>
 
 #include <functional>
+#include <memory>
 
 #include <QMainWindow>
 #include <QMap>
@@ -84,6 +85,9 @@ private:
     void editSettings(QString name);
     void ejectInstaller(QString name);
     void saveImage(QString name);
+    void plugOrUnplug(QString name);
+    void unplug(QString name, mcf_usb_way way);
+    void showUnplugged(const QString &name, std::shared_ptr<mcf_usb_result> result);
     void showSnapshots(const QString &name);
     void moveVm(QString name);
     void resetVm(QString name);
@@ -147,7 +151,7 @@ private:
     QLabel *title, *facts, *advice, *problems, *lowSpace, *where;
     QPushButton *installed;
     QAction *newAction, *startAction, *shutDownAction, *powerOffAction, *settingsAction,
-            *ejectAction, *snapshotsAction, *imageAction, *moveAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction,
+            *ejectAction, *usbAction, *snapshotsAction, *imageAction, *moveAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction,
             *editNetAction, *exportNetAction, *eventsAction,
             *startNetAction, *startVmsAction, *shutDownVmsAction, *stopNetAction, *deleteNetAction;
 };

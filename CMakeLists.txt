@@ -12,6 +12,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
 add_library(mcfabric STATIC
+  source/common/fat.c
   source/common/sha256.c
   source/topology/topology.c
   source/network/dhcp.c
@@ -31,6 +32,7 @@ add_library(mcfabric STATIC
   source/platform/system_common.c
   source/platform/system_${platform}.c
   source/virtualization/qmp.c
+  source/virtualization/usb.c
   source/virtualization/vm.c
   source/core/lab.c
   source/core/move.c
@@ -120,6 +122,7 @@ if(MCF_GUI)
     source/gui/stats_page.cpp
     source/gui/traffic_forms.cpp
     source/gui/traffic_panel.cpp
+    source/gui/usb_dialog.cpp
     source/gui/vm_chooser.cpp
     source/gui/vms.cpp)
   target_link_libraries(mcfabric-ui PUBLIC mcfabric Qt6::Widgets Qt6::Concurrent)
@@ -147,7 +150,7 @@ if(MCF_GUI)
   add_dependencies(test-gui mcfabric-gui mcfabricd) # both programs copy the same libraries
   # Parts that can run at the same time. The first two need the VM that newVmForm makes.
   add_test(NAME gui_network COMMAND test-gui - newVmForm network)
-  add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library moveFolder traffic egress rememberPage)
+  add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library moveFolder usb traffic egress rememberPage)
   add_test(NAME gui_live COMMAND test-gui - cloud failures events routes firewall)
   add_test(NAME gui_vlans COMMAND test-gui - disks folders snapshots vlans replay)
   set_tests_properties(gui_network gui_forms gui_live gui_vlans PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
@@ -197,6 +200,12 @@ add_executable(test-move tests/unit/test_move.c)
 target_link_libraries(test-move PRIVATE mcfabric)
 add_dependencies(test-move mcfabricd)
 add_test(NAME move COMMAND test-move)
+add_executable(test-usb tests/unit/test_usb.c)
+target_link_libraries(test-usb PRIVATE mcfabric)
+if(WIN32)
+  target_sources(test-usb PRIVATE source/cli/windows.rc) # for names with accents
+endif()
+add_test(NAME usb COMMAND test-usb)
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)

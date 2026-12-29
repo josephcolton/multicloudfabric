@@ -43,6 +43,7 @@
 #include "gui/network_page.h"
 #include "gui/new_network_dialog.h"
 #include "gui/new_vm_dialog.h"
+#include "gui/usb_dialog.h"
 #include "gui/route_form.h"
 
 extern "C" {
@@ -75,6 +76,22 @@ static void answer(QMessageBox::StandardButton button, QString *said)
             }
     });
     timer->start(20);
+}
+
+/* The same for two that come after each other. */
+static void answerBoth(QMessageBox::StandardButton first, QMessageBox::StandardButton second, QString *said, QString *then)
+{
+    said->clear();
+    answer(first, said);
+    auto *timer = new QTimer(qApp);
+    QObject::connect(timer, &QTimer::timeout, [=] {
+        if (said->isEmpty())
+            return;
+        timer->stop();
+        timer->deleteLater();
+        answer(second, then);
+    });
+    timer->start(10);
 }
 
 class TestGui : public QObject {
@@ -2850,6 +2867,93 @@ private slots:
             QVERIFY(image.setPermissions(QFile::ReadOwner | QFile::WriteOwner) && image.remove());
         }
         QSettings().remove("diskFolders");
+    }
+
+    void usb()
+    {
+        QTemporaryDir outside;
+        const QString shared = QDir::cleanPath(outside.path()) + "/shared";
+        const auto write = [](const QString &path, const char *text) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(text) == qint64(strlen(text));
+        };
+        QVERIFY(QDir().mkpath(shared) && write(shared + "/a.txt", "before") && write(shared + "/b.txt", "before"));
+        mcf_vm vm{};
+        qstrcpy(vm.name, "stick");
+        qstrcpy(vm.iso, iso.toUtf8().constData());
+        qstrcpy(vm.accel, "tcg"); /* works on every computer */
+        QVERIFY2(mcf_vm_create(&manager, &vm, 1, nullptr) && mcf_vm_eject(&manager, "stick") && mcf_vm_start(&manager, "stick", 1), manager.message);
+        const auto off = qScopeGuard([this] { mcf_vm_stop(&manager, "stick"); }); /* also after a failure */
+        const QString drive = home.path() + "/vms/stick/usb.img";
+        const auto setMounted = [&](bool on) { /* as Linux does while it uses the drive */
+            QFile f(drive);
+            return f.open(QIODevice::ReadWrite) && f.seek(2048 * 512 + 65) && f.putChar(on ? 1 : 0);
+        };
+
+        MainWindow w(manager);
+        w.show();
+        find<QTabWidget>(w, "tabs")->setCurrentIndex(0);
+        auto *table = find<QTableWidget>(w, "table");
+        auto *action = find<QAction>(w, "usb");
+        QTRY_VERIFY((w.selectVm("stick"), table->currentRow() >= 0 && table->item(table->currentRow(), 0)->text() == "stick"));
+        const auto plug = [&] {
+            QTRY_VERIFY(action->isEnabled() && action->text().startsWith("Plug in"));
+            QTimer::singleShot(300, [&] {
+                auto *d = qobject_cast<UsbDialog *>(QApplication::activeModalWidget());
+                if (!d)
+                    qFatal("the window for USB drives did not open");
+                d->addFolder(shared);
+                picture(*d, "usb");
+                QTest::mouseClick(find<QPushButton>(*d, "usbPlug"), Qt::LeftButton);
+            });
+            action->trigger();
+            QTRY_VERIFY_WITH_TIMEOUT(action->isEnabled() && action->text().startsWith("Unplug"), 15000);
+        };
+        const auto offered = [] {
+            UsbDialog d("x", true);
+            return d.folder();
+        };
+        QString said;
+        plug();
+        QVERIFY(QFileInfo::exists(drive));
+        QCOMPARE(offered(), shared);
+        picture(w, "usb-plugged");
+
+        QVERIFY(setMounted(true)); /* refused, and then done anyway */
+        answer(QMessageBox::Cancel, &said);
+        action->trigger();
+        QTRY_VERIFY(said.contains("still using"));
+        QTRY_VERIFY(action->isEnabled() && action->text().startsWith("Unplug"));
+        QString then;
+        answerBoth(QMessageBox::Ignore, QMessageBox::Ok, &said, &then);
+        action->trigger();
+        QTRY_VERIFY(then.contains("not unmounted"));
+        QVERIFY(!QFileInfo::exists(drive));
+
+        /* The folder is away. Then its drive is thrown away. */
+        plug();
+        QVERIFY(QDir().rename(shared, shared + "2"));
+        answer(QMessageBox::Cancel, &said);
+        action->trigger();
+        QTRY_VERIFY(said.contains("was not found"));
+        QTRY_VERIFY(action->isEnabled() && QFileInfo::exists(drive));
+        QVERIFY(QDir().rename(shared + "2", shared));
+
+        /* Files deleted in the VM. An empty drive is made from an empty folder. */
+        QVERIFY(QDir().mkpath(outside.path() + "/empty"));
+        {
+            mcf_fat_list none{};
+            const char *where;
+            FILE *f = fopen(drive.toUtf8().constData(), "r+b");
+            QVERIFY(f && !mcf_fat_write(f, qint64(1) << 32, outside.path().toUtf8().constData(), &none, &where) && fclose(f) == 0);
+        }
+        answer(QMessageBox::Yes, &said);
+        action->trigger();
+        QTRY_VERIFY(said.contains("These were deleted") && said.contains("a.txt"));
+        QTRY_VERIFY(!QFileInfo::exists(shared + "/a.txt") && !QFileInfo::exists(shared + "/b.txt"));
+        QTRY_VERIFY(action->isEnabled() && action->text().startsWith("Plug in"));
+        QVERIFY2(mcf_vm_stop(&manager, "stick") && mcf_vm_delete(&manager, "stick"), manager.message);
+        QSettings().remove("usbFolders");
     }
 
     void snapshots()

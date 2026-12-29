@@ -59,6 +59,22 @@ To practice partitions and file systems, give a virtual machine more disks, up t
 - Before removing a disk, delete its line from `/etc/fstab`, or the virtual machine may not start.
 - An image is made only from the disk that holds the system.
 
+### Use a folder as a USB drive
+
+A folder of your computer can work as a USB drive in a virtual machine, to bring files in and out without a network, or to practice mounting:
+
+1. Choose the virtual machine, and press **Plug in a USB drive**. Choose a folder, and press **Plug in**. This works while the virtual machine is on or off.
+2. Ubuntu Desktop opens the drive by itself. On a server, `lsblk` shows its name, such as `/dev/sdb1`. Mount it with `sudo mount /dev/sdb1 /mnt`.
+3. When you are done, eject the drive in Ubuntu, or type `sudo umount /mnt`. Then press **Unplug the USB drive** in MCFabric. New and changed files are now in your folder.
+
+- The drive has a copy of the folder, so neither side sees new changes of the other until you unplug the drive and plug it in again.
+- Several virtual machines can have the same folder at the same time. Each gets its own drive, and what was changed on it is added to the folder when you unplug it.
+- No change is lost. If a file was changed on the drive and in the folder, both are kept. The one from the drive gets a new name, such as `report (from server1).txt`.
+- If files were deleted on the drive, MCFabric asks whether to delete them in the folder too.
+- The drive stays plugged in when the virtual machine is off. Unplug it then to copy the files back.
+- If the virtual machine still uses the drive, MCFabric warns you, because files may not be complete. If you unplug it anyway, no file in the folder is replaced.
+- As on most real USB drives, the files have no Linux owners or permissions, and a file must be smaller than 4 GB. The folder can hold up to 16 GB.
+
 ### Go back when something breaks
 
 A snapshot remembers everything on the disks of a virtual machine. Take one before you try something risky:
@@ -370,6 +386,16 @@ mcfabric-cli vm disk list server1
 mcfabric-cli vm disk remove server1 2
 ```
 
+Give a VM a folder as a USB drive, and copy the changes back. Both also work while it runs:
+
+```text
+mcfabric-cli vm usb plug server1 C:/labs/files
+mcfabric-cli vm usb show server1
+mcfabric-cli vm usb unplug server1 --keep       # or --delete
+```
+
+Unmount the drive in the VM first, or use `--anyway`. `--keep` and `--delete` say what happens to files in the folder that were deleted in the VM. Without them, it asks. `--discard` copies nothing back.
+
 `vm create --disk-type virtio` or `scsi` chooses between `/dev/vda` and `/dev/sda`. The default is `scsi` with `--iso`, and for an image what the VM it was saved from had.
 
 To go back to an earlier state of a VM, also from scripts that repeat an experiment:
@@ -385,7 +411,7 @@ mcfabric-cli snapshot delete server1 "clean install"
 
 For an Ubuntu cloud image, add `--password`, which sets the password for the user `ubuntu` and gives the VM its own host name. The password is stored unencrypted in the VM's folder, so use one meant only for labs.
 
-Test all of this with `python tests/vm/test_cli.py`. It takes about two minutes.
+Test all of this with `python tests/vm/test_cli.py`. It takes about three minutes.
 
 ## Build a network
 
