@@ -201,9 +201,15 @@ def disks(vm, kind, letter, *where):
     cli("vm", "disk", "remove", vm, "2", "--yes", ok=False, says="is running")
     cli("vm", "shutdown", vm)  # cutting its power could damage its partitions: it enlarges one when new
     cli("snapshot", "take", vm, "one")
+    if not where:  # its second disk, snapshots and image must still be found from the other folder
+        cli("vm", "move", vm, str(FAR), says="Moved")
+        assert (FAR / vm / "disk2.qcow2").exists() and not (HOME / "vms" / vm / "disk.qcow2").exists()
     seen(2)
+    cli("vm", "move", vm, str(FAR), ok=False, says="is running")
     cli("vm", "stop", vm)
     cli("snapshot", "restore", vm, "one", "--yes")
+    cli("vm", "move", vm, "--back", says="Moved")
+    assert not (FAR / vm).exists() and (HOME / "vms" / vm / "disk2.qcow2").exists()
     seen(2)
     cli("vm", "stop", vm)
     cli("vm", "reset", vm, "--yes")

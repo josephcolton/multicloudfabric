@@ -459,6 +459,35 @@ static int disk_path(mcf_vm_manager *m, char out[MCF_PATH], const mcf_vm *vm, un
            mcf_vm_fail(m, "the folder name is too long: %s", vm->store);
 }
 
+int mcf_vm_disk_path(mcf_vm_manager *m, const mcf_vm *vm, unsigned number, char out[MCF_PATH])
+{
+    return disk_path(m, out, vm, number);
+}
+
+int mcf_vm_save(mcf_vm_manager *m, const mcf_vm *vm) { return save_config(m, vm); }
+
+/* How the first disk says where its image is. Never an absolute path, so that the home folder can be moved. */
+static void image_place(const mcf_vm *vm, char out[MCF_PATH])
+{
+    if (!vm->store[0])
+        mcf_path(out, "../../images/%s", vm->base);
+    else /* Written like this, it is looked for from the VM's own folder and not from the disk's. */
+        mcf_path(out, "json:{\"driver\":\"qcow2\",\"file\":{\"driver\":\"file\","
+                      "\"filename\":\"../../images/%s\"}}", vm->base);
+}
+
+int mcf_vm_link_image(mcf_vm_manager *m, const mcf_vm *vm)
+{
+    char folder[MCF_PATH], path[MCF_PATH], image[MCF_PATH], output[4096];
+    if (!vm->base[0])
+        return 1;
+    if (!need_qemu(m) || !vm_path(m, folder, vm->name, "") || !disk_path(m, path, vm, 1))
+        return 0;
+    image_place(vm, image);
+    const char *argv[] = {m->qemu_img, "rebase", "-q", "-u", "-f", "qcow2", "-F", "qcow2", "-b", image, path, NULL};
+    return mcf_run(argv, folder, output, sizeof output) == 0 || mcf_vm_fail(m, "QEMU refused: %s", output);
+}
+
 /* The first disk holds only what differs from the image, if there is one. The others start empty. */
 static int make_disk(mcf_vm_manager *m, const mcf_vm *vm, unsigned number, uint64_t size)
 {
@@ -468,12 +497,7 @@ static int make_disk(mcf_vm_manager *m, const mcf_vm *vm, unsigned number, uint6
     if (!vm_path(m, folder, vm->name, "") || !disk_path(m, path, vm, number))
         return 0;
     snprintf(bytes, sizeof bytes, "%llu", (unsigned long long)size);
-    /* Relative, so that the whole home folder can be moved. */
-    if (!vm->store[0])
-        mcf_path(backing, "../../images/%s", vm->base);
-    else /* Written like this, it is looked for from the VM's own folder and not from the disk's. */
-        mcf_path(backing, "json:{\"driver\":\"qcow2\",\"file\":{\"driver\":\"file\","
-                          "\"filename\":\"../../images/%s\"}}", vm->base);
+    image_place(vm, backing);
     argv[n++] = m->qemu_img;
     argv[n++] = "create";
     argv[n++] = "-q";
@@ -611,9 +635,38 @@ int mcf_vm_check_store(mcf_vm_manager *m, const char *folder)
     return 1;
 }
 
+int mcf_vm_choose_store(mcf_vm_manager *m, mcf_vm *vm, const char *folder)
+{
+    char parent[MCF_PATH];
+    vm->store[0] = '\0';
+    if (!folder || !*folder)
+        return 1;
+    if (!mcf_absolute_path(parent, folder))
+        return mcf_vm_fail(m, "the folder name is too long: %s", folder);
+    size_t n = strlen(parent);
+    while (n > 1 && parent[n - 1] == '/' && parent[n - 2] != ':')
+        parent[--n] = '\0';
+    if (n == strlen(m->home) && mcf_same_path(parent, m->home, n))
+        return 1;
+    return mcf_vm_check_store(m, parent) &&
+           (mcf_path(vm->store, "%s%s%s", parent, parent[n - 1] == '/' ? "" : "/", vm->name) ||
+            mcf_vm_fail(m, "the folder name is too long: %s", parent));
+}
+
+int mcf_vm_make_store(mcf_vm_manager *m, const mcf_vm *vm)
+{
+    char above[MCF_PATH];
+    if (mcf_exists(vm->store))
+        return mcf_vm_fail(m, "there is already a folder %s. Choose another name or another folder", vm->store);
+    mcf_path(above, "%s", vm->store);
+    *strrchr(above, '/') = '\0';
+    return ((!strchr(above, '/') || mcf_make_dirs(above)) && mcf_make_dir(vm->store)) ||
+           mcf_vm_fail(m, "cannot create %s", vm->store);
+}
+
 int mcf_vm_create(mcf_vm_manager *m, mcf_vm *vm, unsigned disk_gb, const char *password)
 {
-    char path[MCF_PATH], file[256], parent[MCF_PATH] = "";
+    char path[MCF_PATH], file[256], parent[MCF_PATH];
     disk_info info;
     uint64_t size = (uint64_t)(disk_gb ? disk_gb : DEFAULT_DISK_GB) << 30;
     if (!need_qemu(m) || !mcf_valid_name(m, vm->name))
@@ -660,15 +713,9 @@ int mcf_vm_create(mcf_vm_manager *m, mcf_vm *vm, unsigned disk_gb, const char *p
     if (!vm->accel[0])
         copy_text(vm->accel, sizeof vm->accel, mcf_vm_default_accel());
 
-    if (vm->store[0]) {
-        if (!mcf_vm_check_store(m, vm->store) || !mcf_absolute_path(parent, vm->store))
-            return 0;
-        const size_t n = strlen(parent);
-        if (!mcf_path(vm->store, "%s%s%s", parent, n && parent[n - 1] == '/' ? "" : "/", vm->name))
-            return mcf_vm_fail(m, "the folder name is too long: %s", parent);
-        if (mcf_exists(vm->store))
-            return mcf_vm_fail(m, "there is already a folder %s. Choose another name or another folder", vm->store);
-    }
+    mcf_path(parent, "%s", vm->store);
+    if (!mcf_vm_choose_store(m, vm, parent))
+        return 0;
 
     mcf_lock *lock = lock_vm(m, vm->name);
     if (!lock)
@@ -680,9 +727,7 @@ int mcf_vm_create(mcf_vm_manager *m, mcf_vm *vm, unsigned disk_gb, const char *p
         ok = 0;
     } else if (ok) {
         /* If the folder is not made here, it is not deleted either. */
-        const int stored = !parent[0] || (mcf_make_dirs(parent) && mcf_make_dir(vm->store));
-        if (!stored)
-            mcf_vm_fail(m, "cannot create %s", vm->store);
+        const int stored = !vm->store[0] || mcf_vm_make_store(m, vm);
         ok = stored && choose_mac(m, vm->mac) && make_disk(m, vm, 1, size) &&
              (!password || write_seed(m, vm, password)) && save_config(m, vm);
         if (!ok) {

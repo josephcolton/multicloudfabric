@@ -233,6 +233,13 @@ static void find_any(const char *name, void *context)
         *(int *)context = 1;
 }
 
+static int enough_space(mcf_vm_manager *m, const char *to, int64_t size)
+{
+    int64_t space = mcf_free_disk(to), needed = (size >> 20) + SPARE_MB;
+    return space >= needed || mcf_vm_fail(m, "there is not enough space for %s: it has %lld GB free, and %lld GB are needed",
+                                          to, (long long)(space / 1024), (long long)((needed + 1023) / 1024));
+}
+
 /* Makes the new folder and sees whether everything fits there. */
 static int prepare(mcf_vm_manager *m, const char *to, int64_t size)
 {
@@ -250,9 +257,7 @@ static int prepare(mcf_vm_manager *m, const char *to, int64_t size)
         return mcf_vm_fail(m, "there are virtual machines, images or networks in %s already", to);
     if (!mcf_make_dirs(to))
         return mcf_vm_fail(m, "cannot create %s", to);
-    int64_t space = mcf_free_disk(to), needed = (size >> 20) + SPARE_MB;
-    return space >= needed || mcf_vm_fail(m, "there is not enough space for %s: it has %lld GB free, and %lld GB are needed",
-                                          to, (long long)(space / 1024), (long long)((needed + 1023) / 1024));
+    return enough_space(m, to, size);
 }
 
 int mcf_move_home(mcf_vm_manager *m, const char *folder, const mcf_move_steps *steps)
@@ -310,5 +315,73 @@ int mcf_move_home(mcf_vm_manager *m, const char *folder, const mcf_move_steps *s
     release(&h);
     free(work.data);
     free_contents(&c);
+    return ok;
+}
+
+/* --- One VM ---------------------------------------------------------------- */
+
+int mcf_move_vm(mcf_vm_manager *m, const char *name, const char *folder, const mcf_move_steps *steps)
+{
+    enum { DISKS = MCF_EXTRA_DISKS + 1 };
+    char from[DISKS][MCF_PATH], to[DISKS][MCF_PATH], path[MCF_PATH];
+    mcf_vm old, now;
+    copying work = {m, steps, 0, 0, NULL};
+    int made = 0, new_folder = 0;
+    if (!mcf_vm_load(m, name, &old))
+        return 0;
+    if (!mcf_path(path, "%s/vms/%s.lock", m->home, name))
+        return mcf_vm_fail(m, "the folder name is too long: %s", m->home);
+    mcf_lock *lock = mcf_lock_take(path);
+    if (!lock)
+        return mcf_vm_fail(m, "another command is working on '%s'; try again shortly", name);
+    int ok = mcf_vm_load(m, name, &old); /* again, now that it does not change any more */
+    if (ok && mcf_vm_get_state(m, name) != MCF_VM_STOPPED)
+        ok = mcf_vm_fail(m, "'%s' is running; shut it down first", name);
+    now = old;
+    ok = ok && mcf_vm_choose_store(m, &now, folder);
+    if (ok && strlen(now.store) == strlen(old.store) && mcf_same_path(now.store, old.store, strlen(now.store)))
+        ok = mcf_vm_fail(m, "the disks of '%s' are there already", name);
+    for (unsigned i = 0; ok && i < DISKS; i++) {
+        int64_t size = 0;
+        from[i][0] = '\0';
+        if (i && !old.extra[i - 1])
+            continue;
+        ok = mcf_vm_disk_path(m, &old, i + 1, from[i]);
+        if (ok && mcf_file_about(from[i], &size) != MCF_FILE)
+            ok = mcf_vm_fail(m, "disk %u of '%s' is missing: %s", i + 1, name, from[i]);
+        work.total += 2 * size;
+    }
+    if (ok && now.store[0])
+        ok = new_folder = mcf_vm_make_store(m, &now);
+    ok = ok && enough_space(m, now.store[0] ? now.store : m->home, work.total / 2);
+    if (ok && !(work.data = malloc(BLOCK)))
+        ok = mcf_vm_fail(m, "there is not enough memory");
+    for (; ok && made < DISKS; made++) {
+        to[made][0] = '\0';
+        if (from[made][0])
+            ok = mcf_vm_disk_path(m, &now, (unsigned)made + 1, to[made]) && copy_and_check(&work, from[made], to[made]);
+    }
+    ok = ok && mcf_vm_link_image(m, &now);
+    if (ok && steps->use && !steps->use(steps->context, now.store))
+        ok = mcf_vm_fail(m, "it was not wanted any more, so everything stays where it was");
+    ok = ok && mcf_vm_save(m, &now);
+    /* From here on, the new files are the VM's disks, and the old ones only take space. */
+    const char *left = NULL;
+    for (int i = 0; i < (ok ? DISKS : made); i++) {
+        const char *file = ok ? from[i] : to[i];
+        if (file[0] && !mcf_remove_file(file))
+            left = file;
+    }
+    if (ok && old.store[0] && !mcf_remove_dir(old.store) && !left)
+        left = old.store;
+    if (!ok && new_folder)
+        mcf_remove_dir(now.store);
+    if (ok) {
+        m->message[0] = '\0';
+        if (left)
+            mcf_vm_fail(m, "the disks were moved, but this could not be deleted: %s. You can delete it", left);
+    }
+    mcf_lock_release(lock);
+    free(work.data);
     return ok;
 }

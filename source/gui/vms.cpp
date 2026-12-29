@@ -43,6 +43,7 @@ bool vmAllows(const VmInfo &vm, bool busy, VmAction action)
     switch (action) {
     case VmAction::Start:
     case VmAction::Settings:
+    case VmAction::Move:
     case VmAction::Image: return good && off;
     case VmAction::ShutDown: return good && vm.state == MCF_VM_RUNNING;
     case VmAction::PowerOff: return good && !off;

@@ -60,6 +60,7 @@ HostPanel::HostPanel(QWidget *parent) : QWidget(parent)
     addOther(VmAction::Snapshots, tr("S&napshots..."));
     addOther(VmAction::Eject, tr("&Remove the installer"));
     addOther(VmAction::Image, tr("Save as an &image..."));
+    addOther(VmAction::Move, tr("&Move to another folder..."));
     addOther(VmAction::Reset, tr("Go &back to the image..."));
     menu->addSeparator();
     addOther(VmAction::Delete, tr("&Delete..."));

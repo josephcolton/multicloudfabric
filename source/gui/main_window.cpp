@@ -45,6 +45,7 @@
 #include "gui/network_editor.h"
 #include "gui/link_dialog.h"
 #include "gui/link_stats.h"
+#include "gui/folder_box.h"
 #include "gui/move_dialog.h"
 #include "gui/network_page.h"
 #include "gui/settings_dialog.h"
@@ -142,7 +143,7 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     table->setTabKeyNavigation(false);
     table->setContextMenuPolicy(Qt::ActionsContextMenu);
     table->addActions({startAction, shutDownAction, powerOffAction, settingsAction, ejectAction,
-                       imageAction, resetAction, deleteAction});
+                       imageAction, moveAction, resetAction, deleteAction});
     connect(table, &QTableWidget::itemSelectionChanged, this, &MainWindow::updateActions);
     connect(table, &QTableWidget::cellDoubleClicked, startAction, &QAction::trigger);
 
@@ -276,6 +277,7 @@ void MainWindow::makeActions()
     snapshotsAction = addVm(tr("S&napshots..."), "snapshots", tr("Remember what is on its disks, and go back to it later"), VmAction::Snapshots);
     imageAction = addVm(tr("Save as an &image..."), "image",
                         tr("Make an image, from which new virtual machines can be made quickly"), VmAction::Image);
+    moveAction = addVm(tr("&Move to another folder..."), "moveVm", tr("Keep its disks somewhere else, such as on another drive"), VmAction::Move);
     resetAction = addVm(tr("Go &back to the image..."), "reset", tr("Undo everything done in it"), VmAction::Reset);
     deleteAction = addVm(tr("&Delete..."), "delete", tr("Delete it and its disks"), VmAction::Delete);
     newNetAction = add(tr("New net&work..."), "newNet", tr("Create a network"), [this] { newNetwork(); });
@@ -322,7 +324,7 @@ void MainWindow::makeActions()
     auto *machine = menuBar()->addMenu(tr("&Machine"));
     machine->addActions({startAction, shutDownAction, powerOffAction});
     machine->addSeparator();
-    machine->addActions({settingsAction, snapshotsAction, ejectAction, imageAction, resetAction});
+    machine->addActions({settingsAction, snapshotsAction, ejectAction, imageAction, moveAction, resetAction});
     machine->addSeparator();
     machine->addAction(deleteAction);
     auto *network = menuBar()->addMenu(tr("&Network"));
@@ -574,7 +576,7 @@ void MainWindow::updateActions()
     const QPair<QAction *, VmAction> actions[] = {
         {startAction, VmAction::Start}, {shutDownAction, VmAction::ShutDown}, {powerOffAction, VmAction::PowerOff},
         {settingsAction, VmAction::Settings}, {ejectAction, VmAction::Eject}, {snapshotsAction, VmAction::Snapshots},
-        {imageAction, VmAction::Image},
+        {imageAction, VmAction::Image}, {moveAction, VmAction::Move},
         {resetAction, VmAction::Reset}, {deleteAction, VmAction::Delete}};
     for (const auto &[action, what] : actions)
         action->setEnabled(vm && vmAllows(*vm, busy.contains(vm->name), what));
@@ -809,6 +811,7 @@ void MainWindow::doVm(VmAction action, const QString &name)
     case VmAction::Eject: ejectInstaller(name); break;
     case VmAction::Snapshots: showSnapshots(name); break;
     case VmAction::Image: saveImage(name); break;
+    case VmAction::Move: moveVm(name); break;
     case VmAction::Reset: resetVm(name); break;
     case VmAction::Delete: deleteVm(name); break;
     }
@@ -928,6 +931,44 @@ void MainWindow::showSnapshots(const QString &name)
     snapshots = dialog;
     dialog->update(*vm, busy.value(name));
     dialog->QDialog::show();
+}
+
+void MainWindow::moveVm(QString name)
+{
+    const VmInfo *vm = findVm(name);
+    if (!vm)
+        return;
+    const QString store = QString::fromUtf8(vm->settings.store),
+                  now = QDir::toNativeSeparators(store.isEmpty() ? QString::fromUtf8(manager.home) : QFileInfo(store).path());
+    QDialog ask(this);
+    ask.setObjectName("moveVm");
+    ask.setWindowTitle(tr("Move %1").arg(name));
+    auto *about = new QLabel(tr("The disks of %1 are in %2. Its settings and image stay with the others.").arg(name, now.toHtmlEscaped()));
+    about->setWordWrap(true);
+    auto *folder = new FolderBox(manager);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto *go = buttons->addButton(tr("&Move"), QDialogButtonBox::AcceptRole);
+    connect(buttons, &QDialogButtonBox::accepted, &ask, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &ask, &QDialog::reject);
+    const auto check = [folder, go, was = store.isEmpty() ? QString() : QFileInfo(store).path()] {
+        go->setEnabled(folder->currentIndex() != folder->count() - 1 && folder->folder().compare(was, Qt::CaseInsensitive));
+    };
+    connect(folder, &QComboBox::currentIndexChanged, &ask, check);
+    check();
+    auto *form = new QFormLayout(&ask);
+    form->addRow(about);
+    form->addRow(tr("Move &to:"), folder);
+    form->addRow(buttons);
+    ask.resize(520, ask.sizeHint().height());
+    if (ask.exec() != QDialog::Accepted)
+        return;
+    MoveDialog dialog(manager, folder->folder(), this, name);
+    const bool moved = dialog.exec() == QDialog::Accepted;
+    refresh();
+    if (!moved)
+        QMessageBox::warning(this, tr("Not moved"), dialog.message());
+    else if (!dialog.message().isEmpty())
+        QMessageBox::information(this, tr("Moved"), tr("Note: %1.").arg(dialog.message()));
 }
 
 void MainWindow::resetVm(QString name)

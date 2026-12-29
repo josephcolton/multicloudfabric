@@ -40,6 +40,8 @@ Example networks are put in the `MCFabric` folder in your documents. Installing 
 
 When you create a virtual machine, **Store it in** offers the folder of all virtual machines, and **Another folder**. Its disks then go in a new folder there, with its name. Folders that you used before stay in the list.
 
+To move one that exists, shut it down and choose **Machine > Move to another folder**. The old files are deleted only after the copy was checked. In the same way you can move it back.
+
 - The drive must be connected when you use that virtual machine. It must allow big files, as NTFS and exFAT do, but FAT32 does not.
 - Its settings stay with the others, and so does its image. If you move everything to another folder later, these disks stay where they are.
 - Do not move or rename the folder yourself. **Delete** also deletes the disks there. If the drive is not connected then, they stay on it.
@@ -358,7 +360,7 @@ mcfabric-cli image save master ubuntu-server
 mcfabric-cli vm create server1 --base ubuntu-server
 ```
 
-`vm create --folder E:/VMs` keeps the disks of the new VM in a folder there, such as on another drive.
+`vm create --folder E:/VMs` keeps the disks of the new VM in a folder there, such as on another drive. `vm move server1 E:/VMs` moves those of a VM that is off, and `vm move server1 --back` puts them with the others again.
 
 Add empty disks to a VM that is off, and see what Linux calls them:
 
