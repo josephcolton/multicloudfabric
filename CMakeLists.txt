@@ -31,6 +31,7 @@ add_library(mcfabric STATIC
   source/platform/net.c
   source/platform/system_common.c
   source/platform/system_${platform}.c
+  source/virtualization/cd.c
   source/virtualization/qmp.c
   source/virtualization/usb.c
   source/virtualization/vm.c
@@ -89,6 +90,7 @@ if(MCF_GUI)
   set(CMAKE_AUTOMOC ON)
   find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Concurrent Test)
   add_library(mcfabric-ui STATIC
+    source/gui/cd_dialog.cpp
     source/gui/cloud_catalog.cpp
     source/gui/design.cpp
     source/gui/device_dialog.cpp
@@ -150,7 +152,7 @@ if(MCF_GUI)
   add_dependencies(test-gui mcfabric-gui mcfabricd) # both programs copy the same libraries
   # Parts that can run at the same time. The first two need the VM that newVmForm makes.
   add_test(NAME gui_network COMMAND test-gui - newVmForm network)
-  add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library moveFolder usb traffic egress rememberPage)
+  add_test(NAME gui_forms COMMAND test-gui - newVmForm newNetworkForm design editor library moveFolder usb cd traffic egress rememberPage)
   add_test(NAME gui_live COMMAND test-gui - cloud failures events routes firewall)
   add_test(NAME gui_vlans COMMAND test-gui - disks folders snapshots vlans replay)
   set_tests_properties(gui_network gui_forms gui_live gui_vlans PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")

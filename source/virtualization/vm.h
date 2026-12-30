@@ -123,6 +123,10 @@ struct mcf_qmp *mcf_vm_connect(mcf_vm_manager *m, const char *name);
 int mcf_vm_has_usb(mcf_vm_manager *m, const char *name);
 #define MCF_USB_NODE "usb"
 #define MCF_USB_DEVICE "usb-drive"
+/* What QEMU calls the drive for discs. See cd.h. */
+#define MCF_CD_DEVICE "cd-drive"
+/* Whether QEMU can open a file outside the folder of the VM. */
+int mcf_vm_plain_path(const char *path);
 int mcf_vm_screenshot(mcf_vm_manager *m, const char *name, const char *file);
 
 #endif

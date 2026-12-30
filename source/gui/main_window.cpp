@@ -38,6 +38,7 @@
 #include <QVBoxLayout>
 #include <QtConcurrent>
 
+#include "gui/cd_dialog.h"
 #include "gui/device_dialog.h"
 #include "gui/drawing.h"
 #include "gui/egress_live.h"
@@ -156,6 +157,7 @@ MainWindow::MainWindow(const mcf_vm_manager &m, bool folderFixed, QWidget *paren
     big.setBold(true);
     title->setFont(big);
     facts = new QLabel;
+    facts->setObjectName("facts");
     facts->setWordWrap(true);
     advice = new QLabel;
     advice->setObjectName("advice");
@@ -276,6 +278,7 @@ void MainWindow::makeActions()
     ejectAction = addVm(tr("&Remove the installer"), "eject", tr("Take out the ISO file it was installed from"),
                         VmAction::Eject);
     usbAction = addVm(usbText(nullptr), "usb", tr("Give it a folder of this computer as a USB drive"), VmAction::Usb);
+    cdAction = addVm(tr("&CD or DVD..."), "cd", tr("Put an ISO file in its CD and DVD drive, or take it out"), VmAction::Cd);
     snapshotsAction = addVm(tr("S&napshots..."), "snapshots", tr("Remember what is on its disks, and go back to it later"), VmAction::Snapshots);
     imageAction = addVm(tr("Save as an &image..."), "image",
                         tr("Make an image, from which new virtual machines can be made quickly"), VmAction::Image);
@@ -326,7 +329,7 @@ void MainWindow::makeActions()
     auto *machine = menuBar()->addMenu(tr("&Machine"));
     machine->addActions({startAction, shutDownAction, powerOffAction});
     machine->addSeparator();
-    machine->addActions({settingsAction, usbAction, snapshotsAction, ejectAction, imageAction, moveAction, resetAction});
+    machine->addActions({settingsAction, usbAction, cdAction, snapshotsAction, ejectAction, imageAction, moveAction, resetAction});
     machine->addSeparator();
     machine->addAction(deleteAction);
     auto *network = menuBar()->addMenu(tr("&Network"));
@@ -586,7 +589,7 @@ void MainWindow::updateActions()
     const VmInfo *vm = tabs->currentIndex() == 0 ? selected() : nullptr;
     const QPair<QAction *, VmAction> actions[] = {
         {startAction, VmAction::Start}, {shutDownAction, VmAction::ShutDown}, {powerOffAction, VmAction::PowerOff},
-        {settingsAction, VmAction::Settings}, {ejectAction, VmAction::Eject}, {usbAction, VmAction::Usb}, {snapshotsAction, VmAction::Snapshots},
+        {settingsAction, VmAction::Settings}, {ejectAction, VmAction::Eject}, {usbAction, VmAction::Usb}, {cdAction, VmAction::Cd}, {snapshotsAction, VmAction::Snapshots},
         {imageAction, VmAction::Image}, {moveAction, VmAction::Move},
         {resetAction, VmAction::Reset}, {deleteAction, VmAction::Delete}};
     for (const auto &[action, what] : actions)
@@ -629,6 +632,8 @@ VmView MainWindow::describe(const VmInfo &vm) const
         v.facts += (v.facts.isEmpty() ? "" : "\n") + tr("Its disks are in %1").arg(QDir::toNativeSeparators(QString::fromUtf8(s.store)));
     if (!vm.usb.isEmpty())
         v.facts += (v.facts.isEmpty() ? "" : "\n") + tr("USB drive: %1").arg(QDir::toNativeSeparators(vm.usb));
+    if (!vm.disc.isEmpty())
+        v.facts += (v.facts.isEmpty() ? "" : "\n") + tr("CD or DVD: %1").arg(QFileInfo(vm.disc).fileName());
     if (lostDisks.contains(vm.name)) {
         v.advice = vm.away ? tr("The drive with its disks is missing, so nothing is being saved. Plug it back in, then use Power off and Start.")
                            : tr("The drive with its disks was unplugged. It is back, but %1 cannot use it again until you restart it, and nothing "
@@ -840,6 +845,7 @@ void MainWindow::doVm(VmAction action, const QString &name)
     case VmAction::Settings: editSettings(name); break;
     case VmAction::Eject: ejectInstaller(name); break;
     case VmAction::Usb: plugOrUnplug(name); break;
+    case VmAction::Cd: changeDisc(name); break;
     case VmAction::Snapshots: showSnapshots(name); break;
     case VmAction::Image: saveImage(name); break;
     case VmAction::Move: moveVm(name); break;
@@ -916,6 +922,39 @@ void MainWindow::saveImage(QString name)
         run(name, tr("Saving an image..."), [name, image](mcf_vm_manager &m) {
             return mcf_image_save(&m, name.toUtf8().constData(), image.toUtf8().constData()) != 0;
         });
+}
+
+void MainWindow::changeDisc(QString name)
+{
+    const VmInfo *vm = findVm(name);
+    if (!vm)
+        return;
+    CdDialog dialog(name, vm->disc, vm->state != MCF_VM_STOPPED, vm->settings.iso[0], this);
+    if (dialog.exec() == QDialog::Accepted)
+        changeDisc(name, dialog.file(), false);
+}
+
+/* Without a file, takes out the disc. */
+void MainWindow::changeDisc(QString name, const QString &file, bool anyway)
+{
+    auto in_use = std::make_shared<int>(0);
+    run(name, file.isEmpty() ? tr("Ejecting...") : tr("Inserting..."), [=](mcf_vm_manager &m) {
+        const QByteArray id = name.toUtf8();
+        const int ok = file.isEmpty() ? mcf_cd_eject(&m, id.constData(), anyway, in_use.get()) :
+                                        mcf_cd_insert(&m, id.constData(), file.toUtf8().constData(), anyway, in_use.get());
+        return ok || *in_use; /* that is a question here */
+    }, [=] {
+        if (!*in_use)
+            return;
+        QMessageBox ask(QMessageBox::Warning, tr("CD or DVD"), tr("%1 is still using its disc.").arg(name), QMessageBox::Retry | QMessageBox::Cancel, this);
+        ask.setInformativeText(tr("Close the programs that use it, and eject it there, or type sudo umount and the name of the folder where you mounted it. "
+                                  "Nothing on the disc can be lost if you eject it anyway, but those programs may show errors."));
+        ask.addButton(QMessageBox::Ignore)->setText(tr("Eject &anyway"));
+        ask.setDefaultButton(QMessageBox::Retry);
+        const int chosen = ask.exec();
+        if (chosen != QMessageBox::Cancel)
+            changeDisc(name, file, chosen == QMessageBox::Ignore);
+    });
 }
 
 /* Results are freed with their last user. */

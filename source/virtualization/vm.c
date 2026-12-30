@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "virtualization/cd.h"
 #include "virtualization/qmp.h"
 
 #ifdef _WIN32
@@ -546,7 +547,7 @@ static int remove_vm_files(mcf_vm_manager *m, const char *name, const char *stor
      * files are removed; anything the user added keeps the folder in place. */
     static const char *const files[] = {
         "seed/user-data", "seed/meta-data", "console.log", "qemu.log", "qmp.sock", "vm.conf.new", "screen.png",
-        "usb.img", "usb.img.new", "usb.conf.new"};
+        "usb.img", "usb.img.new", "usb.conf.new", "cd.conf", "cd.conf.new"};
     char path[MCF_PATH];
     if (store[0] && mcf_exists(store)) {
         for (unsigned i = 1; i <= MCF_EXTRA_DISKS + 1; i++)
@@ -604,7 +605,7 @@ static int choose_mac(mcf_vm_manager *m, char out[18])
 }
 
 /* On Windows, QEMU cannot open paths with accented letters, except inside its own folder. */
-static int plain_path(const char *path)
+int mcf_vm_plain_path(const char *path)
 {
 #ifdef _WIN32
     for (const char *p = path; *p; p++)
@@ -630,7 +631,7 @@ int mcf_vm_check_store(mcf_vm_manager *m, const char *folder)
     for (const char *p = path; *p; p++)
         if ((unsigned char)*p < 32)
             return mcf_vm_fail(m, "that folder has a name that cannot be used");
-    if (!plain_path(path))
+    if (!mcf_vm_plain_path(path))
         return mcf_vm_fail(m, "QEMU cannot open disks in a folder whose name has accented or other special "
                               "letters; choose another one: %s", path);
     if (mcf_same_path(path, m->home, n) && (!path[n] || path[n] == '/'))
@@ -699,7 +700,7 @@ int mcf_vm_create(mcf_vm_manager *m, mcf_vm *vm, unsigned disk_gb, const char *p
             return mcf_vm_fail(m, "the file name is too long: %s", vm->iso);
         if (!mcf_exists(path))
             return mcf_vm_fail(m, "there is no file %s", path);
-        if (!plain_path(path))
+        if (!mcf_vm_plain_path(path))
             return mcf_vm_fail(m, "QEMU cannot open an installer whose path has accented or "
                            "other special letters; move it, for example to C:/iso: %s", path);
         copy_text(vm->iso, sizeof vm->iso, path);
@@ -839,7 +840,7 @@ static const char *reconnect_option(mcf_vm_manager *m)
 int mcf_vm_start(mcf_vm_manager *m, const char *name, int headless)
 {
     mcf_vm vm;
-    char folder[MCF_PATH], cd[MCF_PATH], path[MCF_PATH], log[MCF_PATH];
+    char folder[MCF_PATH], cd[MCF_PATH], disc[MCF_PATH], path[MCF_PATH], log[MCF_PATH];
     char nic[128], netdev[MCF_PATH], memory[16], cpus[16], stored[MCF_PATH], options[64];
     char drives[MCF_EXTRA_DISKS + 1][MCF_PATH], disks[MCF_EXTRA_DISKS + 1][80];
     const char *argv[96];
@@ -860,6 +861,13 @@ int mcf_vm_start(mcf_vm_manager *m, const char *name, int headless)
                 "it is no longer needed", vm.iso, name);
         goto done;
     }
+    const int has_disc = mcf_cd_file(m, name, path);
+    if (has_disc && !mcf_exists(path)) {
+        mcf_vm_fail(m, "the disc in the drive of '%s' is missing. Put its file back, or eject it: %s", name, path);
+        goto done;
+    }
+    if (!option_path(disc, "if=none,id=disc,media=cdrom,format=raw,read-only=on,file=", path, ""))
+        goto done;
     for (unsigned i = 0; i <= MCF_EXTRA_DISKS; i++) {
         if (i && !vm.extra[i - 1])
             continue;
@@ -904,6 +912,12 @@ int mcf_vm_start(mcf_vm_manager *m, const char *name, int headless)
     if (vm.iso[0]) {
         argv[n++] = "-drive"; argv[n++] = cd;
     }
+    /* The drive for other discs is always there, so that one can be put in later. */
+    if (has_disc) {
+        argv[n++] = "-drive"; argv[n++] = disc;
+    }
+    argv[n++] = "-device";
+    argv[n++] = has_disc ? "ide-cd,id=" MCF_CD_DEVICE ",bus=ide.1,drive=disc" : "ide-cd,id=" MCF_CD_DEVICE ",bus=ide.1";
     const int usb = mcf_vm_has_usb(m, name);
     if (usb) { /* named so that it can be unplugged later */
         argv[n++] = "-blockdev";

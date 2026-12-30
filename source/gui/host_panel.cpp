@@ -58,6 +58,7 @@ HostPanel::HostPanel(QWidget *parent) : QWidget(parent)
         others[action] = menu->addAction(text, this, [this, action] { emit actionWanted(action, name); });
     };
     addOther(VmAction::Usb, usbText(nullptr));
+    addOther(VmAction::Cd, tr("&CD or DVD..."));
     addOther(VmAction::Snapshots, tr("S&napshots..."));
     addOther(VmAction::Eject, tr("&Remove the installer"));
     addOther(VmAction::Image, tr("Save as an &image..."));

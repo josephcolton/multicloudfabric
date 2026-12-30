@@ -12,6 +12,7 @@
 #include "network/replay.h"
 #include "platform/net.h"
 #include "platform/system.h"
+#include "virtualization/cd.h"
 #include "virtualization/usb.h"
 #include "virtualization/vm.h"
 
@@ -115,6 +116,12 @@ static const char usb_usage[] =
     "  vm usb unplug NAME --discard\n"
     "                              without copying anything back\n"
     "  vm usb show NAME            show which folder is plugged in\n";
+static const char cd_usage[] =
+    "\n"
+    "  vm cd insert NAME ISO [--anyway]\n"
+    "                              put an ISO file in the CD and DVD drive, also while the VM runs\n"
+    "  vm cd eject NAME [--anyway] take it out, with --anyway also if the VM still uses it\n"
+    "  vm cd show NAME             show which file is in the drive\n";
 static const char snapshot_usage[] =
     "\n"
     "  snapshot list VM            show what can be gone back to\n"
@@ -600,6 +607,29 @@ static int usb_command(int argc, char **argv)
     return usage_error("unknown or incomplete 'vm usb' command: ", argc ? argv[0] : "");
 }
 
+static int cd_command(int argc, char **argv)
+{
+    char disc[MCF_PATH];
+    int in_use = 0, ok;
+    if (argc == 2 && !strcmp(argv[0], "show")) {
+        mcf_vm vm;
+        if (!mcf_vm_load(&manager, argv[1], &vm))
+            return finish(0, "", "");
+        printf("%s\n", mcf_cd_file(&manager, argv[1], disc) ? disc : "The drive is empty.");
+        return 0;
+    }
+    const int anyway = argc > 2 && !strcmp(argv[argc - 1], "--anyway");
+    if (argc == 3 + anyway && !strcmp(argv[0], "insert"))
+        ok = mcf_cd_insert(&manager, argv[1], argv[2], anyway, &in_use);
+    else if (argc == 2 + anyway && !strcmp(argv[0], "eject"))
+        ok = mcf_cd_eject(&manager, argv[1], anyway, &in_use);
+    else
+        return usage_error("unknown or incomplete 'vm cd' command: ", argc ? argv[0] : "");
+    if (in_use)
+        mcf_vm_fail(&manager, "'%s' is still using its disc. Unmount it there first, or use --anyway", argv[1]);
+    return finish(ok, !strcmp(argv[0], "eject") ? "Ejected the disc of %s.\n" : "Put the disc in the drive of %s.\n", argv[1]);
+}
+
 static int vm_command(int argc, char **argv)
 {
     if (argc == 1 && !strcmp(argv[0], "list"))
@@ -608,6 +638,8 @@ static int vm_command(int argc, char **argv)
         return disk_command(argc - 1, argv + 1);
     if (argc && !strcmp(argv[0], "usb"))
         return usb_command(argc - 1, argv + 1);
+    if (argc && !strcmp(argv[0], "cd"))
+        return cd_command(argc - 1, argv + 1);
     if (argc < 2)
         return usage_error("unknown or incomplete 'vm' command", "");
     const char *command = argv[0], *name = argv[1];
@@ -1345,6 +1377,7 @@ int main(int argc, char **argv)
         fputs(replay_usage, first >= argc ? stderr : stdout);
         fputs(disk_usage, first >= argc ? stderr : stdout);
         fputs(usb_usage, first >= argc ? stderr : stdout);
+        fputs(cd_usage, first >= argc ? stderr : stdout);
         fputs(snapshot_usage, first >= argc ? stderr : stdout);
         fputs(move_usage, first >= argc ? stderr : stdout);
         return first >= argc ? 2 : 0;
