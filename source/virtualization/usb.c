@@ -13,15 +13,22 @@ static const int64_t LEAST_SIZE = (int64_t)4 << 30;
 static int mb(int64_t bytes) { return (int)(bytes >> 20); }
 
 /* Only one command at a time copies to or from folders, because two VMs may have the same one. */
-static mcf_lock *wait_for_folders(mcf_vm_manager *m)
+static mcf_lock *wait_for_folders(mcf_vm_manager *m, mcf_progress *progress)
 {
     char path[MCF_PATH];
     const int64_t deadline = mcf_clock_ms() + WAIT_MS;
     mcf_lock *lock = NULL;
     if (!mcf_path(path, "%s/usb.lock", m->home))
         return NULL;
-    while (!(lock = mcf_lock_take(path)) && mcf_clock_ms() < deadline)
+    while (!(lock = mcf_lock_take(path)) && mcf_clock_ms() < deadline) {
+        if (progress)
+            progress->total = -1;
+        if (!mcf_progress_add(progress, 0))
+            break;
         mcf_sleep(200);
+    }
+    if (progress)
+        progress->total = 0;
     if (!lock)
         mcf_vm_fail(m, "files of another USB drive are still being copied; try again later");
     return lock;
@@ -96,9 +103,12 @@ typedef struct {
     const char *folder;
     mcf_fat_list *list;
     mcf_usb_result *result;
+    mcf_progress *progress;
+    int look; /* only for the size, so the files are not opened */
     int parent;
     const char *problem;
     int64_t total;
+    int files;
 } reading;
 
 static void add_file(const char *name, void *context)
@@ -108,6 +118,10 @@ static void add_file(const char *name, void *context)
     int64_t size = 0;
     if (r->problem)
         return;
+    if (!mcf_progress_add(r->progress, 0)) {
+        r->problem = mcf_canceled;
+        return;
+    }
     if (r->list->count >= MCF_FAT_ITEMS) {
         r->problem = "it has too many files. Choose a folder with fewer";
         return;
@@ -126,7 +140,7 @@ static void add_file(const char *name, void *context)
         break;
 #endif
     }
-    if (ok && kind == MCF_FILE) {
+    if (ok && kind == MCF_FILE && !r->look) {
         FILE *f = fopen(path, "rb");
         ok = f != NULL;
         if (f)
@@ -145,6 +159,7 @@ static void add_file(const char *name, void *context)
     x->folder = kind == MCF_FOLDER;
     x->size = x->folder ? 0 : (uint32_t)size;
     x->time = mcf_file_time(path);
+    r->files += !x->folder;
     r->total += x->size;
     if (r->total > (int64_t)MOST_GB << 30)
         r->problem = "it has more than 16 GB. Choose a smaller folder";
@@ -170,43 +185,70 @@ static int choose_folder(mcf_vm_manager *m, const char *folder, char out[MCF_PAT
     return 1;
 }
 
-static int make_drive(mcf_vm_manager *m, const char *name, const char *folder, mcf_usb_result *r)
+/* Finds everything that is in the folder, and whether there is space for it. */
+static int read_folders(mcf_vm_manager *m, reading *in)
+{
+    for (; !in->problem && in->parent < in->list->count; in->parent++) {
+        char path[MCF_PATH];
+        const mcf_fat_item *x = in->parent < 0 ? NULL : &in->list->items[in->parent];
+        if (x && !x->folder)
+            continue;
+        if ((!mcf_path(path, "%s%s%s", in->folder, x ? "/" : "", x ? x->path : "") || !mcf_list_dir(path, add_file, in)) && !in->problem) {
+            if (!x)
+                in->problem = "it cannot be read";
+            else if (!in->result->skipped++)
+                snprintf(in->result->first, MCF_PATH, "%s", x->path);
+        }
+    }
+    if (in->problem == mcf_canceled)
+        return mcf_vm_fail(m, "%s", mcf_canceled);
+    if (in->problem)
+        return mcf_vm_fail(m, "%s cannot be a USB drive: %s", in->folder, in->problem);
+    const int64_t space = mcf_free_disk(m->home), needed = mb(in->total) + SPARE_MB;
+    return space < 0 || space >= needed ||
+           mcf_vm_fail(m, "there is not enough space on the disk with the virtual machines: %lld MB are free, and %lld MB are needed",
+                       (long long)space, (long long)needed);
+}
+
+int mcf_usb_measure(mcf_vm_manager *m, const char *folder, mcf_progress *progress, mcf_usb_size *size)
+{
+    mcf_fat_list list = {0};
+    mcf_usb_result r = {0};
+    reading in = {.folder = r.folder, .list = &list, .result = &r, .progress = progress, .look = 1, .parent = -1};
+    const int ok = choose_folder(m, folder, r.folder) && read_folders(m, &in);
+    size->files = in.files;
+    size->bytes = in.total;
+    mcf_fat_free(&list);
+    return ok;
+}
+
+static int make_drive(mcf_vm_manager *m, const char *name, const char *folder, mcf_progress *progress, mcf_usb_result *r)
 {
     char image[MCF_PATH], conf[MCF_PATH], new_image[MCF_PATH], new_conf[MCF_PATH];
     mcf_fat_list list = {0};
-    reading in = {folder, &list, r, -1, NULL, 0};
+    reading in = {.folder = folder, .list = &list, .result = r, .progress = progress, .parent = -1};
     if (!mcf_vm_file(m, image, name, "usb.img") || !mcf_vm_file(m, new_image, name, "usb.img.new") ||
         !mcf_vm_file(m, conf, name, "usb.conf") || !mcf_vm_file(m, new_conf, name, "usb.conf.new"))
         return 0;
-    for (; !in.problem && in.parent < list.count; in.parent++) {
-        char path[MCF_PATH];
-        const mcf_fat_item *x = in.parent < 0 ? NULL : &list.items[in.parent];
-        if (x && !x->folder)
-            continue;
-        if ((!mcf_path(path, "%s%s%s", folder, x ? "/" : "", x ? x->path : "") || !mcf_list_dir(path, add_file, &in)) && !in.problem) {
-            if (!x)
-                in.problem = "it cannot be read";
-            else if (!r->skipped++)
-                snprintf(r->first, MCF_PATH, "%s", x->path);
-        }
-    }
-    const int64_t space = mcf_free_disk(m->home), needed = mb(in.total) + SPARE_MB;
+    int ok = read_folders(m, &in);
     int64_t size = 2 * in.total + ((int64_t)1 << 30);
     if (size < LEAST_SIZE)
         size = LEAST_SIZE;
-    int ok = !in.problem || mcf_vm_fail(m, "%s cannot be a USB drive: %s", folder, in.problem);
-    if (ok && space >= 0 && space < needed)
-        ok = mcf_vm_fail(m, "there is not enough space on the disk with the virtual machines: %lld MB are free, and %lld MB are needed",
-                         (long long)space, (long long)needed);
+    if (ok && progress)
+        progress->total = in.total;
     if (ok) {
         const char *where = "", *problem = "the USB drive cannot be written";
         FILE *f = fopen(new_image, "wb");
         if (f) {
-            problem = mcf_fat_write(f, size & ~(((int64_t)1 << 20) - 1), folder, &list, &where);
+            problem = mcf_fat_write(f, size & ~(((int64_t)1 << 20) - 1), folder, &list, &where, progress);
             if (fclose(f) != 0 && !problem)
                 problem = "the USB drive cannot be written";
         }
-        if (problem)
+        if (!problem && !mcf_progress_add(progress, 0))
+            problem = mcf_canceled;
+        if (problem == mcf_canceled)
+            ok = mcf_vm_fail(m, "%s", problem);
+        else if (problem)
             ok = mcf_vm_fail(m, *where ? "%s: %s/%s" : "%s: %s%s", problem, folder, where);
     }
     ok = ok && save_list(m, new_conf, folder, &list);
@@ -266,7 +308,7 @@ static int detach(mcf_vm_manager *m, const char *name)
     return ok || mcf_vm_fail(m, "QEMU refused: %s", reply);
 }
 
-int mcf_usb_plug(mcf_vm_manager *m, const char *name, const char *folder, mcf_usb_result *r)
+int mcf_usb_plug(mcf_vm_manager *m, const char *name, const char *folder, mcf_progress *progress, mcf_usb_result *r)
 {
     mcf_vm vm;
     char now[MCF_PATH];
@@ -285,8 +327,9 @@ int mcf_usb_plug(mcf_vm_manager *m, const char *name, const char *folder, mcf_us
     if (ok && state == MCF_VM_NOT_RESPONDING)
         ok = mcf_vm_fail(m, "'%s' is running but QEMU is not responding", name);
     if (ok) {
-        mcf_lock *folders = wait_for_folders(m);
-        ok = folders && make_drive(m, name, r->folder, r);
+        mcf_lock *folders = wait_for_folders(m, progress);
+        ok = folders && make_drive(m, name, r->folder, progress, r);
+        r->canceled = !ok && !mcf_progress_add(progress, 0);
         mcf_lock_release(folders);
     }
     if (ok && state != MCF_VM_STOPPED && !attach(m, name)) {
@@ -367,6 +410,8 @@ static int write_back(syncing *s, mcf_fat_item *x, const char *path, int replace
     FILE *f = fopen(part, "wb");
     if (!f)
         return mcf_vm_fail(s->m, "cannot write in the folder %s", above);
+    if (s->fat.progress)
+        s->fat.progress->total += x->size; /* it was read once already, to see if it changed */
     const char *problem = mcf_fat_copy(&s->fat, x, f);
     if (!problem && memcmp(hash, x->hash, sizeof hash) != 0)
         problem = "the USB drive cannot be read";
@@ -427,6 +472,8 @@ static int synchronize(syncing *s, mcf_fat_list *before)
     if (!problem && (!places || !place || !seen))
         problem = "there is not enough memory";
     int ok = !problem || mcf_vm_fail(m, "%s", problem);
+    for (int i = 0; ok && s->fat.progress && i < now.count; i++)
+        s->fat.progress->total += now.items[i].size;
     if (ok)
         qsort(before->items, (size_t)before->count, sizeof *before->items, by_path);
     if (ok)
@@ -490,7 +537,7 @@ static int in_use(const char *image)
     return used;
 }
 
-int mcf_usb_unplug(mcf_vm_manager *m, const char *name, mcf_usb_way way, mcf_usb_result *r)
+int mcf_usb_unplug(mcf_vm_manager *m, const char *name, mcf_usb_way way, mcf_progress *progress, mcf_usb_result *r)
 {
     char image[MCF_PATH];
     mcf_fat_list before = {0};
@@ -518,10 +565,11 @@ int mcf_usb_unplug(mcf_vm_manager *m, const char *name, mcf_usb_way way, mcf_usb
         syncing s = {&result, name, {0}, r};
         FILE *f = fopen(image, "rb");
         const char *problem = f ? mcf_fat_open(&s.fat, f) : "the USB drive is missing";
-        mcf_lock *folders = problem ? NULL : wait_for_folders(m);
+        mcf_lock *folders = problem ? NULL : wait_for_folders(m, progress);
         if (problem)
             mcf_vm_fail(&result, "%s", problem);
         r->careful = s.fat.in_use;
+        s.fat.progress = progress;
         ok = !problem && folders && synchronize(&s, &before);
         mcf_lock_release(folders);
         mcf_fat_close(&s.fat);

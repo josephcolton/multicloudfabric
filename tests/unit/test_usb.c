@@ -103,7 +103,7 @@ static void write_drive(const char *vm, const char *folder, int mounted)
         }
     CHECK(mcf_vm_file(&m, path, vm, "usb.img"));
     FILE *f = fopen(path, "wb");
-    CHECK(f && !mcf_fat_write(f, (int64_t)1 << 30, folder, &list, &where));
+    CHECK(f && !mcf_fat_write(f, (int64_t)1 << 30, folder, &list, &where, NULL));
     if (mounted)
         CHECK(mcf_seek(f, 2048 * 512 + 65) && fputc(1, f) == 1);
     CHECK(fclose(f) == 0);
@@ -121,13 +121,13 @@ static void add_vm(const char *name)
 static int plug(const char *vm)
 {
     mcf_usb_free(&r);
-    return mcf_usb_plug(&m, vm, HOST, &r);
+    return mcf_usb_plug(&m, vm, HOST, NULL, &r);
 }
 
 static int unplug(const char *vm, mcf_usb_way way)
 {
     mcf_usb_free(&r);
-    const int ok = mcf_usb_unplug(&m, vm, way, &r);
+    const int ok = mcf_usb_unplug(&m, vm, way, NULL, &r);
     if (!ok)
         printf("  (says: %s)\n", m.message);
     return ok;
@@ -281,9 +281,9 @@ static void trouble(void)
     CHECK(mcf_vm_file(&m, path, "one", "usb.img") && !mcf_exists(path));
 
     /* Folders that cannot be used. */
-    CHECK(!mcf_usb_plug(&m, "one", m.home, &r) && !mcf_usb_plug(&m, "one", PLACE, &r) && strstr(m.message, "outside"));
-    CHECK(mcf_path(path, "%s/vms", m.home) && !mcf_usb_plug(&m, "one", path, &r) && !mcf_usb_plug(&m, "one", HOST "/a.txt", &r));
-    CHECK(!mcf_usb_plug(&m, "one", PLACE "/nothing", &r) && !mcf_usb_plug(&m, "nobody", HOST, &r) && !mcf_vm_has_usb(&m, "one"));
+    CHECK(!mcf_usb_plug(&m, "one", m.home, NULL, &r) && !mcf_usb_plug(&m, "one", PLACE, NULL, &r) && strstr(m.message, "outside"));
+    CHECK(mcf_path(path, "%s/vms", m.home) && !mcf_usb_plug(&m, "one", path, NULL, &r) && !mcf_usb_plug(&m, "one", HOST "/a.txt", NULL, &r));
+    CHECK(!mcf_usb_plug(&m, "one", PLACE "/nothing", NULL, &r) && !mcf_usb_plug(&m, "nobody", HOST, NULL, &r) && !mcf_vm_has_usb(&m, "one"));
 #ifndef _WIN32
     put(HOST, "what?.txt", "x"); put(HOST, "A.TXT", "x");
     CHECK(plug("one") && r.skipped == 2 && unplug("one", MCF_USB_NORMAL) && is(HOST, "what?.txt", "x"));
@@ -316,8 +316,8 @@ static void trouble(void)
         }
         CHECK(f && fclose(f) == 0);
         mcf_usb_free(&r);
-        if (!mcf_usb_unplug(&m, "one", MCF_USB_NORMAL, &r))
-            CHECK(mcf_usb_unplug(&m, "one", MCF_USB_DISCARD, &r));
+        if (!mcf_usb_unplug(&m, "one", MCF_USB_NORMAL, NULL, &r))
+            CHECK(mcf_usb_unplug(&m, "one", MCF_USB_DISCARD, NULL, &r));
         CHECK(is(HOST, "evil.txt", "x") && is(HOST, "folder/inside.txt", "x"));
     }
     delete_all(HOST);
@@ -375,6 +375,69 @@ static void many(void)
     CHECK(!memcmp(one, two, sizeof one) && is(HOST, "many/a file with number 0.txt", "0") && is(HOST, "many/a file with number 599.txt", "599"));
 }
 
+/* How far it is, and stopping it. */
+static int64_t stop_at, last_done, last_total;
+static int calls, backwards;
+static int step(void *context, int64_t done, int64_t total)
+{
+    (void)context;
+    backwards += done < last_done || done > total;
+    last_done = done;
+    last_total = total;
+    calls++;
+    return stop_at < 0 || (total ? done < stop_at : stop_at > 0);
+}
+
+static int plug_until(int64_t stop)
+{
+    mcf_progress p = {.step = step};
+    stop_at = stop;
+    last_done = last_total = 0;
+    calls = backwards = 0;
+    mcf_usb_free(&r);
+    return mcf_usb_plug(&m, "one", HOST, &p, &r);
+}
+
+static void progress(void)
+{
+    enum { BIG = 3 * 1024 * 1024 + 5 };
+    char image[MCF_PATH], new_image[MCF_PATH], new_conf[MCF_PATH];
+    mcf_usb_size size;
+    mcf_progress p = {.step = step};
+    char *big = calloc(1, BIG);
+    delete_all(HOST);
+    CHECK(big && mcf_make_dirs(HOST "/folder"));
+    FILE *f = fopen(HOST "/folder/big.bin", "wb");
+    CHECK(f && fwrite(big, 1, BIG, f) == BIG && fclose(f) == 0);
+    free(big);
+    put(HOST, "a.txt", "before");
+
+    stop_at = -1;
+    CHECK(mcf_usb_measure(&m, HOST, &p, &size) && size.files == 2 && size.bytes == BIG + 6);
+    CHECK(mcf_usb_measure(&m, HOST, NULL, &size) && size.files == 2);
+    stop_at = 0;
+    CHECK(!mcf_usb_measure(&m, HOST, &p, &size) && strstr(m.message, "canceled"));
+    CHECK(!mcf_usb_measure(&m, m.home, NULL, &size) && strstr(m.message, "outside"));
+
+    CHECK(mcf_vm_file(&m, image, "one", "usb.img") && mcf_vm_file(&m, new_image, "one", "usb.img.new") && mcf_vm_file(&m, new_conf, "one", "usb.conf.new"));
+    /* While it looks at the files, in the middle of one, and after the last one. */
+    const int64_t stops[] = {0, 1 << 20, BIG + 6};
+    for (int i = 0; i < 3; i++) {
+        CHECK(!plug_until(stops[i]) && r.canceled && strstr(m.message, "canceled") && last_done >= (i ? stops[i] : 0) && last_done < stops[i] + (1 << 19));
+        CHECK(!mcf_vm_has_usb(&m, "one") && !mcf_exists(image) && !mcf_exists(new_image) && !mcf_exists(new_conf));
+    }
+    CHECK(plug_until(-1) && !r.canceled && !backwards && calls > 10 && last_done == BIG + 6 && last_total == BIG + 6);
+
+    /* Unplugging goes on to the end, whatever it is told. */
+    put(GUEST, "new.txt", "123");
+    write_drive("one", GUEST, 0);
+    stop_at = 0;
+    last_done = last_total = 0;
+    p.done = p.total = 0;
+    mcf_usb_free(&r);
+    CHECK(mcf_usb_unplug(&m, "one", MCF_USB_NORMAL, &p, &r) && last_done == last_total && last_done >= 6 && is(HOST, "new.txt", "123"));
+}
+
 int main(void)
 {
     if (mcf_exists(PLACE))
@@ -388,6 +451,7 @@ int main(void)
     two_vms();
     trouble();
     many();
+    progress();
     mcf_usb_free(&r);
     delete_all(PLACE);
     FINISH();

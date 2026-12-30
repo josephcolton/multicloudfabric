@@ -16,6 +16,7 @@
  */
 typedef struct {
     char folder[MCF_PATH];
+    int canceled;        /* plugging in: nothing was changed */
     int skipped;         /* plugging in: what a USB drive cannot hold, or cannot be read */
     char first[MCF_PATH]; /* one of these */
     int written;         /* unplugging: files copied to the folder */
@@ -25,15 +26,20 @@ typedef struct {
     mcf_fat_list gone;   /* deleted in the VM, but still in the folder */
 } mcf_usb_result;
 
-/* All give a result that must be freed. */
-int mcf_usb_plug(mcf_vm_manager *m, const char *name, const char *folder, mcf_usb_result *r);
+/* What would be on the drive. */
+typedef struct { int files; int64_t bytes; } mcf_usb_size;
+/* Finds that without reading the files. Returns 0 if the folder cannot be a USB drive. */
+int mcf_usb_measure(mcf_vm_manager *m, const char *folder, mcf_progress *progress, mcf_usb_size *size);
+
+/* Both give a result that must be freed. Only plugging in can be canceled. */
+int mcf_usb_plug(mcf_vm_manager *m, const char *name, const char *folder, mcf_progress *progress, mcf_usb_result *r);
 typedef enum {
     MCF_USB_NORMAL,  /* only if the VM does not use it */
     MCF_USB_ANYWAY,  /* also if it does. What it did not write yet is lost */
     MCF_USB_DISCARD  /* without copying anything back */
 } mcf_usb_way;
 /* If the copying fails, the drive is kept, and this can be repeated. */
-int mcf_usb_unplug(mcf_vm_manager *m, const char *name, mcf_usb_way way, mcf_usb_result *r);
+int mcf_usb_unplug(mcf_vm_manager *m, const char *name, mcf_usb_way way, mcf_progress *progress, mcf_usb_result *r);
 /* Then also deletes in the folder what was deleted in the VM, except what was changed since.
  * Returns how many files and folders that were. */
 int mcf_usb_delete_gone(const mcf_usb_result *r);
