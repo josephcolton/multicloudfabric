@@ -90,7 +90,7 @@ Every virtual machine has a CD and DVD drive. It reads ISO files, which are copi
 - While an installer is in, it has a drive of its own, so the other one is `/dev/sr1`.
 - Copies in BIN and CUE files do not work. Convert them to ISO first, which leaves out music tracks.
 - On Windows, the path of the file cannot have accented letters.
-- A virtual machine that was started by MCFabric 0.2 or older gets the drive when you turn it off and on.
+- A virtual machine that was started by MCFabric 0.2.0 or older gets the drive when you turn it off and on.
 
 ### Go back when something breaks
 
