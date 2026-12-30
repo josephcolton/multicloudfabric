@@ -90,7 +90,7 @@ Every virtual machine has a CD and DVD drive. It reads ISO files, which are copi
 - While an installer is in, it has a drive of its own, so the other one is `/dev/sr1`.
 - Copies in BIN and CUE files do not work. Convert them to ISO first, which leaves out music tracks.
 - On Windows, the path of the file cannot have accented letters.
-- A virtual machine that was started by MCFabric 0.2 or older gets the drive when you turn it off and on.
+- A virtual machine that was started by MCFabric 0.2.0 or older gets the drive when you turn it off and on.
 
 ### Go back when something breaks
 
@@ -369,7 +369,7 @@ The version comes from `project()` in `CMakeLists.txt`. The installer includes t
 CI makes and tests the installer for every pull request, and keeps it for a week with the results of the run. To publish a version:
 
 1. Set the version in `CMakeLists.txt`, and merge that into `main`.
-2. Tag it: `git tag v0.2.0`, then `git push origin v0.2.0`. The tag must match the version.
+2. Tag it: `git tag v0.2.1`, then `git push origin v0.2.1`. The tag must match the version.
 3. When all tests pass, CI makes a draft release with the installer and its SHA-256 checksum. Only people who can change the repository see it.
 4. Try that installer, then write the notes and press **Publish release**.
 
