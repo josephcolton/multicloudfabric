@@ -47,7 +47,7 @@ CdDialog::CdDialog(const QString &vm, const QString &disc, bool running, bool in
     auto *row = new QHBoxLayout;
     row->addWidget(files, 1);
     row->addWidget(browse);
-    auto *more = new QLabel(running ? tr("Ubuntu Desktop shows the disc in the dock and in Files. On a server, mount it with <b style=\"white-space:nowrap\">sudo mount /dev/%1 /mnt</b>.")
+    auto *more = new QLabel(running ? tr("Ubuntu Desktop shows the disc in the dock and in Files. On a server, type:<br><b>sudo mount /dev/%1 /mnt</b>")
                                           .arg(installing ? "sr1" : "sr0") :
                                       tr("%1 is off, so it finds the disc when you start it.").arg(vm.toHtmlEscaped()));
     more->setTextInteractionFlags(Qt::TextSelectableByMouse);
