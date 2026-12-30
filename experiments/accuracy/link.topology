@@ -1,0 +1,19 @@
+# One link between two hosts. The measuring program takes the place of both.
+[global]
+version=1
+name=Accuracy
+
+[switches]
+s1|Switch
+-iface|int1
+-iface|int2
+
+[hosts]
+a|A
+-iface|int1
+b|B
+-iface|int1
+
+[links]
+a.int1|s1.int1
+b.int1|s1.int2
