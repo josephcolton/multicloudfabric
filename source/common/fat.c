@@ -28,6 +28,16 @@ static const char DAMAGED[] = "the files on the USB drive are damaged";
 static const char CANNOT_READ[] = "the USB drive cannot be read";
 static const char CANNOT_WRITE[] = "the USB drive cannot be written. The disk may be full";
 
+const char mcf_canceled[] = "it was canceled";
+
+int mcf_progress_add(mcf_progress *p, int64_t bytes)
+{
+    if (!p)
+        return 1;
+    p->done += bytes;
+    return !p->step || p->step(p->context, p->done, p->total);
+}
+
 static void put16(uint8_t *p, unsigned x) { p[0] = (uint8_t)x; p[1] = (uint8_t)(x >> 8); }
 static void put32(uint8_t *p, uint32_t x) { put16(p, x & 0xffff); put16(p + 2, x >> 16); }
 static unsigned get16(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
@@ -259,7 +269,8 @@ static uint8_t *write_entries(uint8_t *p, const mcf_fat_item *x, unsigned number
 
 typedef struct { int64_t size; uint8_t *data, *end; unsigned count; } content; /* of a folder */
 
-static const char *write_file(FILE *drive, int64_t place, const char *from, mcf_fat_item *x, uint8_t *data)
+static const char *write_file(FILE *drive, int64_t place, const char *from, mcf_fat_item *x, uint8_t *data,
+                              mcf_progress *progress)
 {
     char path[MCF_PATH];
     mcf_sha256_state sum;
@@ -277,6 +288,8 @@ static const char *write_file(FILE *drive, int64_t place, const char *from, mcf_
         mcf_sha256_add(&sum, data, n);
         if (fwrite(data, 1, n, drive) != n)
             problem = CANNOT_WRITE;
+        else if (!mcf_progress_add(progress, (int64_t)n))
+            problem = mcf_canceled;
     }
     if (!problem && ferror(in))
         problem = "a file cannot be read";
@@ -287,7 +300,8 @@ static const char *write_file(FILE *drive, int64_t place, const char *from, mcf_
     return problem;
 }
 
-const char *mcf_fat_write(FILE *drive, int64_t drive_size, const char *from, mcf_fat_list *list, const char **where)
+const char *mcf_fat_write(FILE *drive, int64_t drive_size, const char *from, mcf_fat_list *list, const char **where,
+                          mcf_progress *progress)
 {
     const int64_t sectors = drive_size / SECTOR - START;
     const unsigned per_cluster = drive_size <= (int64_t)8 << 30 ? 8 : drive_size <= (int64_t)16 << 30 ? 16 :
@@ -389,7 +403,7 @@ const char *mcf_fat_write(FILE *drive, int64_t drive_size, const char *from, mcf
         if (x->folder)
             problem = write_at(drive, PLACE(x->cluster), folders[i].data, (size_t)lengths[i + 1] * cluster) ? NULL : CANNOT_WRITE;
         else
-            problem = write_file(drive, x->size ? PLACE(x->cluster) : 0, from, x, data);
+            problem = write_file(drive, x->size ? PLACE(x->cluster) : 0, from, x, data, progress);
     }
 #undef PLACE
     if (!problem) {
@@ -651,6 +665,7 @@ const char *mcf_fat_copy(mcf_fat *fat, mcf_fat_item *x, FILE *out)
             problem = "a file cannot be written. The disk may be full";
         mcf_sha256_add(&sum, data, n);
         left -= (uint32_t)n;
+        mcf_progress_add(fat->progress, (int64_t)n);
     }
     mcf_sha256_end(&sum, x->hash);
     free(data);

@@ -65,7 +65,7 @@ To practice partitions and file systems, give a virtual machine more disks, up t
 
 A folder of your computer can work as a USB drive in a virtual machine, to bring files in and out without a network, or to practice mounting:
 
-1. Choose the virtual machine, and press **Plug in a USB drive**. Choose a folder, and press **Plug in**. This works while the virtual machine is on or off.
+1. Choose the virtual machine, and press **Plug in a USB drive**. Choose a folder, and press **Plug in**. This works while the virtual machine is on or off. The window says how many files the folder has. A big one can take several minutes, and MCFabric shows how much is copied. **Cancel** stops it.
 2. Ubuntu Desktop shows the drive in the dock and in Files, as **MCFABRIC**. Click it to see your files. In a terminal, they are in `/run/media/USER/MCFABRIC`, or `/media/USER/MCFABRIC` in older versions. On a server, `lsblk` shows its name, such as `/dev/sdb1`. Mount it with `sudo mount /dev/sdb1 /mnt`.
 3. When you are done, eject the drive in Ubuntu, or type `sudo umount /mnt`. Then press **Unplug the USB drive** in MCFabric. New and changed files are now in your folder.
 

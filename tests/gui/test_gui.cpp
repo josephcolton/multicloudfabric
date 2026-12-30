@@ -28,6 +28,7 @@
 #include <QTimeZone>
 #include <QToolTip>
 #include <QToolButton>
+#include <QProgressDialog>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -2938,17 +2939,64 @@ private slots:
                 if (!d)
                     qFatal("the window for USB drives did not open");
                 d->addFolder(shared);
+                auto *size = find<QLabel>(*d, "usbSize");
+                if (!QTest::qWaitFor([&] { return size->text().contains("2 files"); }))
+                    qFatal("the files were not counted");
                 picture(*d, "usb");
                 QTest::mouseClick(find<QPushButton>(*d, "usbPlug"), Qt::LeftButton);
             });
             action->trigger();
             QTRY_VERIFY_WITH_TIMEOUT(action->isEnabled() && action->text().startsWith("Unplug"), 15000);
         };
-        const auto offered = [] {
-            UsbDialog d("x", true);
+        const auto offered = [this] {
+            UsbDialog d(manager, "x", true);
             return d.folder();
         };
         QString said;
+
+        /* A folder that cannot be used, and then one that can. */
+        {
+            UsbDialog d(manager, "stick", true);
+            d.addFolder(home.path());
+            auto *button = find<QPushButton>(d, "usbPlug");
+            auto *size = find<QLabel>(d, "usbSize");
+            d.show();
+            QTRY_VERIFY(size->text().contains("outside it") && !button->isEnabled());
+            QTRY_VERIFY(size->height() >= size->heightForWidth(size->width())); /* all of it can be read */
+            picture(d, "usb-refused");
+            d.addFolder(shared);
+            QVERIFY(button->isEnabled()); /* no need to wait for the counting */
+            QTRY_COMPARE(size->text(), QString("It has 2 files: less than 1 MB."));
+            QVERIFY(QDir().mkpath(outside.path() + "/many"));
+            for (int i = 0; i < 3000; i++)
+                QVERIFY(write(outside.path() + "/many/" + QString::number(i), "x"));
+            d.addFolder(outside.path() + "/many");
+            QTRY_VERIFY(size->text().contains("000 files") && size->text().contains("This is a lot"));
+            QTRY_VERIFY(size->height() >= size->heightForWidth(size->width()));
+            picture(d, "usb-many");
+        }
+
+        /* Canceled while it waits for another drive. */
+        {
+            mcf_lock *lock = mcf_lock_take((home.path() + "/usb.lock").toUtf8().constData());
+            QVERIFY(lock);
+            const auto release = qScopeGuard([lock] { mcf_lock_release(lock); });
+            QTRY_VERIFY(action->isEnabled() && action->text().startsWith("Plug in"));
+            QTimer::singleShot(300, [&] {
+                auto *d = qobject_cast<UsbDialog *>(QApplication::activeModalWidget());
+                if (!d)
+                    qFatal("the window for USB drives did not open");
+                d->addFolder(shared);
+                QTest::mouseClick(find<QPushButton>(*d, "usbPlug"), Qt::LeftButton);
+            });
+            action->trigger();
+            QProgressDialog *progress = nullptr;
+            QTRY_VERIFY((progress = w.findChild<QProgressDialog *>("usbProgress")) && progress->isVisible() && progress->labelText().startsWith("Waiting"));
+            picture(*progress, "usb-waiting");
+            QTest::mouseClick(progress->findChild<QPushButton *>(), Qt::LeftButton);
+            QTRY_VERIFY(action->isEnabled() && !w.findChild<QProgressDialog *>("usbProgress"));
+            QVERIFY(action->text().startsWith("Plug in") && !QFileInfo::exists(drive) && !QApplication::activeModalWidget());
+        }
         plug();
         QVERIFY(QFileInfo::exists(drive));
         QCOMPARE(offered(), shared);
@@ -2980,7 +3028,7 @@ private slots:
             mcf_fat_list none{};
             const char *where;
             FILE *f = fopen(drive.toUtf8().constData(), "r+b");
-            QVERIFY(f && !mcf_fat_write(f, qint64(1) << 32, outside.path().toUtf8().constData(), &none, &where) && fclose(f) == 0);
+            QVERIFY(f && !mcf_fat_write(f, qint64(1) << 32, outside.path().toUtf8().constData(), &none, &where, nullptr) && fclose(f) == 0);
         }
         answer(QMessageBox::Yes, &said);
         action->trigger();

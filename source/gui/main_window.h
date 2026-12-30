@@ -89,6 +89,9 @@ private:
     void plugOrUnplug(QString name);
     void changeDisc(QString name);
     void changeDisc(QString name, const QString &file, bool anyway);
+    /* Runs work that copies a USB drive, and shows how far it is. */
+    void copyUsb(const QString &name, const QString &doing, bool canCancel,
+                 std::function<void(mcf_vm_manager &, mcf_progress *)> work, std::function<void()> then);
     void unplug(QString name, mcf_usb_way way);
     void showUnplugged(const QString &name, std::shared_ptr<mcf_usb_result> result);
     void showSnapshots(const QString &name);

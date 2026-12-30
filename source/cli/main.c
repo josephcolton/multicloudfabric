@@ -533,7 +533,7 @@ static int disk_command(int argc, char **argv)
 static int plug_in(const char *name, const char *folder)
 {
     mcf_usb_result r;
-    const int ok = mcf_usb_plug(&manager, name, folder, &r);
+    const int ok = mcf_usb_plug(&manager, name, folder, NULL, &r);
     if (ok)
         printf("%s has a USB drive with the files of %s.\n%s", name, r.folder,
                mcf_vm_get_state(&manager, name) == MCF_VM_STOPPED ? "" : "In Linux, lsblk shows its name, such as /dev/sdb1.\n");
@@ -547,7 +547,7 @@ static int unplug(const char *name, mcf_usb_way way, const char *gone)
 {
     enum { SHOWN = 10 };
     mcf_usb_result r;
-    const int ok = mcf_usb_unplug(&manager, name, way, &r);
+    const int ok = mcf_usb_unplug(&manager, name, way, NULL, &r);
     if (!ok) {
         if (r.in_use)
             mcf_vm_fail(&manager, "'%s' is still using its USB drive. Unmount or eject it there first. With --anyway, it is "

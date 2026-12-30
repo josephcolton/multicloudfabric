@@ -2,6 +2,7 @@
 #include "gui/main_window.h"
 
 #include <algorithm>
+#include <atomic>
 
 #include <QAction>
 #include <QCloseEvent>
@@ -20,6 +21,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
+#include <QProgressDialog>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -963,6 +965,63 @@ static std::shared_ptr<mcf_usb_result> newUsbResult()
     return {new mcf_usb_result{}, [](mcf_usb_result *r) { mcf_usb_free(r); delete r; }};
 }
 
+void MainWindow::copyUsb(const QString &name, const QString &doing, bool canCancel,
+                         std::function<void(mcf_vm_manager &, mcf_progress *)> work, std::function<void()> then)
+{
+    enum { Steps = 1000, ShowAfterMs = 1000, UpdateMs = 500 };
+    struct Copying { std::atomic<qint64> done{0}, total{0}; std::atomic<bool> cancel{false}; };
+    if (busy.contains(name))
+        return;
+    auto copying = std::make_shared<Copying>();
+    auto *window = new QProgressDialog(doing, canCancel ? tr("Cancel") : QString(), 0, 0, this);
+    window->setObjectName("usbProgress");
+    window->setWindowTitle(tr("USB drive for %1").arg(name));
+    window->setMinimumDuration(INT_MAX); /* shown below, because its own guess of the time is wrong while files are counted */
+    window->setAutoClose(false);
+    window->setAutoReset(false);
+    window->setMinimumWidth(420);
+    if (canCancel)
+        connect(window, &QProgressDialog::canceled, this, [copying] { copying->cancel = true; });
+    QTimer::singleShot(ShowAfterMs, window, [window, copying] {
+        if (!copying->cancel)
+            window->show();
+    });
+    auto *update = new QTimer(window);
+    connect(update, &QTimer::timeout, this, [this, window, copying, name, doing] {
+        const qint64 done = copying->done, total = copying->total;
+        const QString text = copying->cancel ? tr("Canceling...") : total > 0 ? doing + " " + amountDone(qMin(done, total), total) : doing;
+        if (busy.value(name) != text) {
+            busy[name] = text;
+            display(QList<VmInfo>(vms));
+        }
+        if (copying->cancel)
+            return;
+        window->setLabelText(total < 0 ? tr("Waiting until the files of another USB drive are copied...") :
+                             total == 0 ? tr("Looking at the files...") : text);
+        window->setMaximum(total > 0 ? Steps : 0);
+        if (total > 0)
+            window->setValue(int(Steps * double(qMin(done, total)) / double(total)));
+    });
+    update->start(UpdateMs);
+    run(name, doing, [work, copying](mcf_vm_manager &m) {
+        mcf_progress progress{};
+        progress.context = copying.get();
+        progress.step = [](void *context, int64_t done, int64_t total) {
+            auto *c = static_cast<Copying *>(context);
+            c->done = done;
+            c->total = total;
+            return int(!c->cancel);
+        };
+        work(m, &progress);
+        return true; /* what went wrong is up to the caller */
+    }, [window, update, then] {
+        update->stop();
+        window->hide();
+        window->deleteLater();
+        then();
+    });
+}
+
 void MainWindow::plugOrUnplug(QString name)
 {
     const VmInfo *vm = findVm(name);
@@ -972,14 +1031,20 @@ void MainWindow::plugOrUnplug(QString name)
         unplug(name, MCF_USB_NORMAL);
         return;
     }
-    UsbDialog dialog(name, vm->state != MCF_VM_STOPPED, this);
+    UsbDialog dialog(manager, name, vm->state != MCF_VM_STOPPED, this);
     if (dialog.exec() != QDialog::Accepted)
         return;
     auto result = newUsbResult();
-    run(name, tr("Plugging in..."), [name, result, folder = dialog.folder().toUtf8()](mcf_vm_manager &m) {
-        return mcf_usb_plug(&m, name.toUtf8().constData(), folder.constData(), result.get()) != 0;
-    }, [this, result] {
-        if (result->skipped)
+    auto problem = std::make_shared<QString>();
+    copyUsb(name, tr("Plugging in..."), true, [=, folder = dialog.folder().toUtf8()](mcf_vm_manager &m, mcf_progress *progress) {
+        if (!mcf_usb_plug(&m, name.toUtf8().constData(), folder.constData(), progress, result.get()))
+            *problem = QString::fromUtf8(m.message);
+    }, [=] {
+        if (result->canceled)
+            return;
+        if (!problem->isEmpty())
+            QMessageBox::warning(this, tr("USB drive"), *problem);
+        else if (result->skipped)
             QMessageBox::information(this, tr("USB drive"), tr("The USB drive is ready, but %1 could not be put on it, such as %2. A USB drive cannot "
                 "hold files of 4 GB or more, some special names, or files that cannot be read.")
                     .arg(result->skipped == 1 ? tr("1 file") : tr("%1 files").arg(result->skipped)).arg(QDir::toNativeSeparators(QString::fromUtf8(result->first))));
@@ -990,10 +1055,9 @@ void MainWindow::unplug(QString name, mcf_usb_way way)
 {
     auto result = newUsbResult();
     auto problem = std::make_shared<QString>();
-    run(name, tr("Unplugging..."), [=](mcf_vm_manager &m) {
-        if (!mcf_usb_unplug(&m, name.toUtf8().constData(), way, result.get()))
+    copyUsb(name, tr("Unplugging..."), false, [=](mcf_vm_manager &m, mcf_progress *progress) {
+        if (!mcf_usb_unplug(&m, name.toUtf8().constData(), way, progress, result.get()))
             *problem = QString::fromUtf8(m.message);
-        return true; /* what went wrong is a question here */
     }, [=] {
         if (problem->isEmpty()) {
             if (way != MCF_USB_DISCARD)

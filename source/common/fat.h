@@ -35,15 +35,29 @@ int mcf_fat_valid_name(const char *name);
 /* Compares names as the drive does, for letters without accents. */
 int mcf_fat_compare(const char *a, const char *b);
 
+/* How far the copying is. It may be NULL everywhere. */
+typedef struct {
+    /* The total, in bytes, is 0 while it is not known yet, and -1 while waiting for the copying
+     * of another drive. Returning 0 cancels it, if that is possible. */
+    int (*step)(void *context, int64_t done, int64_t total);
+    void *context;
+    int64_t done, total; /* only for the functions that copy */
+} mcf_progress;
+/* Counts this many bytes more. Returns 0 if it is canceled. */
+int mcf_progress_add(mcf_progress *progress, int64_t bytes);
+
 /* Writes a drive with these files from the folder 'from' to an empty file, and fills in their
  * hashes. The functions return NULL, or what went wrong. 'where' is the file it is about, or "". */
-const char *mcf_fat_write(FILE *drive, int64_t drive_size, const char *from, mcf_fat_list *list, const char **where);
+const char *mcf_fat_write(FILE *drive, int64_t drive_size, const char *from, mcf_fat_list *list, const char **where,
+                          mcf_progress *progress);
+extern const char mcf_canceled[]; /* what it returns then */
 
 typedef struct {
     FILE *file;
     uint32_t *table, clusters, cluster_size;
     int64_t data;    /* where the clusters start */
     int in_use;      /* a system has it mounted, or did not unmount it */
+    mcf_progress *progress; /* counts what mcf_fat_copy() reads, which cannot be canceled */
 } mcf_fat;
 
 /* What is on the drive comes from the VM, so none of it is trusted. */
