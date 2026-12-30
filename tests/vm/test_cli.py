@@ -320,8 +320,112 @@ def usb():
     step("a drive was unplugged after its VM was shut down, and one was thrown away")
 
 
+def make_iso(path, files):
+    """Writes the smallest CD that Linux can read, with files in its only folder."""
+    def both(n, size):
+        return n.to_bytes(size, "little") + n.to_bytes(size, "big")
+
+    def entry(name, sector, size, folder):
+        r = both(sector, 4) + both(size, 4) + bytes([126, 1, 1, 0, 0, 0, 0, 2 if folder else 0, 0, 0]) + both(1, 2)
+        r += bytes([len(name)]) + name + b"\0" * (len(name) % 2 == 0)
+        return bytes([len(r) + 2, 0]) + r
+
+    def pad(data):
+        return data + b"\0" * (-len(data) % 2048)
+
+    root, contents = entry(b"\0", 20, 2048, True) + entry(b"\1", 20, 2048, True), b""
+    for name, data in sorted(files.items()):
+        root += entry(name.upper().encode() + b";1", 21 + len(contents) // 2048, len(data), False)
+        contents += pad(data)
+    table = b"\1\0" + (20).to_bytes(4, "little") + b"\1\0\0\0", b"\1\0" + (20).to_bytes(4, "big") + b"\0\1\0\0"
+    disc = b"\1CD001\1\0" + b" " * 32 + b"TEST".ljust(32) + b"\0" * 8 + both(21 + len(contents) // 2048, 4) + b"\0" * 32
+    disc += both(1, 2) * 2 + both(2048, 2) + both(10, 4) + (18).to_bytes(4, "little") + b"\0" * 4 + (19).to_bytes(4, "big") + b"\0" * 4
+    disc += entry(b"\0", 20, 2048, True) + b" " * 623 + (b"0" * 16 + b"\0") * 4 + b"\1"
+    path.write_bytes(b"\0" * 32768 + pad(disc) + pad(b"\xffCD001\1") + pad(table[0]) + pad(table[1]) + pad(root) + contents)
+
+
+# Shows what is on each disc. One that says "stay" remains mounted. One that says "hold" does too, and nothing answers the button.
+CD_TEST = """#cloud-config
+bootcmd:
+  - |
+    cat >/run/cd.sh <<'END'
+    mkdir -p /cd
+    while sleep 0.5; do
+      mount -o ro /dev/sr0 /cd 2>/dev/null || continue
+      read what </cd/what.txt
+      [ $what != hold ] || systemctl stop systemd-udevd systemd-udevd-kernel.socket systemd-udevd-control.socket systemd-udevd-varlink.socket
+      echo "MCF-CD-$(hostname)-$what-$(sha256sum /cd/data.bin | cut -c1-16)-" >/dev/console
+      [ $what != hold ] || exit
+      [ $what != stay ] || while dd if=/dev/sr0 of=/dev/null iflag=direct count=4 2>/dev/null; do sleep 0.5; done
+      umount -l /cd
+    done
+    END
+    systemd-run --no-block sh /run/cd.sh
+"""
+
+
+def cd():
+    folder = FAR / "my discs, all"
+    folder.mkdir(parents=True)
+    sums = {}
+
+    def disc(what):
+        return str(folder / f"{what}.iso")
+
+    def wait_disc(vm, what):
+        deadline = time.monotonic() + 90
+        while f"MCF-CD-{vm}-{what}-{sums[what]}-" not in console(vm):
+            assert time.monotonic() < deadline, f"{vm} did not read its disc '{what}'; see {HOME}"
+            time.sleep(0.5)
+
+    for what in ("one", "two", "stay", "hold"):
+        data = os.urandom(3000001)
+        sums[what] = hashlib.sha256(data).hexdigest()[:16]
+        make_iso(folder / f"{what}.iso", {"what.txt": what.encode() + b"\n", "data.bin": data})
+    for vm in ("vm-a", "vm-b"):
+        cli("vm", "create", vm, "--base", "ubuntu.img", "--memory", "1024", "--password", PASSWORD)
+        (HOME / "vms" / vm / "seed" / "user-data").write_text(CD_TEST, newline="\n")
+    cli("vm", "cd", "show", "vm-a", says="empty")
+    cli("vm", "cd", "eject", "vm-a", ok=False, says="no disc")
+    cli("vm", "cd", "insert", "vm-a", str(IMAGE), ok=False, says="ISO")
+    cli("vm", "cd", "insert", "vm-a", disc("one"), says="Put the disc")  # while it is off
+    cli("vm", "start", "vm-a", "--headless")
+    cli("vm", "start", "vm-b", "--headless")
+    wait_ready("vm-b")
+    cli("vm", "cd", "insert", "vm-b", disc("one"))  # the same one, while it runs
+    wait_disc("vm-a", "one")
+    wait_disc("vm-b", "one")
+    cli("vm", "cd", "show", "vm-b", says="one.iso")
+    cli("vm", "cd", "insert", "vm-a", disc("two"))
+    wait_disc("vm-a", "two")
+    step("two VMs read the same disc, and another one was put in while a VM ran")
+
+    cli("vm", "cd", "insert", "vm-a", disc("stay"))
+    wait_disc("vm-a", "stay")
+    cli("vm", "cd", "eject", "vm-a", says="Ejected")  # Ubuntu lets go when asked
+    cli("vm", "cd", "show", "vm-a", says="empty")
+    cli("vm", "cd", "insert", "vm-a", disc("hold"))
+    wait_disc("vm-a", "hold")
+    cli("vm", "cd", "eject", "vm-a", ok=False, says="still using")
+    cli("vm", "cd", "insert", "vm-a", disc("two"), ok=False, says="--anyway")
+    cli("vm", "cd", "show", "vm-a", says="hold.iso")
+    cli("vm", "cd", "insert", "vm-a", disc("two"), "--anyway")
+    cli("vm", "cd", "show", "vm-a", says="two.iso")
+    step("a mounted disc was ejected, and one that the VM held was refused first")
+
+    cli("vm", "shutdown", "vm-b")
+    cli("vm", "cd", "show", "vm-b", says="one.iso")
+    cli("vm", "cd", "eject", "vm-b")
+    cli("vm", "stop", "vm-a")
+    for vm in ("vm-a", "vm-b"):
+        cli("vm", "delete", vm, "--yes")
+        assert not (HOME / "vms" / vm).exists()
+    assert (folder / "two.iso").exists()
+    step("discs stayed in when the VMs were turned off, and their files were kept")
+
+
 PARTS = {"lifecycle": lifecycle, "images": images, "snapshots": snapshots,
-         "scsi-disks": lambda: disks("vm-a", "scsi", "s"), "virtio-disks": lambda: disks("vm-b", "virtio", "v", "--folder", str(FAR)), "usb": usb}
+         "scsi-disks": lambda: disks("vm-a", "scsi", "s"), "virtio-disks": lambda: disks("vm-b", "virtio", "v", "--folder", str(FAR)), "usb": usb, "cd": cd}
 PASSWORD = 'a "b" \\c'
 if len(sys.argv) == 1:
     # The parts share nothing, so run some together. Needs about 4 GB of memory. More VMs at the

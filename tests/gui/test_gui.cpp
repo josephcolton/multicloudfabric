@@ -43,6 +43,7 @@
 #include "gui/network_page.h"
 #include "gui/new_network_dialog.h"
 #include "gui/new_vm_dialog.h"
+#include "gui/cd_dialog.h"
 #include "gui/usb_dialog.h"
 #include "gui/route_form.h"
 
@@ -2988,6 +2989,79 @@ private slots:
         QTRY_VERIFY(action->isEnabled() && action->text().startsWith("Plug in"));
         QVERIFY2(mcf_vm_stop(&manager, "stick") && mcf_vm_delete(&manager, "stick"), manager.message);
         QSettings().remove("usbFolders");
+    }
+
+    void cd()
+    {
+        QTemporaryDir outside;
+        const QString one = QDir::cleanPath(outside.path()) + "/one, first.iso", two = QDir::cleanPath(outside.path()) + "/two.iso";
+        const auto write = [](const QString &path, const QByteArray &start, const QByteArray &mark) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(start + QByteArray(32769 - start.size(), '\0') + mark + QByteArray(4096, '\0')) > 0;
+        };
+        QVERIFY(write(one, "", "CD001") && write(two, "", "BEA01"));
+        mcf_vm vm{};
+        qstrcpy(vm.name, "player");
+        qstrcpy(vm.iso, iso.toUtf8().constData());
+        qstrcpy(vm.accel, "tcg"); /* works on every computer */
+        QVERIFY2(mcf_vm_create(&manager, &vm, 1, nullptr) && mcf_vm_eject(&manager, "player"), manager.message);
+        const auto off = qScopeGuard([this] { mcf_vm_stop(&manager, "player"); }); /* also after a failure */
+        const auto inDrive = [this] {
+            char path[MCF_PATH];
+            return mcf_cd_file(&manager, "player", path) ? QString::fromUtf8(path) : QString();
+        };
+
+        /* What is not a disc is refused, with the reason. */
+        const QString wrong = outside.path() + "/wrong.bin";
+        const auto refusal = [&](const QString &file) {
+            return mcf_cd_insert(&manager, "player", file.toUtf8().constData(), 0, nullptr) ? QString() : QString::fromUtf8(manager.message);
+        };
+        QVERIFY(write(wrong, "", "hello") && refusal(wrong).contains("Choose an ISO file"));
+        QVERIFY(write(wrong, QByteArray::fromHex("00ffffffffffffffffffff00"), "") && refusal(wrong).contains("BIN and CUE"));
+        QVERIFY(refusal(outside.path()).contains("USB drive") && refusal(outside.path() + "/none.iso").contains("there is no file"));
+        QVERIFY(!mcf_cd_eject(&manager, "player", 0, nullptr) && QString(manager.message).contains("no disc"));
+
+        MainWindow w(manager);
+        w.show();
+        find<QTabWidget>(w, "tabs")->setCurrentIndex(0);
+        auto *table = find<QTableWidget>(w, "table");
+        auto *action = find<QAction>(w, "cd");
+        QTRY_VERIFY((w.selectVm("player"), table->currentRow() >= 0 && table->item(table->currentRow(), 0)->text() == "player"));
+        const auto use = [&](const QString &file, const char *image) { /* no file: eject */
+            QTRY_VERIFY(action->isEnabled());
+            QTimer::singleShot(300, [&, file, image] {
+                auto *d = qobject_cast<CdDialog *>(QApplication::activeModalWidget());
+                if (!d)
+                    qFatal("the window for discs did not open");
+                if (!file.isEmpty())
+                    d->addFile(file);
+                if (image)
+                    picture(*d, image);
+                QTest::mouseClick(find<QPushButton>(*d, file.isEmpty() ? "cdEject" : "cdInsert"), Qt::LeftButton);
+            });
+            action->trigger();
+            QTRY_COMPARE_WITH_TIMEOUT(inDrive(), file, 15000);
+            QTRY_VERIFY(action->isEnabled());
+        };
+        /* While it is off. The disc must be there when it starts. */
+        use(one, "cd-off");
+        QVERIFY(QFile::rename(one, one + "2") && !mcf_vm_start(&manager, "player", 1) && QString(manager.message).contains("eject it"));
+        QVERIFY(QFile::rename(one + "2", one));
+        QVERIFY2(mcf_vm_start(&manager, "player", 1), manager.message);
+        /* While it runs: another one, none, and one again. */
+        use(two, nullptr);
+        QTRY_VERIFY(find<QLabel>(w, "facts")->text().contains("two.iso"));
+        picture(w, "cd-inserted");
+        use(QString(), "cd-running");
+        QTRY_VERIFY(!find<QLabel>(w, "facts")->text().contains("two.iso"));
+        use(one, nullptr);
+        {
+            CdDialog d("x", one, true, false); /* offers the one before, not the one that is in */
+            QCOMPARE(d.file(), two);
+        }
+        QVERIFY2(mcf_vm_stop(&manager, "player") && mcf_vm_delete(&manager, "player"), manager.message);
+        QVERIFY(!QFileInfo::exists(home.path() + "/vms/player") && QFileInfo::exists(one));
+        QSettings().remove("cdFiles");
     }
 
     void snapshots()

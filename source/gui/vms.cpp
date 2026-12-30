@@ -36,6 +36,8 @@ QList<VmInfo> readVms(mcf_vm_manager manager, const QSet<QString> &busy)
         char folder[MCF_PATH];
         if (mcf_usb_folder(&manager, id.constData(), folder))
             vm.usb = QString::fromUtf8(folder);
+        if (mcf_cd_file(&manager, id.constData(), folder))
+            vm.disc = QString::fromUtf8(folder);
         vms.append(vm);
     }
     return vms;
@@ -52,6 +54,7 @@ bool vmAllows(const VmInfo &vm, bool busy, VmAction action)
     case VmAction::ShutDown: return good && vm.state == MCF_VM_RUNNING;
     case VmAction::PowerOff: return good && !off;
     case VmAction::Eject: return good && off && vm.settings.iso[0];
+    case VmAction::Cd:
     case VmAction::Usb: return good && vm.state != MCF_VM_NOT_RESPONDING;
     case VmAction::Snapshots: return good;
     case VmAction::Reset: return good && off && vm.settings.base[0];

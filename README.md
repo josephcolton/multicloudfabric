@@ -77,6 +77,21 @@ A folder of your computer can work as a USB drive in a virtual machine, to bring
 - If the virtual machine still uses the drive, MCFabric warns you, because files may not be complete. If you unplug it anyway, no file in the folder is replaced.
 - As on most real USB drives, the files have no Linux owners or permissions, and a file must be smaller than 4 GB. The folder can hold up to 16 GB.
 
+### Insert a CD or DVD
+
+Every virtual machine has a CD and DVD drive. It reads ISO files, which are copies of discs:
+
+1. Choose the virtual machine, and then **Machine > CD or DVD**. Choose the file, and press **Insert**. This works while the virtual machine is on or off.
+2. Ubuntu Desktop shows the disc in the dock and in Files. On a server, mount it with `sudo mount /dev/sr0 /mnt`.
+3. To take it out, choose **CD or DVD** again, and press **Eject**. To change discs, just insert the next one.
+
+- The file stays where it is and is never changed. Several virtual machines can use the same one at the same time.
+- The disc stays in the drive when the virtual machine is off, and its file must be there when you start it again.
+- While an installer is in, it has a drive of its own, so the other one is `/dev/sr1`.
+- Copies in BIN and CUE files do not work. Convert them to ISO first, which leaves out music tracks.
+- On Windows, the path of the file cannot have accented letters.
+- A virtual machine that was started by MCFabric 0.2 or older gets the drive when you turn it off and on.
+
 ### Go back when something breaks
 
 A snapshot remembers everything on the disks of a virtual machine. Take one before you try something risky:
@@ -398,6 +413,14 @@ mcfabric-cli vm usb unplug server1 --keep       # or --delete
 
 Unmount the drive in the VM first, or use `--anyway`. `--keep` and `--delete` say what happens to files in the folder that were deleted in the VM. Without them, it asks. `--discard` copies nothing back.
 
+Put an ISO file in its CD and DVD drive, also while it runs. Inserting another one takes out the first:
+
+```text
+mcfabric-cli vm cd insert server1 C:/iso/tools.iso
+mcfabric-cli vm cd show server1
+mcfabric-cli vm cd eject server1                # --anyway if it does not let go
+```
+
 `vm create --disk-type virtio` or `scsi` chooses between `/dev/vda` and `/dev/sda`. The default is `scsi` with `--iso`, and for an image what the VM it was saved from had.
 
 To go back to an earlier state of a VM, also from scripts that repeat an experiment:
@@ -413,7 +436,7 @@ mcfabric-cli snapshot delete server1 "clean install"
 
 For an Ubuntu cloud image, add `--password`, which sets the password for the user `ubuntu` and gives the VM its own host name. The password is stored unencrypted in the VM's folder, so use one meant only for labs.
 
-Test all of this with `python tests/vm/test_cli.py`. It takes about three minutes.
+Test all of this with `python tests/vm/test_cli.py`. It takes about six minutes.
 
 ## Build a network
 

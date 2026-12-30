@@ -87,6 +87,8 @@ private:
     void ejectInstaller(QString name);
     void saveImage(QString name);
     void plugOrUnplug(QString name);
+    void changeDisc(QString name);
+    void changeDisc(QString name, const QString &file, bool anyway);
     void unplug(QString name, mcf_usb_way way);
     void showUnplugged(const QString &name, std::shared_ptr<mcf_usb_result> result);
     void showSnapshots(const QString &name);
@@ -153,7 +155,7 @@ private:
     QLabel *title, *facts, *advice, *problems, *lowSpace, *where;
     QPushButton *installed;
     QAction *newAction, *startAction, *shutDownAction, *powerOffAction, *settingsAction,
-            *ejectAction, *usbAction, *snapshotsAction, *imageAction, *moveAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction,
+            *ejectAction, *usbAction, *cdAction, *snapshotsAction, *imageAction, *moveAction, *resetAction, *deleteAction, *folderAction, *openAction, *newNetAction,
             *editNetAction, *exportNetAction, *eventsAction,
             *startNetAction, *startVmsAction, *shutDownVmsAction, *stopNetAction, *deleteNetAction;
 };
