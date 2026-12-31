@@ -642,6 +642,11 @@ int DeviceDialog::addressOwner(const QString &address) const
     for (int i = 0; i < topology->iface_count; i++)
         if (topology->ifaces[i].address && addressText(topology->ifaces[i].address) == address)
             return i;
+    mcf_ip6 ip;
+    if (mcf_ip6_read(address.toLatin1().constData(), &ip))
+        for (int i = 0; i < topology->iface_count; i++)
+            if (topology->ifaces[i].bits6 && mcf_ip6_same(&topology->ifaces[i].address6, &ip))
+                return i;
     return -1;
 }
 

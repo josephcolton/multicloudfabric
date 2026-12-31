@@ -106,7 +106,7 @@ uint32_t mcf_fabric_address(const mcf_fabric *f, const char *name);
  * (the ARP table of a router or test host), or is behind a port (a switch). */
 typedef struct {
     int iface;
-    uint32_t ip; /* 0 on a switch */
+    mcf_ip6 ip;  /* or an IPv4 address, as mcf_ip6_from_ip makes it; all 0 on a switch */
     int known;   /* 0 while still waiting for the MAC address */
     uint8_t mac[6];
     int vlan;    /* on a switch that has VLANs, or 0 */
@@ -116,7 +116,7 @@ enum { MCF_MAX_LEARNED = 1024 };
 /* Lists that, in the order of interfaces, and returns how many there are. */
 int mcf_fabric_learned(const mcf_fabric *f, int device, mcf_learned out[MCF_MAX_LEARNED]);
 void mcf_fabric_forget(mcf_fabric *f, int device);
-/* As mcf_routing_list. */
+/* As mcf_routing_list, followed by mcf_routing_list6. */
 int mcf_fabric_routes(const mcf_fabric *f, int device, mcf_route_entry *out);
 
 /* The routes that were set by hand, which count only with routing=manual. Changing them has

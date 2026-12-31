@@ -231,6 +231,20 @@ static int parse_address(parser *p, mcf_iface *f, const char *value)
                    "prefix from 8 to 30", value);
 }
 
+static int parse_address6(parser *p, mcf_iface *f, const char *value)
+{
+    mcf_ip6 net;
+    if (!mcf_ip6_read_prefix(value, &f->address6, &f->bits6) || f->bits6 < 16 || f->bits6 > 126)
+        return fail(p, "'%s' is not a valid IPv6 address; write it like fd00:1::1/64, with a prefix from 16 to 126", value);
+    net = mcf_ip6_network(&f->address6, f->bits6);
+    if (mcf_ip6_same(&net, &f->address6))
+        return fail(p, "%s is the address of the network itself; choose another, such as one that ends in ::1", value);
+    /* fc00::/7 is private, and 2000::/3 public. The rest has other uses. */
+    if ((f->address6.b[0] & 0xFE) != 0xFC && (f->address6.b[0] & 0xE0) != 0x20)
+        return fail(p, "%s is not an address that devices can use here; choose one that begins with fd, such as fd00:1::1/64", value);
+    return 1;
+}
+
 static int parse_range(parser *p, mcf_iface *f, const char *value)
 {
     char first[32];
@@ -261,6 +275,9 @@ static int parse_router_iface(parser *p, mcf_iface *f, const char *full_name, in
         if (value && !strcmp(field[k], "address")) {
             if (!parse_address(p, f, value))
                 return 0;
+        } else if (value && !region && !strcmp(field[k], "address6")) {
+            if (!parse_address6(p, f, value))
+                return 0;
         } else if (value && !strcmp(field[k], "range")) {
             if (!parse_range(p, f, value))
                 return 0;
@@ -281,6 +298,8 @@ static int parse_router_iface(parser *p, mcf_iface *f, const char *full_name, in
     /* One without any settings can have VLANs, which are not known yet. */
     if (!region && !f->nat == !f->address && (f->nat || count > 2))
         return fail(p, "a router interface needs either 'address=' or 'nat'");
+    if (f->bits6 && !f->address)
+        return fail(p, "'address6=' needs 'address=' too, because IPv6 is used beside IPv4");
     if (!region && f->nat && (f->dhcp || f->first))
         return fail(p, "'nat' cannot be combined with DHCP settings");
     if (f->address && f->first) {
@@ -1862,6 +1881,34 @@ static int parse_event(parser *p, char **field, int count)
     return 1;
 }
 
+static int check_ip6(parser *p, int i)
+{
+    mcf_topology *t = p->t;
+    const mcf_iface *f = &t->ifaces[i];
+    for (int k = 0; k < i; k++) {
+        const mcf_iface *g = &t->ifaces[k];
+        const char *a = t->devices[g->device].name, *b = t->devices[f->device].name;
+        if (!g->bits6)
+            continue;
+        if (f->lan == g->lan && f->device != g->device) {
+            if (f->bits6 != g->bits6 || !mcf_ip6_near(&f->address6, &g->address6, f->bits6))
+                return fail_at(p, p->iface_line[i], "'%s' and '%s' are on the same network, so their IPv6 addresses must "
+                                                    "have the same prefix", a, b);
+            if (mcf_ip6_same(&f->address6, &g->address6))
+                return fail_at(p, p->iface_line[i], "'%s' and '%s' have the same IPv6 address", a, b);
+        } else if (mcf_ip6_near(&f->address6, &g->address6, f->bits6 < g->bits6 ? f->bits6 : g->bits6)) {
+            return fail_at(p, p->iface_line[i], "this IPv6 prefix overlaps another one on '%s'; every network needs its own", a, "");
+        }
+    }
+    for (int k = 0; k < t->link_count; k++) {
+        const unsigned mtu = t->links[k].settings.mtu ? t->links[k].settings.mtu : t->mtu ? t->mtu : MCF_MTU;
+        if (mtu < MCF_IP6_MTU && mcf_link_in_lan(t, k, f->lan))
+            return fail_at(p, p->link_line[k], "IPv6 needs an MTU of at least 1280, and '%s' has an IPv6 address on this network",
+                           t->devices[f->device].name, "");
+    }
+    return 1;
+}
+
 /* Works out which interfaces share a network, and checks the whole design. */
 static int check(parser *p)
 {
@@ -1903,6 +1950,9 @@ static int check(parser *p)
     }
     for (int i = 0; i < t->iface_count; i++)
         if (t->devices[t->ifaces[i].device].type == MCF_TEST && !check_test(p, i))
+            return 0;
+    for (int i = 0; i < t->iface_count; i++)
+        if (t->ifaces[i].bits6 && !check_ip6(p, i))
             return 0;
     for (int i = 0; i < t->stream_count; i++)
         if (!check_stream(p, i))

@@ -506,6 +506,12 @@ static int has_route(const char *device, uint32_t network, const char *iface, ui
     return found == 1;
 }
 
+static int is_ip(const mcf_learned *e, uint32_t ip)
+{
+    uint32_t is;
+    return mcf_ip6_is_ip(&e->ip, &is) && is == ip;
+}
+
 /* The tables that people can look at, in the example network. */
 static void test_tables(void)
 {
@@ -515,18 +521,18 @@ static void test_tables(void)
     int echo1 = device_named("test1"), s1 = device_named("s1"), r1 = device_named("r1");
     CHECK(!mcf_fabric_learned(f, echo1, e) && !mcf_fabric_learned(f, s1, e) && !mcf_fabric_learned(f, r1, e));
     CHECK(probe("test1", 0x0A00020A, 64, &r) == 0 && r.state == MCF_PROBE_REPLY);
-    CHECK(mcf_fabric_learned(f, echo1, e) == 1 && e[0].ip == 0x0A000101 && e[0].known &&
+    CHECK(mcf_fabric_learned(f, echo1, e) == 1 && is_ip(&e[0], 0x0A000101) && e[0].known &&
           !memcmp(e[0].mac, t->ifaces[mcf_topology_find(t, "r1.int1")].mac, 6));
-    CHECK(mcf_fabric_learned(f, r1, e) == 2 && e[0].ip == 0x0A00010A && e[1].ip == 0x0A000C02 &&
+    CHECK(mcf_fabric_learned(f, r1, e) == 2 && is_ip(&e[0], 0x0A00010A) && is_ip(&e[1], 0x0A000C02) &&
           e[1].iface == mcf_topology_find(t, "r1.int2") && e[0].age_ms >= 0 && e[0].age_ms < 2000);
-    CHECK(mcf_fabric_learned(f, s1, e) == 2 && e[0].iface != e[1].iface && !e[0].ip && e[0].known);
+    CHECK(mcf_fabric_learned(f, s1, e) == 2 && e[0].iface != e[1].iface && mcf_ip6_is_none(&e[0].ip) && e[0].known);
     mcf_fabric_forget(f, s1);
     mcf_fabric_forget(f, echo1);
     CHECK(!mcf_fabric_learned(f, s1, e) && !mcf_fabric_learned(f, echo1, e) && mcf_fabric_learned(f, r1, e) == 2);
     CHECK(probe("test1", 0x0A00020A, 64, &r) == 0 && mcf_fabric_learned(f, echo1, e) == 1); /* it asks again */
     /* While nobody answers, the entry has no MAC address, and then it goes. */
     mcf_fabric_probe(f, echo1, 0x0A000163, 64, 0, now * MS);
-    CHECK(mcf_fabric_learned(f, echo1, e) == 2 && e[1].ip == 0x0A000163 && !e[1].known);
+    CHECK(mcf_fabric_learned(f, echo1, e) == 2 && is_ip(&e[1], 0x0A000163) && !e[1].known);
     mcf_fabric_forget(f, echo1); /* with a packet waiting */
     CHECK(!mcf_fabric_learned(f, echo1, e));
     probe("test1", 0x0A000163, 64, &r);

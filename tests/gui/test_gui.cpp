@@ -441,6 +441,84 @@ private slots:
         }
     }
 
+    /* Routers get IPv6 addresses that fit each other, also while the drawing changes. */
+    void ipv6()
+    {
+        auto t = QSharedPointer<mcf_topology>::create();
+        Design d;
+        auto ip = [&](int device, int n = 0) { return d.find(device)->ifaces.value(n).address6; };
+        auto change = [&](const std::function<void()> &how) { const Design before = d; how(); d.tidyIpv6(before); };
+        const int r1 = d.add(MCF_ROUTER, {100, 100}), r2 = d.add(MCF_ROUTER, {300, 100}), s1 = d.add(MCF_SWITCH, {100, 200});
+        const int h1 = d.add(MCF_HOST, {100, 300});
+        for (auto [a, b] : {std::pair(r1, s1), {r1, r2}, {h1, s1}})
+            QCOMPARE(d.connect(a, b), QString());
+        QVERIFY(!d.hasIpv6() && !d.text().contains("address6"));
+        d.setIpv6(true);
+        QCOMPARE((QStringList{ip(r1), ip(r1, 1), ip(r2)}), (QStringList{"fd00:1::1/64", "fd00:2::1/64", "fd00:2::2/64"}));
+        QCOMPARE(check(d, t.data()), QString());
+        QCOMPARE(Design::read(d.text(), *t).text(), d.text());
+        /* The other end of a link follows, and keeps the end of its address. */
+        d.setAddress6({r2, "int1"}, "2001:db8:5::77/64");
+        QCOMPARE(ip(r1, 1), "2001:db8:5::1/64");
+        d.setAddress6({r2, "int1"}, "2001:db8:5::1/64");
+        QCOMPARE(ip(r1, 1), "2001:db8:5::2/64");
+        d.setAddress6({r2, "int1"}, "2001:db8:5::/6"); /* a mistake changes nothing else */
+        QCOMPARE(ip(r1, 1), "2001:db8:5::2/64");
+        QVERIFY(check(d, t.data()).contains("not a valid IPv6 address"));
+        d.setAddress6({r2, "int1"}, "2001:db8:5::1/64");
+        /* A new network gets a prefix that is free, and a new router on an old one joins it. */
+        int r3 = 0;
+        change([&] { r3 = d.add(MCF_ROUTER, {500, 100}); });
+        change([&] { QCOMPARE(d.connect(r2, r3), QString()); });
+        QCOMPARE((QStringList{ip(r2, 1), ip(r3)}), (QStringList{"fd00:2::1/64", "fd00:2::2/64"}));
+        change([&] { QCOMPARE(d.connect(r3, s1), QString()); });
+        QCOMPARE((QStringList{ip(r1), ip(r3, 1)}), (QStringList{"fd00:1::1/64", "fd00:1::2/64"}));
+        QCOMPARE(check(d, t.data()), QString());
+        /* A network in two parts needs two prefixes, and VLANs have their own. */
+        const int s2 = d.add(MCF_SWITCH, {500, 200});
+        change([&] {
+            const int cable = std::find_if(d.links.cbegin(), d.links.cend(), [&](const Design::Link &l) {
+                return l.end[0].device == r3 && l.end[1].device == s1; })->id;
+            for (Design::Link &l : d.links)
+                if (l.id == cable)
+                    l.end[1].device = s2;
+            QCOMPARE(d.addVlan({r1, "int1"}, 10), QString());
+        });
+        QCOMPARE(check(d, t.data()), QString());
+        QVERIFY(ip(r3, 1) != ip(r1) && !ip(r3, 1).isEmpty() && d.iface({r1, "int1.10"})->address6.startsWith("fd00:"));
+        /* Where somebody has left one out, new ones get none either. */
+        d.setAddress6({r1, "int1"}, QString());
+        const int r4 = d.add(MCF_ROUTER, {700, 100});
+        change([&] { QCOMPARE(d.connect(r3, r4), QString()); });
+        QVERIFY(ip(r4).isEmpty() && check(d, t.data()).isEmpty());
+        d.setIpv6(false);
+        QVERIFY(!d.hasIpv6() && !d.text().contains("address6"));
+
+        /* The same in the window. */
+        Design last;
+        NetworkEditor w("my-net", d, {}, [&](const Design &now, const Design &) { last = now; return QString(); });
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        find<NetworkCanvas>(w, "canvas")->select(r4);
+        find<NetworkCanvas>(w, "canvas")->select(0); /* the network itself */
+        QTRY_VERIFY(w.findChild<QCheckBox *>("ipv6") && !find<QCheckBox>(w, "ipv6")->isChecked());
+        QTest::mouseClick(find<QCheckBox>(w, "ipv6"), Qt::LeftButton, {}, QPoint(8, find<QCheckBox>(w, "ipv6")->height() / 2));
+        QTRY_VERIFY(find<QCheckBox>(w, "ipv6")->isChecked() && find<QPushButton>(w, "save")->isEnabled());
+        picture(w, "ipv6-network");
+        find<NetworkCanvas>(w, "canvas")->select(r4);
+        QTRY_VERIFY(w.findChild<QLineEdit *>("address6-int1"));
+        auto *address = find<QLineEdit>(w, "address6-int1");
+        QVERIFY(address->isVisible() && address->text().startsWith("fd00:"));
+        picture(w, "ipv6-router");
+        address->setFocus();
+        address->selectAll();
+        QTest::keyClicks(address, "fd00:abcx::9/64"); /* there is no x */
+        QTest::keyClick(address, Qt::Key_Return);
+        QTest::mouseClick(find<QPushButton>(w, "save"), Qt::LeftButton);
+        QCOMPARE(last.find(r4)->ifaces[0].address6, "fd00:abc::9/64");
+        QVERIFY(last.text().contains("fd00:abc::1/64")); /* the other end */
+    }
+
     void editor()
     {
         QString said;

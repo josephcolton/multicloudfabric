@@ -310,6 +310,21 @@ To make your own, open the editor:
 
 VLANs can be changed only while the network is off. See [VLANs](docs/topology_format.md#vlans) for the format.
 
+### Use IPv6
+
+In versions after 0.2.1. In the editor, click the background and tick **Use IPv6 too**. Every router gets IPv6 addresses beside the others, which can be changed at each interface. Start the network, and the virtual machines make their own IPv6 addresses within a few seconds. Routers find the ways, also around a failure, and the **Routing table** and **ARP table** show both kinds of addresses.
+
+To try it, type this in Ubuntu, with an address of the other virtual machine from `ip -6 addr`:
+
+```sh
+ping fd00:2::5054:ff:fe12:3456
+tracepath -6 fd00:2::5054:ff:fe12:3456
+```
+
+[tcpping](https://github.com/josephcolton/tcpping) tests TCP ports over IPv6, with `tcpping -6 -p 22` and an address.
+
+IPv6 works inside the network, not to the internet, and not yet with clouds, test hosts, firewall rules or routes set by hand. See [IPv6](docs/topology_format.md#ipv6).
+
 ## Make traffic
 
 A [test host](#test-a-network-without-virtual-machines) can also send bulk traffic, and count what arrives. Use it to load a link, to see how other traffic fares beside it, or to check the graphs and recordings. It needs no virtual machine. In [cross-traffic.topology](docs/examples/cross-traffic.topology), a video of a steady speed and a TCP download share a slow link.
