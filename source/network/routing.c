@@ -10,10 +10,11 @@
 enum { HOP = 1024 };
 #define UNLIMITED UINT64_MAX
 typedef struct { uint64_t width, cost; } quality; /* a width of 0 is no way */
-typedef struct { quality q; mcf_route way; int exit; } path;
+typedef struct { quality q; mcf_route way; int exit, next; /* the next router's interface, or -1 */ } path;
 
 struct mcf_routing {
     const mcf_topology *t;
+    int six; /* it is for IPv6, so only interfaces with such an address count */
     int count, *number; /* routers, and each device's row below, or -1 */
     path *next;         /* [from][to], of routers that share a LAN */
     path *best;         /* [to][from], where 'to' is a LAN as in mcf_iface.lan, or the internet */
@@ -41,11 +42,13 @@ static quality of_link(const mcf_topology *t, int link)
                      t->routing == MCF_BY_LATENCY ? s->delay_us * HOP : 0};
 }
 
+static int has_address(const mcf_routing *r, const mcf_iface *x) { return r->six ? x->bits6 != 0 : x->address != 0; }
+
 static int usable(const mcf_routing *r, int i)
 {
     const mcf_topology *t = r->t;
     const mcf_iface *x = &t->ifaces[i];
-    return x->address && x->link >= 0 && !r->cut[x->link] && t->devices[x->device].type == MCF_ROUTER;
+    return has_address(r, x) && x->link >= 0 && !r->cut[x->link] && t->devices[x->device].type == MCF_ROUTER;
 }
 
 /* --- Manual routes ---------------------------------------------------------- */
@@ -182,7 +185,7 @@ static int connect_neighbors(mcf_routing *r)
             path *p = &r->next[r->number[a->device] * r->count + r->number[b->device]];
             quality hop = join(q[k], (quality){UNLIMITED, 1});
             if (better(hop, p->q))
-                *p = (path){hop, {i, b->address}, -1};
+                *p = (path){hop, {i, b->address}, -1, k};
         }
     }
     int ok = q != NULL;
@@ -208,18 +211,19 @@ static void spread(const mcf_routing *r, path *best, char *done)
             const path *hop = &r->next[i * r->count + at];
             quality q = join(hop->q, best[at].q);
             if (!done[i] && better(q, best[i].q))
-                best[i] = (path){q, hop->way, best[at].exit};
+                best[i] = (path){q, hop->way, best[at].exit, hop->next};
         }
     }
 }
 
-mcf_routing *mcf_routing_new(const mcf_topology *t, const uint8_t *cut, const mcf_manual_routes *manual)
+static mcf_routing *find_ways(const mcf_topology *t, const uint8_t *cut, const mcf_manual_routes *manual, int six)
 {
     mcf_routing *r = calloc(1, sizeof *r);
     if (!r)
         return NULL;
     r->t = t;
     r->manual = manual;
+    r->six = six;
     if (cut)
         memcpy(r->cut, cut, (size_t)t->link_count);
     r->number = calloc((size_t)t->device_count + 1, sizeof *r->number);
@@ -235,26 +239,33 @@ mcf_routing *mcf_routing_new(const mcf_topology *t, const uint8_t *cut, const mc
         return NULL;
     }
     for (size_t i = 0; i < ((size_t)t->iface_count + 1) * n; i++)
-        r->best[i] = (path){{0, 0}, {-1, 0}, -1};
+        r->best[i] = (path){{0, 0}, {-1, 0}, -1, -1};
     path *internet = &r->best[(size_t)t->iface_count * n];
     for (int i = 0; i < t->iface_count; i++) {
         const mcf_iface *x = &t->ifaces[i];
         int row = r->number[x->device];
         if (row >= 0 && x->nat)
-            internet[row] = (path){{UNLIMITED, 0}, {-1, 0}, x->device};
+            internet[row] = (path){{UNLIMITED, 0}, {-1, 0}, x->device, -1};
         if (!usable(r, i))
             continue;
         /* The router's own link to the LAN counts too. */
         path *p = &r->best[(size_t)x->lan * n + (size_t)row];
         quality q = of_link(t, x->link);
         if (better(q, p->q))
-            *p = (path){q, {-1, 0}, -1};
+            *p = (path){q, {-1, 0}, -1, -1};
     }
     for (int lan = 0; lan <= t->iface_count; lan++)
         spread(r, &r->best[(size_t)lan * n], done);
     free(done);
     return r;
 }
+
+mcf_routing *mcf_routing_new(const mcf_topology *t, const uint8_t *cut, const mcf_manual_routes *manual)
+{
+    return find_ways(t, cut, manual, 0);
+}
+
+mcf_routing *mcf_routing_new6(const mcf_topology *t, const uint8_t *cut) { return find_ways(t, cut, NULL, 1); }
 
 void mcf_routing_free(mcf_routing *r)
 {
@@ -354,7 +365,7 @@ int mcf_routing_list(const mcf_routing *r, int device, mcf_route_entry *out)
             if (known)
                 continue;
             if (own) {
-                out[count] = describe(r, x, &(path){{UNLIMITED, 0}, {i, 0}, -1});
+                out[count] = describe(r, x, &(path){{UNLIMITED, 0}, {i, 0}, -1, -1});
                 out[count++].direct = 1;
             } else {
                 const path *p = &r->best[x->lan * r->count + row];
@@ -402,4 +413,59 @@ int mcf_routing_fill(const mcf_topology *t, mcf_manual_routes *out)
     free(found);
     free(row);
     return ok;
+}
+
+/* --- IPv6 --------------------------------------------------------------------- */
+
+mcf_route6 mcf_routing_find6(const mcf_routing *r, int device, const mcf_ip6 *ip)
+{
+    const mcf_topology *t = r->t;
+    int lan = -1;
+    for (int i = 0; i < t->iface_count; i++) {
+        const mcf_iface *x = &t->ifaces[i];
+        if (x->link < 0 || !x->bits6 || !mcf_ip6_near(&x->address6, ip, x->bits6))
+            continue;
+        /* A router's own network may have another way in. */
+        if (x->device == device && !r->cut[x->link])
+            return (mcf_route6){i, -1};
+        lan = x->lan;
+    }
+    if (lan < 0 || r->number[device] < 0 || is_manual(r, device))
+        return (mcf_route6){-1, -1};
+    const path *p = &r->best[lan * r->count + r->number[device]];
+    return (mcf_route6){p->way.iface, p->next};
+}
+
+static int compare_routes6(const void *a, const void *b)
+{
+    const mcf_route_entry *x = a, *y = b;
+    return x->direct != y->direct ? y->direct - x->direct : memcmp(x->network6.b, y->network6.b, 16);
+}
+
+int mcf_routing_list6(const mcf_routing *r, int device, mcf_route_entry *out)
+{
+    const mcf_topology *t = r->t;
+    int count = 0;
+    for (int i = 0; i < t->iface_count; i++) {
+        const mcf_iface *x = &t->ifaces[i];
+        const mcf_ip6 net = mcf_ip6_network(&x->address6, x->bits6);
+        int known = 0;
+        if (!usable(r, i))
+            continue;
+        for (int k = 0; k < count; k++)
+            known |= mcf_ip6_same(&out[k].network6, &net);
+        const mcf_route6 way = mcf_routing_find6(r, device, &x->address6);
+        if (known || way.iface < 0)
+            continue;
+        const path direct = {{UNLIMITED, 0}, {way.iface, 0}, -1, -1};
+        mcf_route_entry *e = &out[count++];
+        *e = describe(r, NULL, way.next < 0 ? &direct : &r->best[x->lan * r->count + r->number[device]]);
+        e->network6 = net;
+        e->bits6 = x->bits6;
+        e->direct = way.next < 0;
+        if (!e->direct)
+            e->via6 = t->ifaces[way.next].address6;
+    }
+    qsort(out, (size_t)count, sizeof *out, compare_routes6);
+    return count;
 }

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Connects real Ubuntu VMs to MCFabric networks and tests from inside them.
 
-    python tests/vm/test_net.py [routed | own-dhcp | routers | experiment | mtu | failures | firewall | vlans | tcp]
+    python tests/vm/test_net.py [routed | own-dhcp | routers | experiment | mtu | failures | firewall | vlans | ipv6 | tcp]
 
 routed    docs/examples/small-network.topology: a server and another machine in
           a DMZ, a client on its own LAN, and one router between them
@@ -15,6 +15,7 @@ experiment  docs/examples/link_sweep.py: SSH from this computer to the VMs, and 
 failures  timed events: a download between two VMs goes on while links and routers fail
 firewall  two VMs behind routers with manual routes, one of which has firewall rules
 vlans     two VMs in different VLANs with one router on a trunk, and one that tags frames itself
+ipv6      two VMs behind different routers that make their own IPv6 addresses, also in tunnels
 tcp       the TCP of test hosts beside that of Linux, and a relay between two VMs
 
 With no name, all of them run, some together, which needs about 5 GB of free memory. The
@@ -25,6 +26,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import struct
@@ -878,7 +880,158 @@ def experiment():
     step("both VMs were shut down with one command")
 
 
-PARTS = {"tcp": tcp, "failures": failures, "firewall": firewall, "vlans": vlans, "routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment, "mtu": mtu}
+# https://github.com/josephcolton/tcpping measures how long TCP connections take to open.
+TCPPING = "https://raw.githubusercontent.com/josephcolton/tcpping/a163d547bd6068b9421a7eb11c004d269105d673/tcpping.c"
+IPV6_TOPOLOGY = """[global]
+version=1
+name=IPv6
+[routers]
+r1|Router 1
+-iface|int1|address=10.0.1.1/24|address6=fd00:1::1/64|dhcp=server
+-iface|int2|address=10.0.12.1/30|address6=fd00:12::1/64
+-iface|int3|address=10.0.13.1/30|address6=fd00:13::1/64
+-iface|int4|nat
+r2|Router 2
+-iface|int1|address=10.0.2.1/24|address6=fd00:2::1/64|dhcp=server
+-iface|int2|address=10.0.12.2/30|address6=fd00:12::2/64
+-iface|int3|address=10.0.23.1/30|address6=fd00:23::1/64
+r3|Router 3
+-iface|int1|address=10.0.13.2/30|address6=fd00:13::2/64
+-iface|int2|address=10.0.23.2/30|address6=fd00:23::2/64
+[hosts]
+client|Client
+-iface|int1
+server|Server
+-iface|int1
+[links]
+client.int1|r1.int1
+server.int1|r2.int1
+r1.int2|r2.int2|delay=10ms|mtu=1400
+r1.int3|r3.int1
+r2.int3|r3.int2
+"""
+
+
+def ipv6():
+    """Two Linux VMs that find their own IPv6 addresses, behind different routers."""
+    global NET
+    NET = "six"
+    (HOME / "six.topology").write_text(IPV6_TOPOLOGY)
+    cli("net", "start", str(HOME / "six.topology"))
+    start_reachable(["client", "server"])
+
+    def on(host, command):
+        return ssh_to(host, "sudo bash -c " + shlex.quote(command)).stdout.decode()
+
+    def client(command):
+        return on("client", command)
+
+    def server(command):
+        return on("server", command)
+
+    address = "for i in $(seq 40); do ip -6 -o addr show scope global -tentative | awk '{print $4}' | cut -d/ -f1 | grep . && break; sleep 0.5; done"
+    a, b = client(address).split()[0], server(address).split()[0]
+    assert a.startswith("fd00:1:") and b.startswith("fd00:2:"), (a, b)
+    step(f"the VMs made their own addresses, {a} and {b}")
+    install = "export DEBIAN_FRONTEND=noninteractive; apt-get install -qq -y --no-install-recommends -o DPkg::Lock::Timeout=120 wireguard-tools"
+    build = f" gcc libc6-dev; curl -sSo /tmp/tcpping.c {TCPPING}; gcc -O2 -o /usr/local/bin/tcpping /tmp/tcpping.c"
+    client(f"systemd-run --unit=tools bash -c '{install}{build}'")  # meanwhile the tests go on
+    server(f"systemd-run --unit=tools bash -c '{install}'")
+
+    out = client(f"ping -c5 -i0.3 {b}")
+    assert "5 received" in out and "ttl=62" in out, out
+    least = float(re.search(r"= ([\d.]+)/", out)[1])  # the first one also waits for MAC addresses
+    assert 20 <= least < 30, out
+    assert "3 received" in client("ping -c3 -i0.3 fd00:23::2"), "the third router does not answer"
+    out = client(f"tracepath -6 -n -m 6 {b}")
+    assert "fd00:1::1" in out and "fd00:12::2" in out and f"{b}" in out and "pmtu 1400" in out, out
+    step(f"ping took {least} ms over a 10 ms link, and tracepath saw both routers and the MTU of 1400")
+
+    server("head -c 50M /dev/urandom > /tmp/big; cd /tmp; nohup python3 -m http.server --bind :: 8000 >/dev/null 2>&1 & sleep 2")
+    want = server("sha256sum /tmp/big | cut -c1-64").strip()
+    assert client(f"curl -sS --max-time 60 'http://[{b}]:8000/big' | sha256sum | cut -c1-64").strip() == want
+    out = client(f"curl -sS --max-time 5 'http://[{b}]:81/' 2>&1; echo exit $?; ping -c1 -W5 fd00:2::9999 2>&1; ping -c1 -W3 2606:4700:4700::1111 2>&1; true")
+    assert "exit 7" in out and "Address unreachable" in out and "No route" in out, out
+    step("a download arrived whole, and what does not exist was refused at once")
+
+    # The internet still works by IPv4, although the VM has an IPv6 address.
+    out = client("curl -sS --max-time 20 -o /dev/null -w '%{http_code} %{remote_ip} %{time_total}' http://archive.ubuntu.com/ubuntu/")
+    assert int(out.split()[0]) and "." in out.split()[1] and float(out.split()[2]) < 10, out
+    step(f"the internet still worked by IPv4: {out.strip()}")
+
+    cli("link", "set", NET, "r1.int2", "down")
+    time.sleep(3)
+    out = client(f"ping -c3 -i0.3 {b}")
+    assert "3 received" in out and "ttl=61" in out, out
+    cli("link", "set", NET, "r1.int2", "up")
+    time.sleep(3)
+    assert "ttl=62" in client(f"ping -c1 {b}")
+    step("the third router was used while a link was cut")
+
+    routes, near = cli("net", "routes", "six", "r1"), cli("net", "arp", "six", "r1")
+    print(routes + "\n" + near)
+    assert re.search(r"fd00:2::/64 +fd00:12::2 +int2 +1", routes) and "fd00:12::2" in near and "client" in near
+
+    # TCP connections, with tcpping. One VM builds it for both.
+    for host in ("client", "server"):
+        for _ in range(5):
+            if "inactive" in on(host, "for i in $(seq 45); do systemctl is-active tools | grep inactive && break; sleep 1; done"):
+                break
+    program = ssh_to("client", "cat /usr/local/bin/tcpping").stdout
+    assert program.startswith(b"\x7fELF"), "tcpping could not be built"
+    ssh_to("server", "cat > tcpping; sudo install tcpping /usr/local/bin", input=program)
+
+    def tcpping(host, to, port, *more):
+        """Returns its exit code, how many worked and failed, the shortest time, and everything it said."""
+        said = on(host, f"tcpping {' '.join(more)} -p {port} {to}; echo code=$?")
+        count = re.search(r"(\d+) success, (\d+) failed", said)
+        least = re.search(r"jitter = ([\d.]+)/", said)
+        return int(said.split("code=")[1]), int(count[1]), int(count[2]), float(least[1]) if least else None, said
+
+    six, four = tcpping("client", b, 8000, "-6", "-c 5"), tcpping("client", address_of("server"), 22, "-4", "-c 5")
+    assert six[:3] == four[:3] == (0, 5, 0) and 20 <= six[3] < 30 and 20 <= four[3] < 30, (six, four)
+    back = tcpping("server", a, 22, "-6", "-c 5")
+    assert back[:3] == (0, 5, 0) and 20 <= back[3] < 30, back
+    step(f"tcpping took {six[3]} ms by IPv6, {back[3]} ms the other way, and {four[3]} ms by IPv4")
+    for to, port, what in ((b, 81, "a closed port"), ("fd00:23::2", 22, "a router"), ("fd00:2::9999", 22, "an address that nobody has"),
+                           ("2606:4700:4700::1111", 443, "the IPv6 internet")):
+        r = tcpping("client", to, port, "-6", "-c 2", "-t 8")
+        assert r[:3] == (1, 0, 2) and r[4].count("connection error") == 2 and "timeout" not in r[4], (what, r)
+    step("tcpping was told about a closed port, a router, an unused address and the internet")
+    job = threading.Thread(target=lambda: (time.sleep(4), cli("link", "set", NET, "r1.int2", "down")))
+    job.start()
+    r = tcpping("client", b, 8000, "-6", "-c 14", "-t 1")
+    job.join()
+    cli("link", "set", NET, "r1.int2", "up")
+    time.sleep(3)
+    assert r[0] == 0 and 1 <= r[2] <= 4 and "time=" in r[4].split("---")[0].strip().splitlines()[-1], r
+    step(f"a link was cut while tcpping ran: {r[2]} of 14 connections failed, and then it went another way")
+
+    # Tunnels, with IPv6 inside and outside. Their links are found by the addresses of the VMs.
+    old = {"client": address_of("client"), "server": address_of("server")}
+    new = {"client": a, "server": b}
+    keys = {}
+    for host in old:
+        keys[host] = on(host, "umask 077; wg genkey | tee /etc/wireguard/key | wg pubkey").strip()
+        assert keys[host], "wireguard-tools could not be installed"
+    for host, other, n in (("client", "server", 1), ("server", "client", 2)):
+        said = on(host, f"exec 2>&1; modprobe -a ip_gre ip6_gre wireguard; ip link add gre4 type gre local {old[host]} remote {old[other]} ttl 64; "
+                 f"ip addr add fd00:a::{n}/64 dev gre4 nodad; ip link set gre4 up; "
+                 f"ip link add gre6 type ip6gre local {new[host]} remote {new[other]} ttl 64; "
+                 f"ip addr add fd00:b::{n}/64 dev gre6 nodad; ip addr add 10.99.0.{n}/24 dev gre6; ip link set gre6 up; "
+                 f"ip link add wg0 type wireguard; wg set wg0 listen-port 51820 private-key /etc/wireguard/key peer {keys[other]} "
+                 f"allowed-ips fd00:c::/64 endpoint '[{new[other]}]:51820'; ip addr add fd00:c::{n}/64 dev wg0 nodad; ip link set wg0 up; wg show")
+    for to, what in (("fd00:a::2", "IPv6 in GRE over IPv4"), ("fd00:b::2", "IPv6 in GRE over IPv6"),
+                     ("10.99.0.2", "IPv4 in GRE over IPv6"), ("fd00:c::2", "IPv6 in WireGuard over IPv6")):
+        out = client(f"ping -c4 -i0.3 -W3 {to} 2>&1")
+        assert re.search("[34] received", out), (what, out, said)
+        if ":" in to:
+            r = tcpping("client", to, 8000, "-6", "-c 3")
+            assert r[:3] == (0, 3, 0), (what, r)
+        step(what + " worked")
+
+
+PARTS = {"tcp": tcp, "failures": failures, "firewall": firewall, "vlans": vlans, "ipv6": ipv6, "routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment, "mtu": mtu}
 if len(sys.argv) == 1:
     runs = [subprocess.Popen([sys.executable, __file__, part]) for part in ("routed", "own-dhcp")]
     runs[1].wait()  # makes room in memory for the next two
@@ -886,7 +1039,7 @@ if len(sys.argv) == 1:
     runs[0].wait()
     runs.append(subprocess.Popen([sys.executable, __file__, "experiment"]))
     runs[-1].wait()  # this one compares speeds, so it runs alone
-    for part in ("failures", "firewall", "vlans"):
+    for part in ("failures", "firewall", "vlans", "ipv6"):
         runs.append(subprocess.Popen([sys.executable, __file__, part]))
         runs[-1].wait()
     runs.append(subprocess.Popen([sys.executable, __file__, "tcp"]))
@@ -902,7 +1055,7 @@ VMS = ("ada", "web1", "bob", "dhcp-server", "dhcp-client", "walker", "sizer", "j
 def stop_all():
     for vm in VMS:
         subprocess.run([str(CLI), "--home", str(HOME), "vm", "stop", vm], capture_output=True)
-    for net in ("small-network", "own-dhcp", "routers", "mtu", "jumbo", "tcp", "failures", "firewall", "vlans"):
+    for net in ("small-network", "own-dhcp", "routers", "mtu", "jumbo", "tcp", "failures", "firewall", "vlans", "six"):
         subprocess.run([str(CLI), "--home", str(HOME), "net", "stop", net], capture_output=True)
 
 

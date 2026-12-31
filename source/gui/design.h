@@ -22,6 +22,7 @@ public:
     struct Iface {
         QString name; /* of a router's VLAN: that of the interface with the cable and the number, like int1.10 */
         QString address; /* like 192.168.0.1/24; hosts have none */
+        QString address6; /* only of a router, like fd00:1::1/64, or empty */
         QString range, mac, gateway;
         QString reserved; /* of a host: the address that DHCP keeps for it */
         bool dhcp = false, nat = false;
@@ -154,6 +155,13 @@ public:
     void setWay(int cloud, const Way &way);
     /* Changes a router's address, and moves the others on its network along. */
     void setAddress(const End &router, const QString &address);
+    /* The same for its IPv6 address, which can be empty. */
+    void setAddress6(const End &router, const QString &address);
+    bool hasIpv6() const; /* whether any router has such an address */
+    void setIpv6(bool on); /* gives all of them one, or none */
+    /* After links were changed since 'before': gives new interfaces an IPv6 address if all had one, and
+     * makes them fit their networks. */
+    void tidyIpv6(const Design &before);
     void setDhcp(const End &router, bool on);
     void setInternet(int router, bool on);
     static int vlanOf(const QString &iface); /* of a router: 10 for int1.10, and 0 for int1 */
@@ -175,6 +183,9 @@ private:
     QList<End> lan(const End &from, QList<int> *switches = nullptr) const; /* from a switch: its VLAN 1 */
     QString freeSubnet(int prefix) const;
     void settle(const End &reference);
+    QList<End> withAddress() const; /* the routers' interfaces to which an IPv6 address can be given */
+    void settle6(const QList<End> &wanting);
+    void join6(const End &reference, const QList<End> &wanting);
     void removeLink(const Link &link);
     QString endName(const Link &link) const; /* one end, as in a topology that was read from this */
     void separate();

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "network/dhcp.h"
+#include "network/ipv6.h"
 #include "network/packet.h"
 #include "network/routing.h"
 
@@ -14,7 +15,7 @@ enum {
     NEIGHBORS = 256, WAITING = 8, NEIGHBOR_AGE_MS = 60000, ARP_RETRY_MS = 1000, ARP_TRIES = 3,
     ERRORS_PER_SECOND = 100, DNS_CLIENTS = 256, PROBE_DATA = 56, PROBE_ID = 0x4D43,
     PROBE_PORTS = 49152, SYN = 2, RST = 4, ACK = 16,
-    ASSEMBLIES = 4, ASSEMBLY_MS = 30000
+    ASSEMBLIES = 4, ASSEMBLY_MS = 30000, ANNOUNCE_MS = 60000
 };
 
 typedef struct { uint8_t mac[6]; int port, vlan; int64_t seen; } mac_entry;
@@ -25,7 +26,7 @@ _Static_assert(MAC_SETS * MAC_WAYS <= (int)MCF_MAX_LEARNED && NEIGHBORS <= (int)
 /* An address on one of a router's networks, and packets waiting for its MAC. */
 typedef struct {
     int used, known, iface, tries, waiting;
-    uint32_t ip;
+    mcf_ip6 ip; /* or an IPv4 address, as mcf_ip6_from_ip makes it */
     uint8_t mac[6];
     int64_t time; /* last confirmed, or last asked */
     size_t lengths[WAITING];
@@ -52,7 +53,8 @@ typedef struct {
 
 struct mcf_fabric {
     const mcf_topology *t;
-    mcf_routing *routing;
+    mcf_routing *routing, *routing6; /* routing6: NULL if no router has an IPv6 address */
+    int64_t announce_at[MCF_MAX_IFACES]; /* when a router next tells the network its IPv6 prefix */
     mcf_manual_routes manual;
     mcf_fabric_callbacks callbacks;
     void *context;
@@ -275,17 +277,17 @@ static void drop_waiting(neighbor *e)
     e->waiting = 0;
 }
 
-static neighbor *find_neighbor(router_state *r, int iface, uint32_t ip)
+static neighbor *find_neighbor(router_state *r, int iface, const mcf_ip6 *ip)
 {
     for (int i = 0; i < NEIGHBORS; i++) {
         neighbor *e = &r->neighbors[i];
-        if (e->used && e->ip == ip && e->iface == iface)
+        if (e->used && e->iface == iface && mcf_ip6_same(&e->ip, ip))
             return e;
     }
     return NULL;
 }
 
-static neighbor *add_neighbor(router_state *r, int iface, uint32_t ip)
+static neighbor *add_neighbor(router_state *r, int iface, const mcf_ip6 *ip)
 {
     neighbor *slot = &r->neighbors[0];
     for (int i = 0; i < NEIGHBORS && slot->used; i++) {
@@ -297,7 +299,7 @@ static neighbor *add_neighbor(router_state *r, int iface, uint32_t ip)
     memset(slot, 0, sizeof *slot);
     slot->used = 1;
     slot->iface = iface;
-    slot->ip = ip;
+    slot->ip = *ip;
     return slot;
 }
 
@@ -318,8 +320,19 @@ static void send_arp(mcf_fabric *f, int iface, int operation, const uint8_t *to,
     leave(f, iface, p, sizeof p);
 }
 
+/* Asks everybody for the MAC address of a neighbor. */
+static void ask_for(mcf_fabric *f, int iface, const mcf_ip6 *ip)
+{
+    uint8_t p[MCF_ND_LARGEST];
+    uint32_t old;
+    if (mcf_ip6_is_ip(ip, &old))
+        send_arp(f, iface, 1, broadcast, old);
+    else
+        leave(f, iface, p, mcf_nd_ask(p, f->t->ifaces[iface].mac, ip));
+}
+
 /* Fills in the Ethernet addresses and sends, asking for the MAC if needed. */
-static void send_to_neighbor(mcf_fabric *f, int iface, uint32_t ip, uint8_t *packet, size_t n)
+static void send_to_neighbor6(mcf_fabric *f, int iface, const mcf_ip6 *ip, uint8_t *packet, size_t n)
 {
     router_state *r = f->routers[f->t->ifaces[iface].device];
     neighbor *e = find_neighbor(r, iface, ip);
@@ -332,7 +345,7 @@ static void send_to_neighbor(mcf_fabric *f, int iface, uint32_t ip, uint8_t *pac
             e->known = 0;
             e->tries = 1;
             e->time = f->now;
-            send_arp(f, iface, 1, broadcast, ip);
+            ask_for(f, iface, ip);
         }
         return;
     }
@@ -348,15 +361,20 @@ static void send_to_neighbor(mcf_fabric *f, int iface, uint32_t ip, uint8_t *pac
     if (ask) {
         e->tries = 1;
         e->time = f->now;
-        send_arp(f, iface, 1, broadcast, ip);
+        ask_for(f, iface, ip);
     }
 }
 
-static void learn_neighbor(mcf_fabric *f, int iface, uint32_t ip, const uint8_t *mac, int create)
+static void send_to_neighbor(mcf_fabric *f, int iface, uint32_t ip, uint8_t *packet, size_t n)
 {
-    const mcf_iface *i = &f->t->ifaces[iface];
-    router_state *r = f->routers[i->device];
-    if (((ip ^ i->address) & i->mask) || ip == i->address || mac[0] & 1)
+    const mcf_ip6 to = mcf_ip6_from_ip(ip);
+    send_to_neighbor6(f, iface, &to, packet, n);
+}
+
+static void learn_neighbor6(mcf_fabric *f, int iface, const mcf_ip6 *ip, const uint8_t *mac, int create)
+{
+    router_state *r = f->routers[f->t->ifaces[iface].device];
+    if (mac[0] & 1)
         return;
     neighbor *e = find_neighbor(r, iface, ip);
     if (!e && !create)
@@ -378,6 +396,14 @@ static void learn_neighbor(mcf_fabric *f, int iface, uint32_t ip, const uint8_t 
         leave(f, iface, packets[k], lengths[k]);
         free(packets[k]);
     }
+}
+
+static void learn_neighbor(mcf_fabric *f, int iface, uint32_t ip, const uint8_t *mac)
+{
+    const mcf_iface *i = &f->t->ifaces[iface];
+    const mcf_ip6 address = mcf_ip6_from_ip(ip);
+    if (!((ip ^ i->address) & i->mask) && ip != i->address)
+        learn_neighbor6(f, iface, &address, mac, 1);
 }
 
 /* Sends a packet from one region of a backbone to another. */
@@ -608,17 +634,28 @@ static void send_on(mcf_fabric *f, int device, int from, int out, uint32_t via, 
 static int address_taken(void *context, uint32_t ip, const uint8_t mac[6])
 {
     mcf_fabric *f = context;
+    const mcf_ip6 address = mcf_ip6_from_ip(ip);
     for (int d = 0; d < f->t->device_count; d++) {
         if (!f->routers[d])
             continue;
         for (int i = 0; i < NEIGHBORS; i++) {
             const neighbor *e = &f->routers[d]->neighbors[i];
-            if (e->used && e->known && e->ip == ip && f->now - e->time < 2 * NEIGHBOR_AGE_MS &&
+            if (e->used && e->known && mcf_ip6_same(&e->ip, &address) && f->now - e->time < 2 * NEIGHBOR_AGE_MS &&
                 memcmp(e->mac, mac, 6) != 0)
                 return 1;
         }
     }
     return 0;
+}
+
+/* Everybody on a network must use the same size, so the smallest link decides. */
+static size_t network_mtu(const mcf_fabric *f, int iface)
+{
+    size_t mtu = MCF_HIGHEST_MTU;
+    for (int i = 0; i < f->t->link_count; i++)
+        if (mcf_link_in_lan(f->t, i, f->t->ifaces[iface].lan))
+            mtu = least_mtu(least_mtu(mtu, &f->links[i][0]), &f->links[i][1]);
+    return mtu;
 }
 
 static void handle_dhcp(mcf_fabric *f, int iface, const uint8_t *message, size_t n)
@@ -635,12 +672,7 @@ static void handle_dhcp(mcf_fabric *f, int iface, const uint8_t *message, size_t
             !memcmp(f->hosts[r->host_iface].mac, message + 28, 6))
             reserved = r->address;
     }
-    /* Everybody on a network must use the same size, so the smallest link decides. */
-    size_t mtu = MCF_HIGHEST_MTU;
-    for (int i = 0; i < f->t->link_count; i++)
-        if (mcf_link_in_lan(f->t, i, f->t->ifaces[iface].lan))
-            mtu = least_mtu(least_mtu(mtu, &f->links[i][0]), &f->links[i][1]);
-    f->dhcp[iface]->mtu = (unsigned)mtu;
+    f->dhcp[iface]->mtu = (unsigned)network_mtu(f, iface);
     size_t length = mcf_dhcp_handle(f->dhcp[iface], message, n, reserved, f->now, udp + 8, &to);
     if (!length)
         return;
@@ -888,6 +920,177 @@ static int let_in(mcf_fabric *f, int device, int iface, const uint8_t *p, size_t
     return verdict == MCF_ALLOW;
 }
 
+/* --- Router: IPv6 -------------------------------------------------------------- */
+
+static int own_address6(const mcf_fabric *f, int device, const mcf_ip6 *ip)
+{
+    for (int i = 0; i < f->t->iface_count; i++)
+        if (f->t->ifaces[i].device == device && f->t->ifaces[i].bits6 && mcf_ip6_same(&f->t->ifaces[i].address6, ip))
+            return 1;
+    return 0;
+}
+
+/* Sends a packet to a neighbor, or to the next router on its way. */
+static void send_on6(mcf_fabric *f, mcf_route6 way, const mcf_ip6 *dest, uint8_t *p, size_t n)
+{
+    send_to_neighbor6(f, way.iface, way.next < 0 ? dest : &f->t->ifaces[way.next].address6, p, n);
+}
+
+/* The way from a router to an address. A link-local one is on the network where it was seen. */
+static mcf_route6 find_way6(const mcf_fabric *f, int device, int iface, const mcf_ip6 *dest)
+{
+    return mcf_ip6_is_local(dest) ? (mcf_route6){iface, -1} : mcf_routing_find6(f->routing6, device, dest);
+}
+
+/* Tells the sender of p why it could not be delivered. 'at' is where the packet came in, or
+ * where its destination was looked for. 'mtu' matters only if it was too big. */
+static void send_error6(mcf_fabric *f, int device, int at, int type, int code, size_t mtu, const uint8_t *p, size_t n)
+{
+    router_state *r = f->routers[device];
+    const mcf_ip6 source = mcf_ip6_at(p + MCF_IP6_SOURCE), dest = mcf_ip6_at(p + MCF_IP6_DEST);
+    const mcf_route6 way = find_way6(f, device, at, &source);
+    int protocol = -1;
+    const size_t inner = mcf_ip6_inner(p, n, &protocol);
+    if (way.iface < 0 || mcf_ip6_is_none(&source) || source.b[0] == 0xFF || dest.b[0] == 0xFF || own_address6(f, device, &source))
+        return;
+    /* Never report an error about an error. */
+    if (inner && protocol == MCF_ICMP6 && (n <= inner || p[inner] < 128 || p[inner] == MCF_ND_REDIRECT))
+        return;
+    if (f->now / 1000 != r->error_second) {
+        r->error_second = f->now / 1000;
+        r->errors = 0;
+    }
+    if (r->errors++ >= ERRORS_PER_SECOND)
+        return;
+    /* As much of the packet as fits everywhere. */
+    enum { HEADERS = MCF_ETH + MCF_IP6_HEADER + 8, QUOTE = MCF_IP6_LOWEST_MTU - MCF_IP6_HEADER - 8 };
+    uint8_t e[HEADERS + QUOTE] = {0};
+    const size_t quote = n - MCF_ETH < QUOTE ? n - MCF_ETH : QUOTE;
+    e[HEADERS - 8] = (uint8_t)type;
+    e[HEADERS - 7] = (uint8_t)code;
+    mcf_put32(e + HEADERS - 4, (uint32_t)mtu);
+    memcpy(e + HEADERS, p + MCF_ETH, quote);
+    mcf_ip6_wrap(e, broadcast, broadcast, MCF_ICMP6, own_address6(f, device, &dest) ? &dest : &f->t->ifaces[way.iface].address6,
+                 &source, 8 + quote);
+    mcf_icmp6_sign(e, HEADERS + quote);
+    send_on6(f, way, &source, e, HEADERS + quote);
+}
+
+/* Routers do not split IPv6 packets. The sender does, once it is told what fits. */
+static void route6(mcf_fabric *f, int device, int from, uint8_t *p, size_t n)
+{
+    const mcf_ip6 dest = mcf_ip6_at(p + MCF_IP6_DEST);
+    if (p[MCF_IP6_HOPS] <= 1) {
+        send_error6(f, device, from, MCF_IP6_EXPIRED, 0, 0, p, n);
+        return;
+    }
+    const mcf_route6 way = mcf_routing_find6(f->routing6, device, &dest);
+    if (way.iface < 0) { /* also what is not in the lab, since IPv6 does not reach the internet */
+        send_error6(f, device, from, MCF_IP6_UNREACHABLE, 0, 0, p, n);
+        return;
+    }
+    const size_t mtu = least_mtu(MCF_HIGHEST_MTU, mcf_fabric_link(f, way.iface));
+    if (n - MCF_ETH > mtu) {
+        send_error6(f, device, from, MCF_IP6_TOO_BIG, 0, mtu, p, n);
+        return;
+    }
+    p[MCF_IP6_HOPS]--;
+    send_on6(f, way, &dest, p, n);
+}
+
+/* A packet for the router itself: it answers pings, and nothing else listens. */
+static void to_router6(mcf_fabric *f, int device, int iface, const mcf_ip6 *answer_from, uint8_t *p, size_t n)
+{
+    const mcf_ip6 source = mcf_ip6_at(p + MCF_IP6_SOURCE);
+    const size_t l4 = MCF_ETH + MCF_IP6_HEADER;
+    if (p[MCF_ETH + 6] == MCF_TCP || p[MCF_ETH + 6] == MCF_UDP) {
+        send_error6(f, device, iface, MCF_IP6_UNREACHABLE, 4, 0, p, n); /* connection refused */
+        return;
+    }
+    const mcf_route6 way = find_way6(f, device, iface, &source);
+    if (p[MCF_ETH + 6] != MCF_ICMP6 || n < l4 + 8 || p[l4] != MCF_IP6_PING || !mcf_icmp6_right(p, n) || way.iface < 0)
+        return;
+    p[l4] = MCF_IP6_PONG;
+    memcpy(p + MCF_IP6_SOURCE, answer_from->b, 16);
+    memcpy(p + MCF_IP6_DEST, source.b, 16);
+    p[MCF_IP6_HOPS] = 64;
+    mcf_icmp6_sign(p, n);
+    send_on6(f, way, &source, p, n);
+}
+
+/* Tells a network its prefix, from which computers make their own addresses, and that
+ * this router leads to the others. */
+static void announce(mcf_fabric *f, int iface, const uint8_t *to_mac, const mcf_ip6 *to)
+{
+    const mcf_iface *i = &f->t->ifaces[iface];
+    uint8_t p[MCF_ND_LARGEST];
+    leave(f, iface, p, mcf_nd_announce(p, i->mac, &i->address6, i->bits6, (unsigned)network_mtu(f, iface), to_mac, to));
+}
+
+/* Neighbors and routers finding each other. */
+static void hear_neighbor(mcf_fabric *f, int iface, const uint8_t *p, size_t n)
+{
+    const mcf_iface *i = &f->t->ifaces[iface];
+    const int type = p[MCF_ETH + MCF_IP6_HEADER];
+    const mcf_ip6 local = mcf_ip6_local(i->mac), source = mcf_ip6_at(p + MCF_IP6_SOURCE);
+    if (!mcf_nd_right(p, n) || type == MCF_ND_ROUTER)
+        return;
+    const mcf_ip6 about = type == MCF_ND_ROUTER_WANTED ? source : mcf_ip6_at(p + MCF_ETH + MCF_IP6_HEADER + 8);
+    const mcf_ip6 *who = type == MCF_ND_FOUND ? &about : &source;
+    const uint8_t *mac = mcf_nd_mac(p, n, type == MCF_ND_FOUND ? MCF_ND_TARGET_MAC : MCF_ND_MAC);
+    const int near = mcf_ip6_is_local(who) || mcf_ip6_near(who, &i->address6, i->bits6);
+    if (mac && near && !mcf_ip6_same(who, &local) && !mcf_ip6_same(who, &i->address6))
+        learn_neighbor6(f, iface, who, mac, type != MCF_ND_FOUND);
+    if (type == MCF_ND_ROUTER_WANTED) {
+        const int all = mcf_ip6_is_none(&source);
+        announce(f, iface, all ? NULL : p + 6, all ? NULL : &source);
+    } else if (type == MCF_ND_WANTED && (mcf_ip6_same(&about, &local) || mcf_ip6_same(&about, &i->address6))) {
+        uint8_t answer[MCF_ND_LARGEST];
+        leave(f, iface, answer, mcf_nd_answer(answer, i->mac, &about, p + 6, &source));
+    }
+}
+
+/* The firewall knows only IPv4 so far. A router with rules lets no IPv6 through, rather than
+ * all of it. */
+static int has_rules(const mcf_fabric *f, int device)
+{
+    mcf_rule_status rule;
+    uint64_t packets;
+    return mcf_firewall_rule(f->firewall, device, 1, &rule) || mcf_firewall_rest(f->firewall, device, &packets) != MCF_ALLOW;
+}
+
+static void router_frame6(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
+{
+    const mcf_iface *i = &f->t->ifaces[iface];
+    uint8_t p[MCF_ETH_MAX];
+    if (!i->bits6 || n > sizeof p || !(n = mcf_ip6_check(frame, n)))
+        return;
+    memcpy(p, frame, n);
+    const int for_me = !memcmp(frame, i->mac, 6), type = p[MCF_ETH + 6] == MCF_ICMP6 && n > MCF_ETH + MCF_IP6_HEADER ? p[MCF_ETH + MCF_IP6_HEADER] : 0;
+    const mcf_ip6 local = mcf_ip6_local(i->mac), source = mcf_ip6_at(p + MCF_IP6_SOURCE), dest = mcf_ip6_at(p + MCF_IP6_DEST);
+    if (source.b[0] == 0xFF)
+        return;
+    if (type >= MCF_ND_ROUTER_WANTED && type <= MCF_ND_REDIRECT) {
+        if (type != MCF_ND_REDIRECT)
+            hear_neighbor(f, iface, p, n);
+        return;
+    }
+    if (mcf_ip6_is_none(&source) || mcf_ip6_is_none(&dest) || mcf_ip6_same(&source, &local))
+        return;
+    const int own = own_address6(f, i->device, &dest) || mcf_ip6_same(&dest, &local);
+    const int everybody = mcf_ip6_same(&dest, &mcf_ip6_all_nodes) || mcf_ip6_same(&dest, &mcf_ip6_all_routers);
+    if (!everybody && (!for_me || dest.b[0] == 0xFF || (mcf_ip6_is_local(&dest) && !own)))
+        return;
+    if (has_rules(f, i->device))
+        send_error6(f, i->device, iface, MCF_IP6_UNREACHABLE, 1, 0, p, n);
+    else if (own || everybody)
+        to_router6(f, i->device, iface, everybody ? &local : &dest, p, n);
+    else if (mcf_ip6_is_local(&source))
+        send_error6(f, i->device, iface, MCF_IP6_UNREACHABLE, 2, 0, p, n); /* nobody could answer it there */
+    else
+        route6(f, i->device, iface, p, n);
+}
+
 static void router_frame(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
 {
     const mcf_iface *i = &f->t->ifaces[iface];
@@ -904,9 +1107,13 @@ static void router_frame(mcf_fabric *f, int iface, const uint8_t *frame, size_t 
         int request = mcf_get16(frame + 20) == 1;
         /* Remember everybody who speaks, so DHCP can avoid their addresses. */
         if (sender)
-            learn_neighbor(f, iface, sender, frame + 22, 1);
+            learn_neighbor(f, iface, sender, frame + 22);
         if (request && target == i->address)
             send_arp(f, iface, 2, frame + 22, sender);
+        return;
+    }
+    if (mcf_get16(frame + 12) == MCF_TYPE_IP6) {
+        router_frame6(f, iface, frame, n);
         return;
     }
     if (mcf_get16(frame + 12) != MCF_TYPE_IP || !(n = check_packet(frame, n)))
@@ -1050,6 +1257,11 @@ mcf_fabric *mcf_fabric_new(const mcf_topology *t, const mcf_fabric_callbacks *ca
     f->internet_dns = internet_dns;
     f->manual = t->routes;
     f->routing = mcf_routing_new(t, NULL, &f->manual);
+    int six = 0;
+    for (int i = 0; i < t->iface_count; i++)
+        six |= t->ifaces[i].bits6 != 0;
+    if (six && !(f->routing6 = mcf_routing_new6(t, NULL)))
+        goto fail;
     f->reroute_at = INT64_MAX;
     size_t regions = (size_t)t->region_count;
     f->paths = calloc(regions * regions + 1, sizeof *f->paths);
@@ -1115,6 +1327,7 @@ void mcf_fabric_free(mcf_fabric *f)
     mcf_relay_free(f->relay);
     mcf_firewall_free(f->firewall);
     mcf_routing_free(f->routing);
+    mcf_routing_free(f->routing6);
     free(f->paths);
     free(f);
 }
@@ -1200,11 +1413,16 @@ static void reroute(mcf_fabric *f)
 {
     const int64_t wait = (int64_t)f->t->reroute_ms * 1000000, at = f->reroute_at;
     f->reroute_at = f->changed_at + wait > at ? f->changed_at + wait : INT64_MAX;
-    mcf_routing *now = mcf_routing_new(f->t, f->cut, &f->manual);
-    if (!now)
-        return; /* no memory: the ways stay as they are */
+    mcf_routing *now = mcf_routing_new(f->t, f->cut, &f->manual), *now6 = f->routing6 ? mcf_routing_new6(f->t, f->cut) : NULL;
+    if (!now || (f->routing6 && !now6)) { /* no memory: the ways stay as they are */
+        mcf_routing_free(now);
+        mcf_routing_free(now6);
+        return;
+    }
     mcf_routing_free(f->routing);
+    mcf_routing_free(f->routing6);
     f->routing = now;
+    f->routing6 = now6;
     if (f->t->routing == MCF_MANUAL) /* they only noticed which of their links are cut */
         return;
     f->rerouted_at = at;
@@ -1253,6 +1471,7 @@ int mcf_fabric_is_on(const mcf_fabric *f, int device)
 void mcf_fabric_power(mcf_fabric *f, int device, int on, int64_t now)
 {
     f->off[device] = !on;
+    memset(f->announce_at, 0, sizeof f->announce_at); /* those that are on again say so soon */
     for (int d = 0; d < f->t->device_count; d++)
         if (!mcf_fabric_is_on(f, d))
             mcf_fabric_forget(f, d);
@@ -1306,6 +1525,13 @@ void mcf_fabric_tick(mcf_fabric *f, int64_t now_ns)
     int64_t now = f->now;
     mcf_traffic_tick(f->traffic, now_ns);
     mcf_relay_tick(f->relay, now_ns);
+    for (int i = 0; f->routing6 && i < f->t->iface_count; i++) {
+        const mcf_iface *x = &f->t->ifaces[i];
+        if (x->bits6 && x->link >= 0 && now >= f->announce_at[i] && mcf_fabric_is_on(f, x->device)) {
+            f->announce_at[i] = now + ANNOUNCE_MS;
+            announce(f, i, NULL, NULL);
+        }
+    }
     for (int d = 0; d < f->t->device_count; d++) {
         router_state *r = f->routers[d];
         for (int i = 0; r && i < NEIGHBORS; i++) {
@@ -1315,7 +1541,8 @@ void mcf_fabric_tick(mcf_fabric *f, int64_t now_ns)
             if (e->tries < ARP_TRIES) {
                 e->tries++;
                 e->time = now;
-                send_arp(f, e->iface, 1, broadcast, e->ip);
+                const mcf_ip6 ip = e->ip; /* the answer can change the table */
+                ask_for(f, e->iface, &ip);
                 continue;
             }
             /* Nobody answered: report "host unreachable" and forget it. */
@@ -1327,7 +1554,10 @@ void mcf_fabric_tick(mcf_fabric *f, int64_t now_ns)
             e->waiting = 0;
             e->used = 0;
             for (int k = 0; k < count; k++) {
-                send_error(f, d, iface, 3, 1, packets[k], lengths[k]);
+                if (mcf_get16(packets[k] + 12) == MCF_TYPE_IP6)
+                    send_error6(f, d, iface, MCF_IP6_UNREACHABLE, 3, 0, packets[k], lengths[k]);
+                else
+                    send_error(f, d, iface, 3, 1, packets[k], lengths[k]);
                 free(packets[k]);
             }
         }
@@ -1452,7 +1682,8 @@ static int compare_learned(const void *a, const void *b)
         return x->iface < y->iface ? -1 : 1;
     if (x->vlan != y->vlan)
         return x->vlan < y->vlan ? -1 : 1;
-    return x->ip != y->ip ? (x->ip < y->ip ? -1 : 1) : memcmp(x->mac, y->mac, 6);
+    const int order = memcmp(x->ip.b, y->ip.b, 16);
+    return order ? order : memcmp(x->mac, y->mac, 6);
 }
 
 int mcf_fabric_learned(const mcf_fabric *f, int device, mcf_learned out[MCF_MAX_LEARNED])
@@ -1493,7 +1724,8 @@ void mcf_fabric_forget(mcf_fabric *f, int device)
 
 int mcf_fabric_routes(const mcf_fabric *f, int device, mcf_route_entry *out)
 {
-    return mcf_routing_list(f->routing, device, out);
+    const int count = mcf_routing_list(f->routing, device, out);
+    return count + (f->routing6 ? mcf_routing_list6(f->routing6, device, out + count) : 0);
 }
 
 const mcf_manual_routes *mcf_fabric_manual(const mcf_fabric *f) { return &f->manual; }

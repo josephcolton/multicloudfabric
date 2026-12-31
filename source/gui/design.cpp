@@ -108,6 +108,8 @@ Design Design::read(const QString &text, const mcf_topology &t)
                     i.nat = true;
                 else if (setting.startsWith("address="))
                     i.address = value;
+                else if (setting.startsWith("address6="))
+                    i.address6 = value;
                 else if (setting.startsWith("dhcp="))
                     i.dhcp = value == "server";
                 else if (setting.startsWith("range="))
@@ -206,6 +208,8 @@ QByteArray Design::text() const
                 const bool bare = onlyVlans(d, i);
                 if ((gateway(d.type) || d.type == MCF_TEST) && !bare)
                     section += i.nat && !region ? QString() : "|address=" + i.address;
+                if (d.type == MCF_ROUTER && !i.nat && !bare && !i.address6.isEmpty())
+                    section += "|address6=" + i.address6;
                 if (i.dhcp && !bare)
                     section += "|dhcp=server";
                 for (const auto &[name, value] : {std::pair("range", i.range), {"mac", i.mac}, {"gateway", i.gateway}})
@@ -809,6 +813,149 @@ void Design::setAddress(const End &router, const QString &address)
         i->address = address;
         settle(router);
     }
+}
+
+/* --- IPv6 addresses ------------------------------------------------------------------ */
+
+static bool readAddress6(const QString &text, mcf_ip6 *ip, int *bits)
+{
+    return mcf_ip6_read_prefix(text.toLatin1().constData(), ip, bits) && *bits >= 16 && *bits <= 126;
+}
+
+static QString address6Text(const mcf_ip6 &ip, int bits)
+{
+    char text[MCF_IP6_TEXT];
+    mcf_ip6_format(text, &ip);
+    return QString("%1/%2").arg(text).arg(bits);
+}
+
+QList<Design::End> Design::withAddress() const
+{
+    QList<End> all;
+    for (const Device &d : devices)
+        for (const Iface &i : d.type == MCF_ROUTER ? d.ifaces : QList<Iface>())
+            if (!i.nat && !i.address.isEmpty())
+                all.append({d.id, i.name});
+    return all;
+}
+
+bool Design::hasIpv6() const
+{
+    const QList<End> all = withAddress();
+    return std::any_of(all.cbegin(), all.cend(), [this](const End &e) { return !iface(e)->address6.isEmpty(); });
+}
+
+/* Gives the other routers on a network the prefix of this one. They keep the rest of their address
+ * if they can. */
+void Design::join6(const End &reference, const QList<End> &wanting)
+{
+    mcf_ip6 net, ip;
+    int bits, own;
+    if (!readAddress6(iface(reference)->address6, &ip, &bits))
+        return;
+    net = mcf_ip6_network(&ip, bits);
+    QList<QByteArray> taken{QByteArray(reinterpret_cast<const char *>(ip.b), 16)};
+    const QList<End> all = lan(reference), routers = withAddress();
+    for (const End &end : all) {
+        if (end == reference || !routers.contains(end) || (iface(end)->address6.isEmpty() && !wanting.contains(end)))
+            continue;
+        const auto fits = [&] { return !mcf_ip6_same(&ip, &net) && !taken.contains(QByteArray(reinterpret_cast<const char *>(ip.b), 16)); };
+        const bool had = readAddress6(iface(end)->address6, &ip, &own);
+        for (int k = 0; had && k < 128; k++)
+            if (k < bits)
+                ip.b[k / 8] = uint8_t((ip.b[k / 8] & ~(0x80 >> k % 8)) | (net.b[k / 8] & (0x80 >> k % 8)));
+        for (int n = 1; !had || !fits(); n++) {
+            ip = net;
+            ip.b[15] = uint8_t(ip.b[15] | (n & 0xFF));
+            if (fits() || n == 255)
+                break;
+        }
+        taken.append(QByteArray(reinterpret_cast<const char *>(ip.b), 16));
+        iface(end)->address6 = address6Text(ip, bits);
+    }
+}
+
+/* Makes every network have one prefix, which no other has. Those 'wanting' an address get one. */
+void Design::settle6(const QList<End> &wanting)
+{
+    struct Prefix { mcf_ip6 ip; int bits; };
+    QList<Prefix> used;
+    QList<End> done;
+    const auto isFree = [&](const mcf_ip6 &ip, int bits) {
+        return std::none_of(used.cbegin(), used.cend(), [&](const Prefix &x) { return mcf_ip6_near(&x.ip, &ip, qMin(x.bits, bits)); });
+    };
+    const QList<End> routers = withAddress();
+    QList<End> later; /* these need a new prefix, once it is known which ones are used */
+    for (const End &end : routers) {
+        if (done.contains(end))
+            continue;
+        const QList<End> all = lan(end);
+        done += all;
+        End reference, wants;
+        mcf_ip6 ip;
+        int bits;
+        for (const End &e : all) {
+            if (!routers.contains(e))
+                continue;
+            if (!reference.device && readAddress6(iface(e)->address6, &ip, &bits) && isFree(ip, bits))
+                reference = e;
+            if (!wants.device && (wanting.contains(e) || !iface(e)->address6.isEmpty()))
+                wants = e;
+        }
+        if (reference.device) {
+            readAddress6(iface(reference)->address6, &ip, &bits);
+            used.append({ip, bits});
+            join6(reference, wanting);
+        } else if (wants.device) {
+            later.append(wants);
+        }
+    }
+    for (const End &end : std::as_const(later))
+        for (int n = 1; n < 0x10000; n++) {
+            const mcf_ip6 ip = {{0xFD, 0, uint8_t(n >> 8), uint8_t(n), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}};
+            if (!isFree(ip, 64))
+                continue;
+            used.append({ip, 64});
+            iface(end)->address6 = address6Text(ip, 64);
+            join6(end, wanting);
+            break;
+        }
+}
+
+void Design::setIpv6(bool on)
+{
+    const QList<End> all = withAddress();
+    if (on)
+        settle6(all);
+    for (const End &end : on ? QList<End>() : all)
+        iface(end)->address6.clear();
+}
+
+void Design::setAddress6(const End &router, const QString &address)
+{
+    if (Iface *i = iface(router)) {
+        i->address6 = address;
+        join6(router, {});
+    }
+}
+
+void Design::tidyIpv6(const Design &before)
+{
+    const QList<End> was = before.withAddress(), is = withAddress();
+    const auto cables = [](const Design &d) {
+        QStringList all;
+        for (const Link &l : d.links)
+            all.append(QString("%1.%2 %3.%4 %5").arg(l.end[0].device).arg(l.end[0].iface).arg(l.end[1].device).arg(l.end[1].iface, l.vlans()));
+        return all;
+    };
+    if (!before.hasIpv6() || (was == is && cables(before) == cables(*this)))
+        return;
+    const bool all = std::none_of(was.cbegin(), was.cend(), [&](const End &e) { return before.iface(e)->address6.isEmpty(); });
+    QList<End> wanting;
+    for (const End &e : is)
+        if (all && !was.contains(e))
+            wanting.append(e);
+    settle6(wanting);
 }
 
 void Design::setDhcp(const End &router, bool on)

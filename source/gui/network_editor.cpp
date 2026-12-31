@@ -465,6 +465,7 @@ void NetworkEditor::change(const std::function<void(Design &)> &how)
 {
     Design before = design;
     how(design);
+    design.tidyIpv6(before);
     design.tidyEvents();
     design.tidyRoutes();
     design.tidyRules();
@@ -615,7 +616,7 @@ static QLineEdit *textField(const QString &text, const char *name, const char *a
     return field;
 }
 
-static const char *const anyText = "[^|#\\r\\n]*", *const addressText_ = "[0-9./]*", *const nameText = "[A-Za-z0-9._-]*";
+static const char *const anyText = "[^|#\\r\\n]*", *const addressText_ = "[0-9./]*", *const address6Text_ = "[0-9A-Fa-f:/]*", *const nameText = "[A-Za-z0-9._-]*";
 
 static QLabel *heading(const QString &text)
 {
@@ -764,6 +765,15 @@ QWidget *NetworkEditor::networkPanel()
         }
         form->addRow(row);
     }
+    auto *ipv6 = new QCheckBox(tr("Use IPv6 too"));
+    ipv6->setObjectName("ipv6");
+    ipv6->setChecked(design.hasIpv6());
+    ipv6->setEnabled(ipv6->isChecked() || std::any_of(design.devices.cbegin(), design.devices.cend(), [](const Design::Device &d) {
+        return d.type == MCF_ROUTER && std::any_of(d.ifaces.cbegin(), d.ifaces.cend(), [](const Design::Iface &i) { return !i.nat; }); }));
+    ipv6->setToolTip(tr("Gives every router IPv6 addresses beside the others, for traffic inside this network. "
+                        "Virtual machines then get theirs by themselves."));
+    connect(ipv6, &QCheckBox::clicked, this, [this](bool on) { change([on](Design &d) { d.setIpv6(on); }); }, Qt::QueuedConnection);
+    form->addRow(ipv6);
     auto *reroute = new QDoubleSpinBox;
     reroute->setObjectName("reroute");
     reroute->setDecimals(1);
@@ -887,6 +897,14 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
                         x.iface(end)->address = text;
                 });
             }));
+        }
+        if (d.type == MCF_ROUTER && design.hasIpv6()) {
+            auto *address6 = textField(i->address6, qPrintable("address6-" + i->name), address6Text_, 43, [=, this](const QString &text) {
+                change([&](Design &x) { x.setAddress6(end, text); });
+            });
+            address6->setPlaceholderText(tr("none"));
+            address6->setToolTip(tr("Like fd00:1::1/64. With 64 bits, virtual machines there get an IPv6 address by themselves."));
+            box->form->addRow(tr("IPv6 address:"), address6);
         }
         if (d.type == MCF_ROUTER) {
             auto *dhcp = new QCheckBox(tr("Give out addresses (DHCP)"));

@@ -24,6 +24,9 @@ typedef struct {
 /* cut: for each link, whether nothing can pass; or NULL if all are whole. 'manual' can be
  * changed later, which has an effect at once. */
 mcf_routing *mcf_routing_new(const mcf_topology *t, const uint8_t *cut, const mcf_manual_routes *manual);
+/* The same for IPv6, among the interfaces that have such an address. With routing=manual,
+ * routers know only their own networks. */
+mcf_routing *mcf_routing_new6(const mcf_topology *t, const uint8_t *cut);
 void mcf_routing_free(mcf_routing *r);
 /* The way from a router, backbone or test host to an address in the lab. */
 mcf_route mcf_routing_find(const mcf_routing *r, int device, uint32_t ip);
@@ -44,10 +47,20 @@ typedef struct {
     int direct;             /* it is on this network, so there is no next router */
     int hops;               /* routers after this one, or -1 if it cannot know */
     uint64_t delay_us, bandwidth_bps; /* if routes are chosen by it; 0 bandwidth is unlimited */
+    mcf_ip6 network6, via6; /* these count instead if bits6 is not 0 */
+    int bits6;
     int manual, unusable; /* somebody has set it; and its interface is cut off, so it does not count */
 } mcf_route_entry;
-enum { MCF_ROUTE_ROWS = MCF_MAX_IFACES + MCF_MAX_ROUTES + 1 };
+enum { MCF_ROUTE_ROWS = 2 * MCF_MAX_IFACES + MCF_MAX_ROUTES + 1 };
 /* Lists where a device sends packets, up to that many rows. */
 int mcf_routing_list(const mcf_routing *r, int device, mcf_route_entry *out);
+
+/* These need routes from mcf_routing_new6. */
+typedef struct {
+    int iface; /* where to send the packet, or -1 if there is no way */
+    int next;  /* the next router's interface, or -1 if the destination is on this network */
+} mcf_route6;
+mcf_route6 mcf_routing_find6(const mcf_routing *r, int device, const mcf_ip6 *ip);
+int mcf_routing_list6(const mcf_routing *r, int device, mcf_route_entry *out);
 
 #endif

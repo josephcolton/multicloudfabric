@@ -69,7 +69,7 @@ static const char net_usage[] =
     "  net trace NETWORK FROM TARGET\n"
     "                              show the routers on the way, like traceroute\n"
     "  net routes NETWORK DEVICE   show the routing table of a router or test host\n"
-    "  net arp NETWORK DEVICE      show its ARP table: the MAC address of each neighbor\n"
+    "  net arp NETWORK DEVICE      show the MAC address of each neighbor: its ARP table, and the same for IPv6\n"
     "  net macs NETWORK SWITCH     show which MAC addresses are at each port of a switch\n"
     "  net power NETWORK DEVICE on|off\n"
     "                              turn a router, switch, test host, or a cloud or region off,\n"
@@ -1168,7 +1168,7 @@ static void print_learned(void *context, char *line)
     if (!strncmp(line, "table|", 6)) {
         int arp = !strcmp(line + 6, "arp");
         if (arp)
-            printf("%-16s ", "ADDRESS");
+            printf("%-26s ", "ADDRESS");
         else if (!strcmp(line + 6, "vlan"))
             printf("%-5s ", "VLAN");
         printf("%-18s %-10s %7s  %s\n", "MAC", arp ? "INTERFACE" : "PORT", "AGE", "DEVICE");
@@ -1177,7 +1177,7 @@ static void print_learned(void *context, char *line)
     if (!split(line, p, 6))
         return;
     if (!strcmp(p[0], "arp"))
-        printf("%-16s ", p[1]);
+        printf("%-26s ", p[1]);
     else if (strcmp(p[1], "-") != 0)
         printf("%-5s ", p[1]);
     printf("%-18s %-10s %5s s  %s\n", strcmp(p[2], "-") != 0 ? p[2] : "(asking)", p[3], p[4], p[5]);
@@ -1208,6 +1208,11 @@ static int check_topology(const char *file)
         if (x->address) {
             mcf_format_ip(ip, x->address);
             printf("  %s%s", ip, x->dhcp ? " (DHCP server)" : "");
+        }
+        if (x->bits6) {
+            char ip6[MCF_IP6_TEXT];
+            mcf_ip6_format(ip6, &x->address6);
+            printf("  %s/%d", ip6, x->bits6);
         }
         if (x->nat)
             printf("  internet access");

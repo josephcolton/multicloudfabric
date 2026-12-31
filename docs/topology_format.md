@@ -37,6 +37,7 @@ Router interface settings:
 | Setting | Meaning |
 |---|---|
 | `address=192.168.0.1/24` | The interface address, which also defines the LAN's subnet. |
+| `address6=fd00:1::1/64` | An IPv6 address beside the other one. See [IPv6](#ipv6). Default: none. |
 | `dhcp=server` or `dhcp=off` | Whether the router runs DHCP on this LAN. Default: `off`. |
 | `range=first-last` | Addresses DHCP may hand out. Default: the upper half of the subnet. |
 | `nat` | Internet access through the computer's own connection. Not linked to another device. |
@@ -51,6 +52,33 @@ On a switch, `intX` means "as many ports as needed". Each use in `[links]` creat
 A router interface such as `int1.10` is VLAN 10 on the cable of `int1`. See [VLANs](#vlans).
 
 Hosts have no address settings, because addressing is configured inside the VM's operating system.
+
+### IPv6
+
+IPv6 is off unless a router interface has `address6=`. Then it works beside IPv4, for traffic inside the network:
+
+```text
+[routers]
+r1|Router 1
+-iface|int1|address=10.0.1.1/24|address6=fd00:1::1/64|dhcp=server
+-iface|int2|address=10.0.12.1/30|address6=fd00:12::1/64
+```
+
+- Virtual machines make their own IPv6 addresses from the prefix that the router announces (SLAAC). This needs a prefix of 64 bits and no other setting, also without DHCP. With another prefix, from 16 to 126 bits, set the addresses in the VMs by hand.
+- Use addresses that begin with `fd`, which are private, unless you have a reason to use others. Public ones, such as `2001:db8::`, also work.
+- Every router on a network needs the same prefix there, and every network its own.
+- Routers find the ways to IPv6 networks as they do for IPv4, by the same `routing=`, and take others when something fails. Only interfaces with an IPv6 address count, so both ends of a link between routers need one.
+- Links need an MTU of at least 1280. Routers do not split IPv6 packets. They tell the sender what fits.
+
+Not possible yet:
+
+- The internet over IPv6. A VM that tries gets "no route" at once, and then uses IPv4.
+- IPv6 addresses for test hosts and regions of clouds, and MCFabric's own ping and traceroute to IPv6 addresses. Use `ping` and `traceroute` in the VMs.
+- IPv6 routes with `routing=manual`. There, a router knows only the IPv6 networks that it is on.
+- IPv6 in firewall rules. A router that has any rules, or `-otherwise` with something other than `allow`, lets no IPv6 through, so that nothing passes unseen.
+- [Egress costs](#egress) for IPv6 traffic, which is not counted.
+
+A switch passes on IPv6 in any case, so VMs on the same switch can always reach each other with their link-local addresses.
 
 ### `[test-hosts]`
 

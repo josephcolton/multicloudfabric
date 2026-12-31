@@ -439,7 +439,7 @@ static void find_owner(char *out, size_t size, const uint8_t mac[6])
 static const char *say_learned(const char *name, int arp)
 {
     static mcf_learned table[MCF_MAX_LEARNED];
-    char line[256], ip[16], mac[18], vlan[16], owner[MCF_DEVICE_NAME + MCF_IFACE_NAME + 1];
+    char line[256], ip[MCF_IP6_TEXT], mac[18], vlan[16], owner[MCF_DEVICE_NAME + MCF_IFACE_NAME + 1];
     int device = find_device(name);
     if (device < 0)
         return "there is no device of that name";
@@ -456,7 +456,11 @@ static const char *say_learned(const char *name, int arp)
         const uint8_t *m = e->mac;
         snprintf(mac, sizeof mac, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
         find_owner(owner, sizeof owner, m);
-        mcf_format_ip(ip, e->ip);
+        uint32_t old;
+        if (mcf_ip6_is_ip(&e->ip, &old))
+            mcf_format_ip(ip, old);
+        else
+            mcf_ip6_format(ip, &e->ip);
         snprintf(vlan, sizeof vlan, e->vlan ? "%d" : "-", e->vlan);
         snprintf(line, sizeof line, "%s|%s|%s|%s|%" PRId64 "|%s\n", arp ? "arp" : "mac", arp ? ip : vlan,
                  e->known ? mac : "-", topology->ifaces[e->iface].name, e->age_ms / 1000, e->known ? owner : "-");
@@ -469,7 +473,7 @@ static const char *say_learned(const char *name, int arp)
 static const char *say_routes(const char *name)
 {
     static mcf_route_entry table[MCF_ROUTE_ROWS];
-    char line[256], network[16], via[16], hops[16], measure[40];
+    char line[256], network[MCF_IP6_TEXT], via[MCF_IP6_TEXT], hops[16], measure[40];
     int device = find_device(name), mode = topology->routing;
     if (device < 0)
         return "there is no device of that name";
@@ -485,8 +489,14 @@ static const char *say_routes(const char *name)
         int bits = 0;
         for (uint32_t m = e->mask; m; m <<= 1)
             bits++;
-        mcf_format_ip(network, e->network);
-        mcf_format_ip(via, e->way.via);
+        if (e->bits6) {
+            bits = e->bits6;
+            mcf_ip6_format(network, &e->network6);
+            mcf_ip6_format(via, &e->via6);
+        } else {
+            mcf_format_ip(network, e->network);
+            mcf_format_ip(via, e->way.via);
+        }
         snprintf(hops, sizeof hops, e->hops < 0 ? "-" : "%d", e->hops);
         if (mode == MCF_MANUAL)
             snprintf(measure, sizeof measure, e->unusable ? "unusable" : e->manual ? "manual" : "-");
