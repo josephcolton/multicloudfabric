@@ -31,6 +31,8 @@ typedef struct {
     void (*captured)(void *context, int iface, const uint8_t *frame, size_t length, int64_t now);
 } mcf_fabric_callbacks;
 
+/* A computer has a link-local IPv6 address, one for each prefix, and often others that change daily. */
+enum { MCF_OWN_ADDRESSES = 8 };
 typedef struct {
     int has_mac;
     uint8_t mac[6]; /* last seen from this host */
@@ -40,6 +42,7 @@ typedef struct {
     uint32_t own_ip;
     uint8_t own_mac[6];
     mcf_ip6 ip6; /* what it answers for by itself, other than link-local ones; or :: */
+    mcf_ip6 own6[MCF_OWN_ADDRESSES]; /* all that it uses, the latest first, then :: */
     uint64_t frames_in, frames_out; /* from and to the host */
 } mcf_host_status;
 

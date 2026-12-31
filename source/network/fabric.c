@@ -1036,6 +1036,7 @@ static void send_tcp6(mcf_fabric *f, int device, const mcf_ip6 *source, int ttl,
     mcf_ip6_wrap(p, broadcast, broadcast, MCF_TCP, source, &f->probe_to6, length);
     mcf_put16(tcp + 16, mcf_checksum(mcf_sum((uint32_t)(MCF_TCP + length), p + MCF_IP6_SOURCE, 32 + length)));
     p[MCF_IP6_HOPS] = (uint8_t)(ttl + 1); /* routing it lowers this */
+    mcf_firewall_sent(f->firewall, device, p, MCF_ETH + MCF_IP6_HEADER + length, f->now);
     route6(f, device, -1, p, MCF_ETH + MCF_IP6_HEADER + length);
 }
 
@@ -1120,13 +1121,15 @@ static void hear_neighbor(mcf_fabric *f, int iface, const uint8_t *p, size_t n)
     }
 }
 
-/* The firewall knows only IPv4 so far. A router with rules lets no IPv6 through, rather than
- * all of it. */
-static int has_rules(const mcf_fabric *f, int device)
+/* As let_in(). Neighbors and routers can always find each other. */
+static int let_in6(mcf_fabric *f, int device, int iface, const uint8_t *p, size_t n)
 {
-    mcf_rule_status rule;
-    uint64_t packets;
-    return mcf_firewall_rule(f->firewall, device, 1, &rule) || mcf_firewall_rest(f->firewall, device, &packets) != MCF_ALLOW;
+    if (f->t->devices[device].type != MCF_ROUTER)
+        return 1;
+    const mcf_verdict verdict = mcf_firewall_judge(f->firewall, device, p, n, f->now);
+    if (verdict == MCF_REJECT)
+        send_error6(f, device, iface, MCF_IP6_UNREACHABLE, 1, 0, p, n);
+    return verdict == MCF_ALLOW;
 }
 
 static void router_frame6(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
@@ -1151,9 +1154,9 @@ static void router_frame6(mcf_fabric *f, int iface, const uint8_t *frame, size_t
     const int everybody = mcf_ip6_same(&dest, &mcf_ip6_all_nodes) || (mcf_ip6_same(&dest, &mcf_ip6_all_routers) && !is_test(f, i->device));
     if (!everybody && (!for_me || dest.b[0] == 0xFF || (mcf_ip6_is_local(&dest) && !own)))
         return;
-    if (has_rules(f, i->device))
-        send_error6(f, i->device, iface, MCF_IP6_UNREACHABLE, 1, 0, p, n);
-    else if (own || everybody)
+    if (!let_in6(f, i->device, iface, p, n))
+        return;
+    if (own || everybody)
         to_router6(f, i->device, iface, everybody ? &local : &dest, p, n);
     else if (is_test(f, i->device))
         return; /* it passes nothing on */
@@ -1320,8 +1323,37 @@ mcf_relay *mcf_fabric_relay(mcf_fabric *f) { return f->relay; }
 mcf_book *mcf_fabric_egress(mcf_fabric *f) { return f->egress; }
 mcf_firewall *mcf_fabric_firewall(mcf_fabric *f) { return f->firewall; }
 
-_Static_assert((int)MCF_RULE_ADDRESSES == (int)MCF_EGRESS_ADDRESSES, "find_all is for both");
-static int in_lab(void *context, uint32_t ip) { return mcf_routing_known(((const mcf_fabric *)context)->routing, ip); }
+/* The same for firewall rules, with IPv6. */
+static int find_both(void *context, const char *name, mcf_ip6 out[MCF_RULE_ADDRESSES])
+{
+    const mcf_fabric *f = context;
+    const mcf_topology *t = f->t;
+    const int one = mcf_topology_find(t, name);
+    uint32_t four[MCF_EGRESS_ADDRESSES];
+    int count = find_all(context, name, four);
+    for (int i = 0; i < count; i++)
+        out[i] = mcf_ip6_from_ip(four[i]);
+    for (int i = one < 0 ? 0 : one; i < (one < 0 ? t->iface_count : one + 1) && count + MCF_OWN_ADDRESSES <= MCF_RULE_ADDRESSES; i++) {
+        const mcf_iface *x = &t->ifaces[i];
+        if (one < 0 && strcmp(t->devices[x->device].name, name) != 0)
+            continue;
+        if (x->bits6) {
+            out[count++] = x->address6;
+            out[count++] = mcf_ip6_local(x->mac);
+        }
+        for (int k = 0; k < MCF_OWN_ADDRESSES && !mcf_ip6_is_none(&f->hosts[i].own6[k]); k++)
+            out[count++] = f->hosts[i].own6[k];
+    }
+    return count;
+}
+
+static int in_lab(void *context, const mcf_ip6 *ip)
+{
+    const mcf_fabric *f = context;
+    uint32_t four;
+    return mcf_ip6_is_ip(ip, &four) ? mcf_routing_known(f->routing, four) :
+           mcf_ip6_is_local(ip) || ip->b[0] == 0xFF || mcf_routing_known6(f->routing, ip);
+}
 
 mcf_traffic *mcf_fabric_traffic(mcf_fabric *f, int64_t now)
 {
@@ -1353,7 +1385,7 @@ mcf_fabric *mcf_fabric_new(const mcf_topology *t, const mcf_fabric_callbacks *ca
     f->traffic = mcf_traffic_new(t, &(mcf_traffic_callbacks){send_traffic, find_for_traffic, f}, 0);
     f->egress = mcf_book_new(t, find_all, f);
     f->relay = mcf_relay_new(t, find_for_traffic, f);
-    f->firewall = mcf_firewall_new(t, &(mcf_firewall_callbacks){find_all, in_lab, f});
+    f->firewall = mcf_firewall_new(t, &(mcf_firewall_callbacks){find_both, in_lab, f});
     if (!f->paths || !f->routing || !f->traffic || !f->egress || !f->relay || !f->firewall)
         goto fail;
     for (size_t a = 0; a < regions; a++)
@@ -1417,6 +1449,49 @@ void mcf_fabric_free(mcf_fabric *f)
     free(f);
 }
 
+/* Whether this address would be that of a host on the network of 'iface', and nobody else has it. */
+static int could_have6(const mcf_fabric *f, int iface, const mcf_ip6 *ip)
+{
+    const mcf_topology *t = f->t;
+    int near = mcf_ip6_is_local(ip);
+    for (int i = 0; i < t->iface_count; i++) {
+        const mcf_iface *x = &t->ifaces[i];
+        if (x->lan != t->ifaces[iface].lan || i == iface)
+            continue;
+        if (x->bits6) {
+            const mcf_ip6 local = mcf_ip6_local(x->mac);
+            if (mcf_ip6_same(&x->address6, ip) || mcf_ip6_same(&local, ip))
+                return 0;
+            near |= mcf_ip6_near(&x->address6, ip, x->bits6);
+        }
+        for (int k = 0; k < MCF_OWN_ADDRESSES; k++)
+            if (mcf_ip6_same(&f->hosts[i].own6[k], ip))
+                return 0;
+    }
+    return near;
+}
+
+/* Learns the IPv6 addresses of a host, so that firewall rules with its name can find them. Before it uses one,
+ * it asks whether somebody else has it (RFC 4862), so even its first packet from there is known. */
+static void learn_own6(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
+{
+    mcf_ip6 *own = f->hosts[iface].own6, ip = mcf_ip6_at(frame + MCF_IP6_SOURCE);
+    if (mcf_ip6_is_none(&ip) && n >= MCF_ETH + MCF_IP6_HEADER + 24 && frame[MCF_ETH + 6] == MCF_ICMP6 && frame[MCF_ETH + MCF_IP6_HEADER] == MCF_ND_WANTED)
+        ip = mcf_ip6_at(frame + MCF_ETH + MCF_IP6_HEADER + 8);
+    if (mcf_ip6_is_none(&ip) || ip.b[0] == 0xFF || mcf_ip6_same(&own[0], &ip))
+        return;
+    int at = 0;
+    while (at < MCF_OWN_ADDRESSES - 1 && !mcf_ip6_same(&own[at], &ip))
+        at++;
+    const int fresh = !mcf_ip6_same(&own[at], &ip);
+    if (fresh && !could_have6(f, iface, &ip)) /* it passes on what others send */
+        return;
+    memmove(own + 1, own, (size_t)at * sizeof *own);
+    own[0] = ip;
+    if (fresh)
+        mcf_firewall_refresh(f->firewall);
+}
+
 void mcf_fabric_from_host(mcf_fabric *f, int iface, const uint8_t *frame, size_t n, int64_t now)
 {
     mcf_host_status *h = &f->hosts[iface];
@@ -1434,6 +1509,7 @@ void mcf_fabric_from_host(mcf_fabric *f, int iface, const uint8_t *frame, size_t
         if (memcmp(h->mac, frame + 6, 6) != 0) {
             h->ip = 0;
             memset(&h->ip6, 0, sizeof h->ip6);
+            memset(h->own6, 0, sizeof h->own6);
         }
         memcpy(h->mac, frame + 6, 6);
         h->has_mac = 1;
@@ -1462,6 +1538,8 @@ void mcf_fabric_from_host(mcf_fabric *f, int iface, const uint8_t *frame, size_t
         if (!mcf_ip6_is_none(&own) && !mcf_ip6_is_local(&own) && own.b[0] != 0xFF)
             h->ip6 = own;
     }
+    if (mcf_get16(frame + 12) == MCF_TYPE_IP6 && mcf_ip6_check(frame, n))
+        learn_own6(f, iface, frame, n);
     leave(f, iface, frame, n);
 }
 
@@ -1737,6 +1815,7 @@ void mcf_fabric_probe6(mcf_fabric *f, int device, const mcf_ip6 *dest, int ttl, 
     mcf_ip6_wrap(p, broadcast, broadcast, MCF_ICMP6, source, dest, 8 + PROBE_DATA);
     mcf_icmp6_sign(p, sizeof p);
     p[MCF_IP6_HOPS] = (uint8_t)(ttl + 1); /* routing it lowers this */
+    mcf_firewall_sent(f->firewall, device, p, sizeof p, f->now);
     route6(f, device, -1, p, sizeof p);
 }
 
@@ -1747,6 +1826,7 @@ void mcf_fabric_unplugged(mcf_fabric *f, int iface)
     f->hosts[iface].has_mac = 0;
     f->hosts[iface].ip = f->hosts[iface].own_ip = 0;
     memset(&f->hosts[iface].ip6, 0, sizeof f->hosts[iface].ip6);
+    memset(f->hosts[iface].own6, 0, sizeof f->hosts[iface].own6);
 }
 
 /* The interface of a router, test host or region whose network has this address,

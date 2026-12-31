@@ -130,7 +130,7 @@ extern const char *const mcf_verdict_names[MCF_VERDICTS]; /* as in files */
 typedef struct {
     int router;
     mcf_verdict verdict;
-    char from[MCF_DEVICE_NAME + MCF_IFACE_NAME], to[MCF_DEVICE_NAME + MCF_IFACE_NAME]; /* a device, interface, address, subnet, "internet" or "any" */
+    char from[MCF_DEVICE_NAME + MCF_IFACE_NAME], to[MCF_DEVICE_NAME + MCF_IFACE_NAME]; /* a device, interface, address or subnet of either kind, "internet" or "any" */
     int protocol;         /* its number, or 0 for all */
     unsigned first, last; /* the ports it goes to, or 0 for all */
 } mcf_rule;
@@ -227,6 +227,7 @@ int mcf_topology_toward6(const mcf_topology *t, int device, const mcf_ip6 *ip);
 void mcf_format_subnet(char out[24], uint32_t network, uint32_t mask); /* such as "10.0.2.0/24", or "default" */
 int mcf_price_read(const char *s, double *price); /* such as "0.09" */
 int mcf_read_subnet(const char *s, uint32_t *network, uint32_t *mask); /* such as "10.0.0.0/8", or one address */
+int mcf_read_subnet6(const char *s, mcf_ip6 *network, int *bits); /* such as "fd00:1::/64", or one address */
 /* The same for fields such as "udp", "5001". */
 const char *mcf_listener_read(mcf_listener *l, char **field, int count);
 int mcf_is_router(const mcf_topology *t, int device); /* a router or backbone */

@@ -635,10 +635,10 @@ void Design::tidyRoutes()
 
 Design::Place Design::place(const QString &name) const
 {
-    Place p{flow({QString(), name}), {}};
+    Place p{flow({QString(), name}), {}, name.contains(':')};
     for (const Device &d : p.device.to ? QList<Device>() : devices)
         for (const Iface &i : d.type == MCF_ROUTER ? d.ifaces : QList<Iface>())
-            if (!p.network.device && !i.nat && subnetOf(i.address) == name)
+            if (!p.network.device && !i.nat && subnetOf(addressFor(i, p.six)) == name)
                 p.network = {d.id, i.name};
     return p;
 }
@@ -646,7 +646,7 @@ Design::Place Design::place(const QString &name) const
 QString Design::placeName(const Place &p) const
 {
     const Iface *i = iface(p.network);
-    const QString subnet = i ? subnetOf(i->address) : QString();
+    const QString subnet = i ? subnetOf(addressFor(*i, p.six)) : QString();
     return subnet.isEmpty() ? flowWords(p.device)[1] : subnet;
 }
 

@@ -88,6 +88,7 @@ public:
     struct Place {
         Flow device;  /* only its second word counts */
         End network;  /* a router's interface on it, whose present address is used instead; or none */
+        bool six = false; /* its IPv6 address */
     };
     struct Rule {
         int router = 0;

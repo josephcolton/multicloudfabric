@@ -1613,6 +1613,15 @@ int mcf_read_subnet(const char *s, uint32_t *network, uint32_t *mask)
     return 1;
 }
 
+int mcf_read_subnet6(const char *s, mcf_ip6 *network, int *bits)
+{
+    *bits = 128;
+    if (!(strchr(s, '/') ? mcf_ip6_read_prefix(s, network, bits) : mcf_ip6_read(s, network)))
+        return 0;
+    *network = mcf_ip6_network(network, *bits);
+    return 1;
+}
+
 /* --- Manual routes ---------------------------------------------------------- */
 
 int mcf_topology_toward(const mcf_topology *t, int device, uint32_t ip)
@@ -1643,13 +1652,8 @@ int mcf_route_read_network(const char *s, mcf_manual_route *r)
     memset(&r->network6, 0, sizeof r->network6);
     if (!r->six)
         return !strcmp(s, "default") || (mcf_read_subnet(s, &r->network, &r->mask) && r->network >> 28 < 14);
-    if (!strchr(s, '/')) { /* one address */
-        r->bits6 = 128;
-        return mcf_ip6_read(s, &r->network6);
-    }
-    if (!mcf_ip6_read_prefix(s, &r->network6, &r->bits6) || (!r->bits6 && !mcf_ip6_is_none(&r->network6)))
+    if (!mcf_read_subnet6(s, &r->network6, &r->bits6) || (!r->bits6 && strcmp(s, "::/0") != 0))
         return 0;
-    r->network6 = mcf_ip6_network(&r->network6, r->bits6);
     return !r->bits6 || (r->network6.b[0] != 0xFF && !mcf_ip6_is_local(&r->network6));
 }
 
@@ -1752,10 +1756,12 @@ int mcf_read_verdict(const char *s, mcf_verdict *out)
 static const char *read_side(const mcf_topology *t, char *out, size_t size, const char *s)
 {
     uint32_t network, mask;
+    mcf_ip6 network6;
+    int bits;
     if (strlen(s) >= size)
         return "there is no such device";
     strcpy(out, s);
-    return !strcmp(s, "any") || !strcmp(s, "internet") || mcf_read_subnet(s, &network, &mask) ? NULL : target_problem(t, -1, s);
+    return !strcmp(s, "any") || !strcmp(s, "internet") || mcf_read_subnet(s, &network, &mask) || mcf_read_subnet6(s, &network6, &bits) ? NULL : target_problem(t, -1, s);
 }
 
 /* Reads "any", "icmp", "tcp", "udp/53" or "tcp/5000-5010". */
@@ -1796,6 +1802,12 @@ const char *mcf_rule_read(const mcf_topology *t, mcf_rule *r, int router, char *
     const char *wrong = read_side(t, r->from, sizeof r->from, field[1]);
     if (!wrong)
         wrong = read_side(t, r->to, sizeof r->to, field[2]);
+    uint32_t network, mask;
+    mcf_ip6 network6;
+    int bits;
+    const int six = mcf_read_subnet6(r->from, &network6, &bits), six_too = mcf_read_subnet6(r->to, &network6, &bits);
+    if (!wrong && ((six && mcf_read_subnet(r->to, &network, &mask)) || (six_too && mcf_read_subnet(r->from, &network, &mask))))
+        wrong = "no packet goes from IPv4 to IPv6, or back, so write both addresses of one kind";
     if (!wrong && !read_service(field[3], r))
         wrong = "a rule is for 'any', 'icmp', 'tcp', 'udp', a port such as tcp/80, or ports such as udp/5000-5010";
     return wrong;

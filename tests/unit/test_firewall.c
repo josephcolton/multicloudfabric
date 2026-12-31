@@ -28,13 +28,14 @@ static const char network[] =
 /* --- Single packets ----------------------------------------------------------- */
 
 static uint32_t vm_address = VM;
-static int find(void *context, const char *name, uint32_t out[MCF_RULE_ADDRESSES])
+static int find(void *context, const char *name, mcf_ip6 out[MCF_RULE_ADDRESSES])
 {
+    const uint32_t ip = !strcmp(name, "web") ? WEB : vm_address;
     (void)context;
-    out[0] = !strcmp(name, "web") ? WEB : vm_address;
-    return out[0] != 0;
+    out[0] = mcf_ip6_from_ip(ip);
+    return ip != 0;
 }
-static int in_lab(void *context, uint32_t ip) { (void)context; return ip >> 24 == 10; }
+static int in_lab(void *context, const mcf_ip6 *ip) { uint32_t four; (void)context; return mcf_ip6_is_ip(ip, &four) && four >> 24 == 10; }
 
 static uint8_t packet[MCF_ETH + 200];
 static size_t length;
@@ -165,6 +166,16 @@ static void test_packets(void)
         mcf_put16(packet + 20, 0x0005);
         CHECK((mcf_firewall_judge(w, 0, packet, length, now) == MCF_ALLOW) == (port == 53));
     }
+
+    /* Also when another router has had the first meanwhile. */
+    for (int router = 0; router < 2; router++) {
+        make(MCF_UDP, PC, 1, WEB, 53, 0);
+        mcf_put16(packet + 18, 77);
+        mcf_put16(packet + 20, 0x2000);
+        CHECK(mcf_firewall_judge(w, router, packet, length, now) == MCF_ALLOW);
+    }
+    mcf_put16(packet + 20, 0x0005);
+    CHECK(mcf_firewall_judge(w, 0, packet, length, now) == MCF_ALLOW);
 
     /* What the router sends itself is answered. */
     mcf_firewall_otherwise(w, 0, MCF_BLOCK);
