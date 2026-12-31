@@ -12,6 +12,11 @@
  * of a link. A frame first waits its turn to be sent at the pipe's rate, then
  * spends the delay in flight. Frames are never reordered within a pipe.
  *
+ * With jitter, the delay wanders between its limits, and every delay between
+ * them is as likely. It never falls as fast as time passes, so no frame catches
+ * up with the one before it, and none has to be held back, which would make the
+ * mean delay longer than what was set.
+ *
  * Times are in nanoseconds and supplied by the caller, so tests can use a
  * simulated clock.
  */
@@ -25,6 +30,9 @@ typedef struct {
     uint64_t bytes, delayed_us; /* of the frames delivered: their size, and the time
                                    that they spent here, all together */
     int64_t free_at, last_due;
+    int64_t jitter_at; /* when the delay was as follows */
+    double jitter;     /* from -1, the shortest delay, to 1, the longest */
+    int jitter_way;    /* 1 while it grows, -1 while it shrinks, 0 before the first frame */
     size_t in_flight; /* bytes */
     unsigned frames;
 } mcf_pipe;

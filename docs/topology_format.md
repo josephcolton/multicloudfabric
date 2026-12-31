@@ -213,7 +213,9 @@ Each link is `interface|interface|settings...`. An interface can be used in only
 | `mtu=1400` | The largest IP packet, in bytes, in each direction. See [MTU](#mtu). |
 | `vlan=10`, `trunk=all` or `trunk=10,20` | Which VLANs it carries, for a link to a switch. See [VLANs](#vlans). |
 
-- Jitter is uniform, between that much less and that much more than the delay. It never puts packets out of order.
+- With `delay=50ms jitter=20ms`, the delay wanders between 30 and 70 ms, and is 50 ms on average. Every delay between them is as likely.
+- Jitter never puts packets out of order, so packets that follow each other closely have similar delays. Tools that compare each packet with the one before it, as `iperf3` does, report less jitter than was set.
+- Set no more jitter than delay. A delay cannot be less than zero, so more jitter makes the average delay longer.
 - The rate counts whole Ethernet frames, so a download measures slightly less than the limit.
 - `queue` is the size of the buffer in front of a rate limit, given as time. A packet that would wait longer is dropped. It has no effect without `bandwidth`.
 - `queue` is separate from `delay`. A packet waits its turn first, then travels for the full delay, however long that is. On an idle link there is no wait.

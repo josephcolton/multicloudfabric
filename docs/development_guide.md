@@ -202,7 +202,7 @@ Each undirected link owns two independent directional states, each processing al
 2. Apply seeded independent Bernoulli loss draw (0 never, 1 always). Count synthetic loss separately.
 3. Admit to bounded FIFO serialization queue; tail drop if admission exceeds queue capacity. Account bytes of queued/transmitting frames, separate cap for propagation-delay storage.
 4. Serialize at configured bit rate: start = max(arrival, previous transmission finish); duration = ceil(frame_bits / rate in seconds); unlimited = zero modeled duration. Use integer nanoseconds, checked arithmetic, fractional carry or documented rounding; capacity applies to aggregate frame bytes, not TCP payload. Optional overhead setting later. Do not allow idle token accumulation to create unintended bursts.
-5. Sample seeded jitter (MVP uniform integer in [-jitter,+jitter]); propagation = max(0, base_delay + sampled_jitter). Record actual distribution; if jitter exceeds delay, clamping changes mean.
+5. Sample seeded jitter (uniform in [-jitter,+jitter], from a wandering value that changes by half of the time that passes, so that order is kept without holding frames back; see `source/network/shaper.c`); propagation = max(0, base_delay + sampled_jitter). Record actual distribution; if jitter exceeds delay, clamping changes mean.
 6. Deliver at finish + propagation using a bounded priority queue. Variable propagation can reorder frames; default **preserve order** by max(previous scheduled delivery, computed delivery); expose reorder mode later. Stable sequence breaks equal-time ties. Scheduler lateness recorded instead of silently treated as modeled jitter.
 7. On delivery, enqueue at downstream device or link; if downstream queues saturated, count only at failing queue.
 
