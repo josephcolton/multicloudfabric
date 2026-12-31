@@ -316,6 +316,16 @@ int mcf_routing_known(const mcf_routing *r, uint32_t ip)
     return 0;
 }
 
+int mcf_routing_known6(const mcf_routing *r, const mcf_ip6 *ip)
+{
+    for (int i = 0; i < r->t->iface_count; i++) {
+        const mcf_iface *x = &r->t->ifaces[i];
+        if (x->link >= 0 && x->bits6 && mcf_ip6_near(&x->address6, ip, x->bits6))
+            return 1;
+    }
+    return 0;
+}
+
 int mcf_routing_exit(const mcf_routing *r, int device, mcf_route *way)
 {
     if (r->number[device] < 0)

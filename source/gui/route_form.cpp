@@ -46,6 +46,15 @@ static QString networkOf(const mcf_iface &x, bool six)
     return x.address ? text(subnet) : QString();
 }
 
+QString otherNetwork(const mcf_topology &t, const QString &network)
+{
+    const bool six = network.contains(':');
+    for (int i = 0; i < t.iface_count; i++)
+        if (t.devices[t.ifaces[i].device].type == MCF_ROUTER && !network.isEmpty() && networkOf(t.ifaces[i], six) == network)
+            return networkOf(t.ifaces[i], !six);
+    return {};
+}
+
 QList<FlowTarget> networkChoices(const mcf_topology &t, bool six)
 {
     QList<FlowTarget> all;

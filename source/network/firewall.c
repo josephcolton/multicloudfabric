@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "network/ipv6.h"
 #include "network/packet.h"
 
 enum { SETS = 4096, WAYS = 4, PIECES = 64, FIN = 1, SYN = 2, RST = 4, ACK = 16,
@@ -11,19 +12,29 @@ enum { SETS = 4096, WAYS = 4, PIECES = 64, FIN = 1, SYN = 2, RST = 4, ACK = 16,
        REST = -1 /* no rule fits */, OWN = -2 /* the router began it */ };
 
 typedef enum { ANY, INTERNET, SUBNET, NAME } side_kind;
-typedef struct { side_kind kind; int count; uint32_t network, mask, addresses[MCF_RULE_ADDRESSES]; } side;
+/* One table holds the addresses of both kinds, with those of IPv4 as in mcf_ip6_from_ip(). */
+typedef struct { side_kind kind; int count, six, bits; mcf_ip6 network, addresses[MCF_RULE_ADDRESSES]; } side;
 typedef struct { mcf_rule set; side from, to; uint64_t packets; } entry;
 
 /* As in the first packet. A ping goes from its number to PING, and its answer back. */
-typedef struct { uint32_t from, to; uint16_t from_port, to_port; uint8_t protocol; } talk;
+typedef struct { mcf_ip6 from, to; uint16_t from_port, to_port; uint8_t protocol, six; } talk;
 typedef struct {
     talk t;
     int used, router, rule, fins, closed;
     unsigned version; /* of the rules that it was judged by */
     int64_t last;
 } flow;
+/* What a packet says. */
+typedef struct {
+    talk t;
+    const uint8_t *l4; /* the header behind that of IP, of which 'rest' bytes are there */
+    size_t rest;
+    int split, later; /* it is a piece of a packet, and not the first */
+    int unclear;      /* its ports cannot be found, although it should have some */
+    uint32_t id;      /* the same for all pieces */
+} packet;
 /* Only the first piece of a split packet has its ports. */
-typedef struct { uint32_t from, to, id; int router, used; mcf_verdict verdict; int64_t time; } piece;
+typedef struct { mcf_ip6 from, to; uint32_t id; int router, used; mcf_verdict verdict; int64_t time; } piece;
 
 struct mcf_firewall {
     mcf_firewall_callbacks callbacks;
@@ -40,13 +51,20 @@ struct mcf_firewall {
 
 static void look_up(const mcf_firewall *w, const char *name, side *s)
 {
+    uint32_t network, mask;
     if (!strcmp(name, "any"))
         s->kind = ANY;
     else if (!strcmp(name, "internet"))
         s->kind = INTERNET;
-    else if (mcf_read_subnet(name, &s->network, &s->mask))
+    else if (mcf_read_subnet6(name, &s->network, &s->bits)) {
         s->kind = SUBNET;
-    else {
+        s->six = 1;
+    } else if (mcf_read_subnet(name, &network, &mask)) {
+        s->kind = SUBNET;
+        s->network = mcf_ip6_from_ip(network);
+        for (s->bits = 96; mask; mask <<= 1)
+            s->bits++;
+    } else {
         s->kind = NAME;
         s->count = w->callbacks.find(w->callbacks.context, name, s->addresses);
     }
@@ -170,14 +188,14 @@ void mcf_firewall_free(mcf_firewall *w) { free(w); }
 
 /* --- Packets ---------------------------------------------------------------- */
 
-static int fits(const mcf_firewall *w, const side *s, uint32_t ip)
+static int fits(const mcf_firewall *w, const side *s, const mcf_ip6 *ip, int six)
 {
     if (s->kind == SUBNET)
-        return !((ip ^ s->network) & s->mask);
+        return s->six == six && mcf_ip6_near(ip, &s->network, s->bits);
     if (s->kind == INTERNET)
         return !w->callbacks.in_lab(w->callbacks.context, ip);
     for (int i = 0; i < s->count && s->kind == NAME; i++)
-        if (s->addresses[i] == ip)
+        if (mcf_ip6_same(&s->addresses[i], ip))
             return 1;
     return s->kind == ANY;
 }
@@ -190,7 +208,7 @@ static int first_rule(const mcf_firewall *w, int router, const talk *t, int has_
         const mcf_rule *r = &e->set;
         if (r->router == router && (!r->protocol || r->protocol == t->protocol) &&
             (!r->first || (has_ports && t->to_port >= r->first && t->to_port <= r->last)) &&
-            fits(w, &e->from, t->from) && fits(w, &e->to, t->to))
+            fits(w, &e->from, &t->from, t->six) && fits(w, &e->to, &t->to, t->six))
             return i;
     }
     return REST;
@@ -209,28 +227,87 @@ static void count(mcf_firewall *w, int router, int rule)
         w->rules[rule].packets++;
 }
 
-/* Reads who talks to whom, given an IP packet, of which n bytes are there. */
-static talk read_talk(const uint8_t *ip, size_t n)
+static size_t lowest(int six) { return six ? MCF_IP6_HEADER : MCF_IP_HEADER; }
+
+/* Finds what is behind the headers of an IPv6 packet. */
+static void read_headers6(const uint8_t *ip, size_t n, packet *x)
 {
-    const size_t header = (size_t)(ip[0] & 15) * 4;
-    talk t = {mcf_get32(ip + 12), mcf_get32(ip + 16), 0, 0, ip[9]};
-    if (mcf_get16(ip + 6) & 0x1FFF || n < header + 8)
-        return t;
-    if (t.protocol == MCF_TCP || t.protocol == MCF_UDP) {
-        t.from_port = mcf_get16(ip + header);
-        t.to_port = mcf_get16(ip + header + 2);
-    } else if (t.protocol == MCF_ICMP && (ip[header] == 8 || ip[header] == 0)) {
-        const uint16_t number = mcf_get16(ip + header + 4);
-        t.from_port = ip[header] ? number : PING;
-        t.to_port = ip[header] ? PING : number;
+    size_t at = MCF_IP6_HEADER;
+    int next = ip[6];
+    while ((next == 0 || next == 43 || next == 44 || next == 60) && !x->later) { /* hop-by-hop, routing, fragment, destination */
+        if (n < at + 8) {
+            x->unclear = 1;
+            return;
+        }
+        if (next == 44) {
+            const uint32_t bits = mcf_get16(ip + at + 2);
+            x->split = (bits & 0xFFF9) != 0;
+            x->later = (bits & 0xFFF8) != 0;
+            x->id = mcf_get32(ip + at + 4);
+        }
+        const size_t length = next == 44 ? 8 : (size_t)(ip[at + 1] + 1) * 8;
+        next = ip[at];
+        at += length;
     }
-    return t;
+    /* Rules for ICMP are for both kinds. */
+    x->t.protocol = (uint8_t)(next == MCF_ICMP6 ? MCF_ICMP : next);
+    x->l4 = ip + (n > at ? at : n);
+    x->rest = n > at ? n - at : 0;
+    x->unclear = !x->later && x->rest < 8 && (next == MCF_TCP || next == MCF_UDP || next == MCF_ICMP6 || at > n);
+    x->unclear |= mcf_ip6_is_ip(&x->t.from, NULL) || mcf_ip6_is_ip(&x->t.to, NULL); /* it must not look like one of IPv4 */
+}
+
+/* Reads who talks to whom, given an IP packet, of which n bytes are there, at least the shortest header. */
+static packet read_packet(const uint8_t *ip, size_t n)
+{
+    packet x = {.t.six = ip[0] >> 4 == 6};
+    talk *t = &x.t;
+    if (t->six) {
+        t->from = mcf_ip6_at(ip + 8);
+        t->to = mcf_ip6_at(ip + 24);
+        read_headers6(ip, n, &x);
+    } else {
+        const size_t header = (size_t)(ip[0] & 15) * 4;
+        const uint32_t bits = mcf_get16(ip + 6);
+        t->from = mcf_ip6_from_ip(mcf_get32(ip + 12));
+        t->to = mcf_ip6_from_ip(mcf_get32(ip + 16));
+        t->protocol = ip[9];
+        x.l4 = ip + (n > header ? header : n);
+        x.rest = n > header ? n - header : 0;
+        x.split = (bits & 0x3FFF) != 0;
+        x.later = (bits & 0x1FFF) != 0;
+        x.id = (uint32_t)ip[9] << 16 | mcf_get16(ip + 4);
+    }
+    if (x.later || x.rest < 8 || x.unclear)
+        return x;
+    const int ask = t->six ? MCF_IP6_PING : 8, answer = t->six ? MCF_IP6_PONG : 0;
+    if (t->protocol == MCF_TCP || t->protocol == MCF_UDP) {
+        t->from_port = mcf_get16(x.l4);
+        t->to_port = mcf_get16(x.l4 + 2);
+    } else if (t->protocol == MCF_ICMP && (x.l4[0] == ask || x.l4[0] == answer)) {
+        const uint16_t number = mcf_get16(x.l4 + 4);
+        t->from_port = x.l4[0] == ask ? number : PING;
+        t->to_port = x.l4[0] == ask ? PING : number;
+    }
+    return x;
+}
+
+/* Whether this is an error about something that was sent. It has the beginning of that. */
+static int is_error(const packet *x)
+{
+    const int type = x->rest ? x->l4[0] : -1;
+    return x->t.protocol == MCF_ICMP && !x->later && !x->unclear && x->rest >= 8 + lowest(x->t.six) + 8 &&
+           (x->t.six ? type >= MCF_IP6_UNREACHABLE && type <= 4 : type == 3 || type == 11 || type == 12) &&
+           (x->t.six ? x->l4[8] >> 4 == 6 : x->l4[8] >> 4 == 4 && (x->l4[8] & 15) >= 5);
 }
 
 static flow *set_of(mcf_firewall *w, int router, const talk *t)
 {
     /* The same for both directions. */
-    uint32_t h = (t->from ^ t->to) * 2654435761u ^ (uint32_t)(t->from_port + t->to_port) * 40503u ^ (uint32_t)t->protocol << 8 ^ (uint32_t)router;
+    uint32_t both = 0;
+    for (int i = 0; i < 16; i += 4)
+        both = both * 31 + (mcf_get32(t->from.b + i) ^ mcf_get32(t->to.b + i));
+    uint32_t h = both * 2654435761u ^ (uint32_t)(t->from_port + t->to_port) * 40503u ^ (uint32_t)t->protocol << 8 ^ (uint32_t)router;
     return w->flows[(h ^ h >> 16) % SETS];
 }
 
@@ -241,8 +318,8 @@ static flow *find_flow(mcf_firewall *w, int router, const talk *t, int64_t now)
         flow *f = &set[i];
         const talk *o = &f->t;
         if (!f->used || f->router != router || o->protocol != t->protocol ||
-            !((o->from == t->from && o->to == t->to && o->from_port == t->from_port && o->to_port == t->to_port) ||
-              (o->from == t->to && o->to == t->from && o->from_port == t->to_port && o->to_port == t->from_port)))
+            !((mcf_ip6_same(&o->from, &t->from) && mcf_ip6_same(&o->to, &t->to) && o->from_port == t->from_port && o->to_port == t->to_port) ||
+              (mcf_ip6_same(&o->from, &t->to) && mcf_ip6_same(&o->to, &t->from) && o->from_port == t->to_port && o->to_port == t->from_port)))
             continue;
         if (now - f->last < (f->closed ? CLOSED_MS : t->protocol == MCF_TCP ? TCP_IDLE_MS : IDLE_MS))
             return f;
@@ -274,29 +351,30 @@ static int passes(mcf_firewall *w, flow *f)
     return 0;
 }
 
-static mcf_verdict judge(mcf_firewall *w, int router, const uint8_t *p, size_t n, int64_t now)
+/* The rules cannot be asked about a packet whose ports are hidden, so it passes only where all do. */
+static mcf_verdict judge_unclear(mcf_firewall *w, int router)
 {
-    const uint8_t *ip = p + MCF_ETH;
-    const size_t header = (size_t)(ip[0] & 15) * 4, length = n - MCF_ETH;
-    const int later = mcf_get16(ip + 6) & 0x1FFF;
-    const talk t = read_talk(ip, length);
-    const uint8_t *l4 = ip + header;
-    if (t.protocol == MCF_ICMP && !later && length >= header + 8 + MCF_IP_HEADER + 8 && (l4[0] == 3 || l4[0] == 11 || l4[0] == 12)) {
-        /* An error is about something that was sent, whose beginning it has. */
-        const uint8_t *sent = l4 + 8;
-        if ((size_t)(sent[0] & 15) * 4 >= MCF_IP_HEADER) {
-            const talk about = read_talk(sent, length - header - 8);
-            flow *f = find_flow(w, router, &about, now);
-            if (f && passes(w, f))
-                return MCF_ALLOW;
-        }
+    count(w, router, REST);
+    return place(w, router, 1) == w->count && w->rest[router] == MCF_ALLOW ? MCF_ALLOW : MCF_BLOCK;
+}
+
+static mcf_verdict judge(mcf_firewall *w, int router, const packet *x, int64_t now)
+{
+    const talk t = x->t;
+    if (x->unclear)
+        return judge_unclear(w, router);
+    if (is_error(x)) {
+        const packet about = read_packet(x->l4 + 8, x->rest - 8);
+        flow *f = find_flow(w, router, &about.t, now);
+        if (f && passes(w, f))
+            return MCF_ALLOW;
     }
-    if (later) {
+    if (x->later) {
         const int rule = first_rule(w, router, &t, 0);
         count(w, router, rule);
         return verdict_of(w, router, rule);
     }
-    const int flags = t.protocol == MCF_TCP && length >= header + 14 ? l4[13] : 0;
+    const int flags = t.protocol == MCF_TCP && x->rest >= 14 ? x->l4[13] : 0;
     flow *f = find_flow(w, router, &t, now);
     if (f && f->closed && (flags & (SYN | ACK)) == SYN) { /* the same ports are used again */
         f->used = 0;
@@ -305,7 +383,7 @@ static mcf_verdict judge(mcf_firewall *w, int router, const uint8_t *p, size_t n
     if (f && passes(w, f)) {
         f->last = now;
         if (flags & FIN)
-            f->fins |= f->t.from == t.from && f->t.from_port == t.from_port ? 1 : 2;
+            f->fins |= mcf_ip6_same(&f->t.from, &t.from) && f->t.from_port == t.from_port ? 1 : 2;
         f->closed |= f->fins == 3 || flags & RST;
         count(w, router, f->rule);
         return MCF_ALLOW;
@@ -320,21 +398,24 @@ static mcf_verdict judge(mcf_firewall *w, int router, const uint8_t *p, size_t n
 
 mcf_verdict mcf_firewall_judge(mcf_firewall *w, int router, const uint8_t *p, size_t n, int64_t now)
 {
-    const uint32_t bits = mcf_get16(p + 20), from = mcf_get32(p + 26), to = mcf_get32(p + 30), id = (uint32_t)p[23] << 16 | mcf_get16(p + 18);
-    if (!(bits & 0x3FFF))
-        return judge(w, router, p, n, now);
-    piece *x = &w->pieces[(from ^ to ^ id * 31u) % PIECES];
-    if (bits & 0x1FFF && x->used && x->router == router && x->from == from && x->to == to && x->id == id && now - x->time < PIECE_MS)
-        return x->verdict;
-    const mcf_verdict verdict = judge(w, router, p, n, now);
-    if (!(bits & 0x1FFF))
-        *x = (piece){from, to, id, router, 1, verdict, now};
+    const packet x = read_packet(p + MCF_ETH, n - MCF_ETH);
+    const mcf_ip6 *from = &x.t.from, *to = &x.t.to;
+    if (!x.split)
+        return judge(w, router, &x, now);
+    /* Each router on the way remembers the packet in its own place. */
+    piece *known = &w->pieces[(mcf_get32(from->b + 12) ^ mcf_get32(to->b + 12) ^ x.id * 31u ^ (uint32_t)router * 7u) % PIECES];
+    if (x.later && known->used && known->router == router && mcf_ip6_same(&known->from, from) && mcf_ip6_same(&known->to, to) &&
+        known->id == x.id && now - known->time < PIECE_MS)
+        return known->verdict;
+    const mcf_verdict verdict = judge(w, router, &x, now);
+    if (!x.later)
+        *known = (piece){*from, *to, x.id, router, 1, verdict, now};
     return verdict;
 }
 
 void mcf_firewall_sent(mcf_firewall *w, int router, const uint8_t *p, size_t n, int64_t now)
 {
-    const talk t = read_talk(p + MCF_ETH, n - MCF_ETH);
+    const talk t = read_packet(p + MCF_ETH, n - MCF_ETH).t;
     if (!find_flow(w, router, &t, now))
         remember(w, router, &t, OWN, now);
 }

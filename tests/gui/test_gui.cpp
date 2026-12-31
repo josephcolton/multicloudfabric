@@ -442,6 +442,8 @@ private slots:
     }
 
     /* Routers get IPv6 addresses that fit each other, also while the drawing changes. */
+    static QString subnet4(const Design &d, int router) { return d.find(router)->ifaces[0].address.section('.', 0, 2) + ".0/24"; }
+
     void ipv6()
     {
         auto t = QSharedPointer<mcf_topology>::create();
@@ -503,6 +505,41 @@ private slots:
             e.setIpv6(true);
             QCOMPARE(e.find(x)->ifaces[0].address6, "fd00:1::10/64");
             QCOMPARE(e.find(a)->ifaces[0].address6, "fd00:1::1/64");
+            /* Firewall rules can be for either address of a network, and follow it. */
+            QCOMPARE(check(e, t.data()), QString());
+            QCOMPARE(otherNetwork(*t, "fd00:1::/64"), subnet4(e, a));
+            QCOMPARE(otherNetwork(*t, subnet4(e, a)), "fd00:1::/64");
+            QVERIFY(otherNetwork(*t, "fd00:99::/64").isEmpty());
+            Design ruled = e;
+            ruled.rules.append(ruled.rule(a, {"block", "fd00:1::/64", "any", "tcp/80"}));
+            ruled.rules.append(ruled.rule(a, {"allow", subnet4(e, a), "test2", "any"}));
+            ruled.setAddress6({a, "int1"}, "fd00:66::1/64");
+            ruled.tidyRules();
+            QCOMPARE(check(ruled, t.data()), QString());
+            const QString four = subnet4(e, a);
+            QVERIFY2(ruled.text().contains(QString("-rule|block|fd00:66::/64|any|tcp/80\n-rule|allow|%1|test2|any\n").arg(four).toUtf8()), ruled.text().constData());
+            QCOMPARE(Design::read(ruled.text(), *t).text(), ruled.text());
+            QCOMPARE(check(e, t.data()), QString());
+            {
+                QTimer::singleShot(200, qApp, [=] {
+                    auto *form = QApplication::activeModalWidget();
+                    const auto *only = form->findChild<QLabel *>("ruleOnly");
+                    auto *from = form->findChild<QComboBox *>("ruleFrom");
+                    if (only->isVisible() || from->findData("fd00:1::/64") < 0)
+                        qFatal("the form does not start as it should");
+                    from->setCurrentIndex(from->findData(four));
+                    picture(*form, "ipv6-rule");
+                    if (only->text() != "This rule is only for IPv4. For IPv6, add one with fd00:1::/64." || !only->isVisible())
+                        qFatal("the form does not say that the rule is for IPv4: %s", qPrintable(only->text()));
+                    from->setEditText("fd00:77::5");
+                    if (only->text() != "This rule is only for IPv6.")
+                        qFatal("the form does not say that the rule is for IPv6");
+                    QTest::mouseClick(form->findChild<QPushButton *>("ruleOk"), Qt::LeftButton);
+                });
+                QStringList words;
+                QVERIFY(askRule(nullptr, *t, firewallPlaces(*t), &words));
+                QCOMPARE(words, (QStringList{"allow", "fd00:77::5", "any", "any"}));
+            }
             e.routing = MCF_MANUAL;
             QCOMPARE(check(e, t.data()), QString());
             e.fillRoutes(*t);

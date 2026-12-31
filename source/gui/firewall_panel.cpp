@@ -29,7 +29,25 @@ static const struct { const char *service, *name; } known[] = {
 
 QList<FlowTarget> firewallPlaces(const mcf_topology &t)
 {
-    return QList<FlowTarget>{{QObject::tr("Anyone"), "any", {}}, {QObject::tr("Internet"), "internet", {}}} + networkChoices(t) + flowTargets(t, -1);
+    return QList<FlowTarget>{{QObject::tr("Anyone"), "any", {}}, {QObject::tr("Internet"), "internet", {}}} + networkChoices(t) + networkChoices(t, true) + flowTargets(t, -1);
+}
+
+/* What a rule about these leaves out, where a network has addresses of both kinds. */
+static QString onlyText(const mcf_topology &t, const QString &from, const QString &to)
+{
+    const bool both = std::any_of(t.ifaces, t.ifaces + t.iface_count, [](const mcf_iface &x) { return x.bits6 != 0; });
+    for (const QString &side : {from, to}) {
+        uint32_t network, mask;
+        mcf_ip6 network6;
+        int bits;
+        const QByteArray name = side.toUtf8();
+        const bool six = mcf_read_subnet6(name.constData(), &network6, &bits);
+        if (!both || (!six && !mcf_read_subnet(name.constData(), &network, &mask)))
+            continue;
+        const QString other = otherNetwork(t, side), only = six ? QObject::tr("This rule is only for IPv6.") : QObject::tr("This rule is only for IPv4.");
+        return other.isEmpty() ? only : only + ' ' + (six ? QObject::tr("For IPv4, add one with %1.") : QObject::tr("For IPv6, add one with %1.")).arg(other);
+    }
+    return {};
 }
 
 QString verdictText(const QString &verdict)
@@ -105,7 +123,7 @@ bool askRule(QWidget *parent, const mcf_topology &t, const QList<FlowTarget> &pl
     for (const char *v : verdicts)
         action->addItem(light(!strcmp(v, "allow")), verdictText(v), v);
     action->setCurrentIndex(qMax(0, action->findData(was[0])));
-    const QString tip = QObject::tr("Choose one, or write an address like 10.0.2.10 or a network like 10.0.2.0/24");
+    const QString tip = QObject::tr("Choose one, or write an address like 10.0.2.10 or fd00:2::10, or a network like 10.0.2.0/24 or fd00:2::/64");
     auto *from = chooser("ruleFrom", was[1], was[1], tip, places), *to = chooser("ruleTo", was[2], was[2], tip, places);
     QList<FlowTarget> services;
     for (const auto &k : known)
@@ -116,6 +134,13 @@ bool askRule(QWidget *parent, const mcf_topology &t, const QList<FlowTarget> &pl
     wrong->setWordWrap(true);
     wrong->setStyleSheet("background: #fff3cd; color: #4d3800; padding: 4px;");
     wrong->hide();
+    auto *only = new QLabel;
+    only->setObjectName("ruleOnly");
+    only->setWordWrap(true);
+    const auto showOnly = [&] {
+        only->setText(onlyText(t, value(from), value(to)));
+        only->setVisible(!only->text().isEmpty());
+    };
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     buttons->button(QDialogButtonBox::Ok)->setObjectName("ruleOk");
     auto *form = new QFormLayout(&d);
@@ -124,8 +149,12 @@ bool askRule(QWidget *parent, const mcf_topology &t, const QList<FlowTarget> &pl
     form->addRow(QObject::tr("&To:"), to);
     form->addRow(QObject::tr("&What:"), what);
     form->addRow(new QLabel(QObject::tr("Another port: write it like tcp/8080. Answers always come back.")));
+    form->addRow(only);
     form->addRow(wrong);
     form->addRow(buttons);
+    showOnly();
+    for (const QComboBox *box : {from, to})
+        QObject::connect(box, &QComboBox::currentTextChanged, &d, showOnly);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
     QStringList now;
     QObject::connect(buttons, &QDialogButtonBox::accepted, &d, [&] {

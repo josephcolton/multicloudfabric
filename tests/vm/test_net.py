@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Connects real Ubuntu VMs to MCFabric networks and tests from inside them.
 
-    python tests/vm/test_net.py [routed | own-dhcp | routers | experiment | mtu | failures | firewall | vlans | ipv6 | tcp]
+    python tests/vm/test_net.py [routed | own-dhcp | routers | experiment | mtu | failures | firewall | firewall6 | vlans | ipv6 | tcp]
 
 routed    docs/examples/small-network.topology: a server and another machine in
           a DMZ, a client on its own LAN, and one router between them
@@ -14,6 +14,7 @@ experiment  docs/examples/link_sweep.py: SSH from this computer to the VMs, and 
           test repeated while the link between them changes
 failures  timed events: a download between two VMs goes on while links and routers fail
 firewall  two VMs behind routers with manual routes, one of which has firewall rules
+firewall6 the same for IPv6, with a virtual machine that has several addresses
 vlans     two VMs in different VLANs with one router on a trunk, and one that tags frames itself
 ipv6      two VMs behind different routers that make their own IPv6 addresses, also in tunnels
 tcp       the TCP of test hosts beside that of Linux, and a relay between two VMs
@@ -807,6 +808,64 @@ guest.int1|s2.intX|vlan=20
     step("a VM in VLAN 10 could not get into VLAN 20 by writing tags")
 
 
+def firewall6():
+    """Firewall rules between two Linux VMs that talk by IPv6."""
+    global NET
+    NET = "firewall6"
+    file = HOME / "firewall6.topology"
+    file.write_text(IPV6_TOPOLOGY.replace(
+        "r3|Router 3", "-rule|allow|client|server|tcp/8000\n-rule|allow|any|internet|any\n-rule|allow|any|r2|udp/53\n-otherwise|block\nr3|Router 3"))
+    cli("net", "start", str(file))
+    start_reachable(["client", "server"])
+
+    def on(host, command):
+        return ssh_to(host, "sudo bash -c " + shlex.quote(command)).stdout.decode()
+
+    def client(command):
+        return on("client", command)
+
+    address = "for i in $(seq 40); do ip -6 -o addr show scope global -tentative | awk '{print $4}' | cut -d/ -f1 | grep . && break; sleep 0.5; done"
+    b = on("server", address).split()[0]
+    client(address)
+    on("server", "head -c 50M /dev/zero > /tmp/big; cd /tmp; nohup python3 -m http.server --bind :: 8000 >/dev/null 2>&1 & sleep 2")
+    get = f"curl -sS --max-time 9 -o /dev/null -w '%{{http_code}} %{{size_download}}' 'http://[{b}]:8000/big' 2>&1"
+    assert client(get) == "200 52428800"
+    assert "timed out" in client(f"nc -6 -vzw3 {b} 22 2>&1") and "100% packet loss" in client(f"ping -c2 -W1 {b}")
+    assert "fd00:12::2" not in client(f"ping -c1 -W1 fd00:12::2 | grep 'bytes from'")
+    out = client(f"ip addr add fd00:1::77/64 dev $(ip -6 route show default | grep -o 'dev [^ ]*' | head -1 | cut -c5-); sleep 3; {get.replace('-sS', '-sS --interface fd00:1::77')}")
+    assert out == "200 52428800", out
+    step("the firewall let only one port of the server through, from each address of the client")
+
+    cli("firewall", "otherwise", NET, "r2", "reject")
+    began = time.monotonic()
+    out = client(f"nc -6 -vzw9 {b} 22 2>&1; ping -c1 -W2 {b} 2>&1")
+    assert "ermission denied" in out and "dministratively prohibited" in out and time.monotonic() - began < 6, out
+    cli("firewall", "add", NET, "r2", "allow", "fd00:1::/64", "server", "icmp", "1")
+    out = client(f"ping -c3 -W2 -s 4000 {b}; ping -c3 -i0.3 -W2 -s 4000 {b}")  # in pieces, once it knows the MTU
+    assert ", 0% packet loss" in out.split("statistics")[-1], out
+    assert re.search(r" 1 +allow +fd00:1::/64 +server +icmp +[1-9]", cli("firewall", "show", NET, "r2")), cli("firewall", "show", NET, "r2")
+    cli("net", "ping", NET, "probe", "server", "-6", ok=False)
+    cli("net", "ping", NET, "r2", "server", "-6", says="Reply from")
+    step("a rejected connection failed at once, large pings passed in pieces, and the router's own ping was answered")
+
+    # The rules change while a transfer runs: it goes on, until its own rule is gone.
+    out = {}
+    slow = get.replace("-sS --max-time 9", "-sS --limit-rate 2M --speed-time 3 --speed-limit 1000 --max-time 20")
+    worker = threading.Thread(target=lambda: out.update(text=client(slow)))
+    worker.start()
+    time.sleep(3)
+    cli("firewall", "add", NET, "r2", "block", "server", "client", "udp", "1")
+    time.sleep(3)
+    cli("firewall", "remove", NET, "r2", "3")
+    worker.join()
+    size = int(out["text"].split()[-1])
+    assert 8e6 < size < 4e7, out
+    cli("net", "keep", NET)
+    kept = (HOME / "networks" / NET / "active.topology").read_text()
+    assert "-rule|block|server|client|udp\n-rule|allow|fd00:1::/64|server|icmp\n-rule|allow|any|internet|any\n" in kept and "-otherwise|reject" in kept, kept
+    step(f"a download stopped after {size / 1e6:.0f} MB, when its rule was removed, and the changes were kept")
+
+
 def experiment():
     global NET
     NET = "small-network"
@@ -1050,7 +1109,7 @@ def ipv6():
         step(what + " worked")
 
 
-PARTS = {"tcp": tcp, "failures": failures, "firewall": firewall, "vlans": vlans, "ipv6": ipv6, "routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment, "mtu": mtu}
+PARTS = {"tcp": tcp, "failures": failures, "firewall": firewall, "firewall6": firewall6, "vlans": vlans, "ipv6": ipv6, "routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment, "mtu": mtu}
 if len(sys.argv) == 1:
     runs = [subprocess.Popen([sys.executable, __file__, part]) for part in ("routed", "own-dhcp")]
     runs[1].wait()  # makes room in memory for the next two
@@ -1058,7 +1117,7 @@ if len(sys.argv) == 1:
     runs[0].wait()
     runs.append(subprocess.Popen([sys.executable, __file__, "experiment"]))
     runs[-1].wait()  # this one compares speeds, so it runs alone
-    for part in ("failures", "firewall", "vlans", "ipv6"):
+    for part in ("failures", "firewall", "firewall6", "vlans", "ipv6"):
         runs.append(subprocess.Popen([sys.executable, __file__, part]))
         runs[-1].wait()
     runs.append(subprocess.Popen([sys.executable, __file__, "tcp"]))
@@ -1074,7 +1133,7 @@ VMS = ("ada", "web1", "bob", "dhcp-server", "dhcp-client", "walker", "sizer", "j
 def stop_all():
     for vm in VMS:
         subprocess.run([str(CLI), "--home", str(HOME), "vm", "stop", vm], capture_output=True)
-    for net in ("small-network", "own-dhcp", "routers", "mtu", "jumbo", "tcp", "failures", "firewall", "vlans", "six"):
+    for net in ("small-network", "own-dhcp", "routers", "mtu", "jumbo", "tcp", "failures", "firewall", "vlans", "six", "firewall6"):
         subprocess.run([str(CLI), "--home", str(HOME), "net", "stop", net], capture_output=True)
 
 

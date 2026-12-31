@@ -70,6 +70,7 @@ r1|Router 1
 - Routers find the ways to IPv6 networks as they do for IPv4, by the same `routing=`, and take others when something fails. Only interfaces with an IPv6 address count, so both ends of a link between routers need one.
 - With `routing=manual`, `-route|fd00:2::/64|fd00:12::2` is a route to an IPv6 network, and `::/0` is all others. `default` means the same if the next router is written as an IPv6 address. See [Manual routes](#manual-routes).
 - Test hosts and routers can ping, trace and TCP ping IPv6 addresses. `-6` chooses the one of a device, as in `net ping my-network test1 server -6`. That of a VM is known once it has used it.
+- [Firewall rules](#firewalls) are for IPv6 too.
 - Links need an MTU of at least 1280. Routers do not split IPv6 packets. They tell the sender what fits.
 
 Not possible yet:
@@ -77,7 +78,6 @@ Not possible yet:
 - The internet over IPv6. A VM that tries gets "no route" at once, and then uses IPv4.
 - IPv6 addresses for regions of clouds.
 - Streams of test hosts and their forwarded ports over IPv6. They can ping, and answer.
-- IPv6 in firewall rules. A router that has any rules, or `-otherwise` with something other than `allow`, lets no IPv6 through, so that nothing passes unseen.
 - [Egress costs](#egress) for IPv6 traffic, which is not counted.
 
 A switch passes on IPv6 in any case, so VMs on the same switch can always reach each other with their link-local addresses.
@@ -426,7 +426,7 @@ A rule is `-rule|action|from|to|what`:
 | Field | Choices |
 |---|---|
 | Action | `allow`; `block`, which drops the packet silently; or `reject`, which also tells the sender |
-| From, to | `any`, `internet`, a device, an interface such as `client.int1`, an address, or a subnet |
+| From, to | `any`, `internet`, a device, an interface such as `client.int1`, an address, or a subnet. Both can be of IPv6, such as `fd00:1::/64` |
 | What | `any`, `icmp`, `tcp`, `udp`, a port such as `tcp/80`, or ports such as `udp/5000-5010` |
 
 - The first rule that fits counts. `-otherwise|block` or `-otherwise|reject` is for packets that fit none. Without it, they are allowed.
@@ -438,6 +438,9 @@ A rule is `-rule|action|from|to|what`:
 - Virtual machines ask their router for the addresses of names. If everything else is blocked, allow that with a rule such as `-rule|allow|any|r1|udp/53`, or the internet seems not to work.
 - Packets between devices on the same network do not pass a router, so its rules do not apply to them.
 - A host's name means the address that its virtual machine has now. Until that is known, the rule fits nothing.
+- With [IPv6](#ipv6), rules with `any`, `internet` or the name of a device are for both IPv4 and IPv6, and `icmp` is also ICMPv6. **An address or a subnet is only for its own kind.** If `10.0.1.0/24` is blocked, its devices still get through by IPv6, until `fd00:1::/64` is blocked as well. `0.0.0.0/0` is all of IPv4, and `::/0` all of IPv6.
+- A virtual machine can have several IPv6 addresses. Its name means all that it uses now, up to 8. The messages with which neighbors and routers find each other always work, like DHCP.
+- An IPv6 packet whose ports cannot be found, since they are missing from its first piece, passes only a router without rules.
 - Clouds have no firewall yet.
 
 While the network runs, rules can be changed at once, also for connections that are open. The graphical program keeps the changes. From scripts:

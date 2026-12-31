@@ -31,6 +31,7 @@ void mcf_routing_free(mcf_routing *r);
 mcf_route mcf_routing_find(const mcf_routing *r, int device, uint32_t ip);
 /* Whether an address is on a network of the lab, even if there is no way to it now. */
 int mcf_routing_known(const mcf_routing *r, uint32_t ip);
+int mcf_routing_known6(const mcf_routing *r, const mcf_ip6 *ip);
 /* The nearest router with internet access, or -1. If that is another router,
  * 'way' is the way there. */
 int mcf_routing_exit(const mcf_routing *r, int device, mcf_route *way);

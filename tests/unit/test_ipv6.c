@@ -370,11 +370,6 @@ static void test_ways(void)
 static void test_limits(void)
 {
     uint8_t p[MCF_ETH_MAX];
-    /* A firewall that cannot judge IPv6 lets none of it through. */
-    begin(NETWORK("", "mtu=1300", "-rule|block|any|any|tcp/80\n"));
-    wait_for(250);
-    const uint8_t *q = after(A, A, p, build(p, A, "r1.int1", "fd00:2::c", MCF_ICMP6, 64, 64));
-    CHECK(q[L4] == MCF_IP6_UNREACHABLE && q[L4 + 1] == 1 && !count[C]);
     /* With manual routing, a router knows only its own networks. */
     begin(NETWORK("routing=manual\n", "mtu=1300", ""));
     wait_for(250);
@@ -473,6 +468,171 @@ static void test_probes(void)
     CHECK(wrong(ROW("", "", "", "") "[test-hosts]\nw|W\n-iface|i|address=10.0.7.1/24|gateway6=fd00:8::1\n", "the same prefix"));
 }
 
+/* A TCP packet, or another with ports, from any address of a host. */
+static size_t build_ports(uint8_t *p, int host, const char *source, const char *router, const char *to, int protocol, unsigned from_port, unsigned to_port)
+{
+    const mcf_ip6 from = ip(source);
+    const size_t n = build(p, host, router, to, protocol, 64, 24);
+    memcpy(p + MCF_IP6_SOURCE, from.b, 16);
+    mcf_put16(p + L4, from_port);
+    mcf_put16(p + L4 + 2, to_port);
+    p[L4 + 12] = 0x50;
+    p[L4 + 13] = 2;
+    return n;
+}
+
+/* Puts an extension header of 8 bytes in front of the rest. */
+static size_t extend(uint8_t *p, size_t n, int kind, unsigned second, uint32_t rest)
+{
+    memmove(p + L4 + 8, p + L4, n - L4);
+    memset(p + L4, 0, 8);
+    p[L4] = p[MCF_ETH + 6];
+    p[MCF_ETH + 6] = (uint8_t)kind;
+    mcf_put16(p + L4 + 2, second);
+    mcf_put32(p + L4 + 4, rest);
+    mcf_put16(p + MCF_ETH + 4, (uint32_t)(n - L4 + 8));
+    return n + 8;
+}
+
+/* A host asks whether somebody has an address already, as each does before it uses one. */
+static void try_address(int host, const char *address)
+{
+    uint8_t p[MCF_ND_LARGEST];
+    const mcf_ip6 wanted = ip(address);
+    const size_t n = mcf_nd_ask(p, macs[host], &wanted) - 8;
+    memset(p + MCF_IP6_SOURCE, 0, 16);
+    mcf_put16(p + MCF_ETH + 4, 24);
+    mcf_icmp6_sign(p, n);
+    send(host, p, n);
+}
+
+static int web(const char *from, const char *to, unsigned port)
+{
+    uint8_t p[MCF_ETH_MAX];
+    const uint8_t *q = after(A, C, p, build_ports(p, A, from, "r1.int1", to, MCF_TCP, 4000, port));
+    return count[C] && q[MCF_ETH + 6] == MCF_TCP && mcf_get16(q + L4 + 2) == port;
+}
+
+static uint64_t packets_of(int at_rule)
+{
+    mcf_rule_status s = {0};
+    CHECK(mcf_firewall_rule(mcf_fabric_firewall(f), t->ifaces[at("r1.int1")].device, at_rule, &s));
+    return s.packets;
+}
+
+static void test_firewall(void)
+{
+    uint8_t p[MCF_ETH_MAX];
+    const uint8_t *q;
+    size_t n;
+    begin(NETWORK("", "mtu=1300", "-rule|allow|a|c|tcp/80\n-rule|allow|fd00:1::/64|r1|icmp\n-rule|allow|10.0.0.0/8|any|any\n"
+                  "-rule|reject|any|internet|any\n-rule|allow|fd00:1::a|fd00:2::/64|udp/53\n-otherwise|block\n"));
+    wait_for(250);
+    CHECK(count[A] == 1 && count[C] == 1); /* routers still tell the prefix, */
+    const mcf_ip6 r1 = ip("fd00:1::1");
+    CHECK(after(A, A, p, mcf_nd_ask(p, macs[A], &r1))[L4] == MCF_ND_FOUND); /* and neighbors find each other */
+
+    /* A rule with names is for the IPv6 addresses of these too, once they are known. */
+    CHECK(!web("fd00:1::a", "fd00:2::c", 80));
+    try_address(C, "fd00:2::c");
+    CHECK(web("fd00:1::a", "fd00:2::c", 80) && !web("fd00:1::a", "fd00:2::c", 81) && packets_of(1) == 1);
+    /* The answer comes back, and nothing else. */
+    q = after(C, A, p, build_ports(p, C, "fd00:2::c", "r2.int1", "fd00:1::a", MCF_TCP, 80, 4000));
+    CHECK(count[A] == 1 && q[MCF_ETH + 6] == MCF_TCP && packets_of(1) == 2);
+    after(C, A, p, build_ports(p, C, "fd00:2::c", "r2.int1", "fd00:1::a", MCF_TCP, 80, 4001));
+    CHECK(!count[A]);
+    /* Computers have several addresses, and change them. Those of others are not theirs. */
+    CHECK(web("fd00:1::aaaa", "fd00:2::c", 80) && !web("fd00:9::5", "fd00:2::c", 80));
+    try_address(A, "fd00:1::1");
+    CHECK(!web("fd00:1::1", "fd00:2::c", 80));
+    try_address(B, "fd00:1::b");
+    try_address(A, "fd00:1::b");
+    CHECK(!web("fd00:1::b", "fd00:2::c", 80));
+    char many[20];
+    for (int i = 0; i < 20; i++) {
+        snprintf(many, sizeof many, "fd00:1::%x", 0x100 + i);
+        CHECK(web(many, "fd00:2::c", 80));
+    }
+    CHECK(web("fd00:1::a", "fd00:2::c", 80));
+
+    /* Pings to the router, also with link-local addresses, and one that it sends itself. */
+    CHECK(after(A, A, p, build(p, A, "r1.int1", "fd00:1::1", MCF_ICMP6, 64, 64))[L4] == MCF_IP6_PONG && packets_of(2) == 1);
+    after(A, A, p, build(p, A, "r1.int1", "fd00:12::2", MCF_ICMP6, 64, 64)); /* another router */
+    CHECK(!count[A]);
+    CHECK(answers("r1.int1", "fd00:12::2") && !answers("r2.int1", "fd00:12::1") && probe("r1.int1", "fd00:12::2", 64, 80).state == MCF_PROBE_REFUSED);
+
+    /* Rejecting tells the sender, here for what is not in the lab. */
+    q = after(A, A, p, build(p, A, "r1.int1", "2606:4700::1111", MCF_ICMP6, 64, 64));
+    CHECK(q[L4] == MCF_IP6_UNREACHABLE && q[L4 + 1] == 1 && is(q + MCF_IP6_SOURCE, "fd00:1::1"));
+
+    /* An error about something that was let through passes, and no other. */
+    n = build_ports(p, A, "fd00:1::a", "r1.int1", "fd00:2::c", MCF_TCP, 4000, 80);
+    p[MCF_IP6_HOPS] = 2;
+    q = after(A, A, p, n);
+    CHECK(q[L4] == MCF_IP6_EXPIRED && is(q + MCF_IP6_SOURCE, "fd00:12::2"));
+    for (int port = 80; port < 82; port++) {
+        uint8_t quoted[MCF_IP6_HEADER + 24];
+        build_ports(p, A, "fd00:1::a", "r1.int1", "fd00:2::c", MCF_TCP, 4000, (unsigned)port);
+        memcpy(quoted, p + MCF_ETH, sizeof quoted);
+        n = build(p, C, "r2.int1", "fd00:1::a", MCF_ICMP6, 64, 8 + sizeof quoted);
+        p[L4] = MCF_IP6_TOO_BIG;
+        memcpy(p + L4 + 8, quoted, sizeof quoted);
+        mcf_icmp6_sign(p, n);
+        after(C, A, p, n);
+        CHECK(count[A] == (port == 80));
+    }
+
+    /* Behind other headers, and in pieces: the later ones go the way of the first. */
+    after(A, C, p, extend(p, build_ports(p, A, "fd00:1::a", "r1.int1", "fd00:2::c", MCF_TCP, 5000, 80), 60, 0, 0));
+    CHECK(count[C] == 1);
+    after(A, C, p, extend(p, build_ports(p, A, "fd00:1::a", "r1.int1", "fd00:2::c", MCF_TCP, 5000, 81), 0, 0, 0));
+    CHECK(!count[C]);
+    for (unsigned port = 53; port < 55; port++) {
+        n = extend(p, build_ports(p, A, "fd00:1::a", "r1.int1", "fd00:2::c", MCF_UDP, 5000, port), 44, 1, port);
+        after(A, C, p, n);
+        CHECK(count[C] == (port == 53));
+    }
+    for (unsigned id = 53; id < 56; id++) { /* where the ports would be is only data */
+        n = extend(p, build_ports(p, A, "fd00:1::a", "r1.int1", "fd00:2::c", MCF_UDP, 5000, 53), 44, 24, id);
+        after(A, C, p, n);
+        CHECK(count[C] == (id == 53));
+    }
+
+    /* What hides its ports, or looks like IPv4, passes only where everything does. */
+    mcf_firewall *w = mcf_fabric_firewall(f);
+    const int router = t->ifaces[at("r1.int1")].device;
+    for (int open = 0; open < 2; open++) {
+        mcf_firewall_otherwise(w, router, MCF_ALLOW);
+        for (int i = open ? 1 : 6; i < 6; i++)
+            CHECK(!mcf_firewall_remove(w, router, 1));
+        n = extend(p, build_ports(p, A, "fd00:1::a", "r1.int1", "fd00:2::c", MCF_TCP, 5000, 22), 44, 1, 99);
+        mcf_put16(p + MCF_ETH + 4, 12);
+        after(A, C, p, L4 + 12);
+        CHECK(count[C] == open);
+        after(A, C, p, build_ports(p, A, "::ffff:a00:105", "r1.int1", "fd00:2::c", MCF_TCP, 5000, 22));
+        CHECK(count[C] == open);
+        CHECK(web("fd00:1::a", "fd00:2::c", 22));
+    }
+
+    /* All of IPv6, and mistakes. */
+    begin(NETWORK("", "mtu=1300", "-rule|block|::/0|any|tcp\n-rule|block|0.0.0.0/0|any|icmp\n"));
+    CHECK(!web("fd00:1::a", "fd00:2::c", 80) && after(A, C, p, build(p, A, "r1.int1", "fd00:2::c", MCF_ICMP6, 64, 64))[L4] == MCF_IP6_PING);
+    CHECK(wrong(NETWORK("", "mtu=1300", "-rule|block|10.0.0.0/8|fd00::1|any\n"), "IPv4 to IPv6") &&
+          wrong(NETWORK("", "mtu=1300", "-rule|block|fd00::/8|10.0.0.1|any\n"), "IPv4 to IPv6") &&
+          wrong(NETWORK("", "mtu=1300", "-rule|block|fd00::/129|any|any\n"), "no") && wrong(NETWORK("", "mtu=1300", "-rule|block|any|fd00:::1|any\n"), "no"));
+
+    /* Damaged packets of any length do no harm. */
+    begin(NETWORK("", "mtu=1300", "-rule|allow|a|c|tcp/80\n-rule|reject|any|any|udp\n"));
+    for (size_t k = MCF_ETH; k < 118; k++)
+        for (int protocol = 0; protocol < 61; protocol++) {
+            n = build(p, A, "r1.int1", "fd00:2::c", protocol, 64, 64);
+            p[k] ^= 0xFF;
+            send(A, p, n);
+            mcf_put16(p + MCF_ETH + 4, (uint32_t)(k > L4 ? k - L4 : 0));
+            send(A, p, k > L4 ? k : L4);
+        }
+}
+
 static const char *set(const char *router, const char *to, const char *via)
 {
     char a[60], b[60], *field[2] = {a, b};
@@ -534,6 +694,7 @@ int main(void)
     test_limits();
     test_probes();
     test_manual();
+    test_firewall();
     mcf_fabric_free(f);
     free(t);
     FINISH();
