@@ -38,7 +38,7 @@ SCENARIOS = [
     *[scenario(f"delay-{d}ms", delay=d) for d in (1, 10, 50, 80, 150, 300)],
     # Frames 1 ms apart overtake each other when the jitter is more than that; those 20 ms apart cannot.
     scenario("jitter-50-5ms", delay=50, jitter=5),
-    scenario("jitter-50-20ms", delay=50, jitter=20),
+    scenario("jitter-50-20ms", delay=50, jitter=20, seconds=5),
     scenario("jitter-50-9ms-sparse", delay=50, jitter=9, pps=50, seconds=3),
     *[scenario(f"loss-{p}%", loss=p, pps=5000) for p in (1, 5, 10)],
     # More than fits, and then somewhat less than that.

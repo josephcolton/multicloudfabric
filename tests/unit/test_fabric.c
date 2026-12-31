@@ -296,6 +296,59 @@ static void test_links(void)
     CHECK(least >= 10000 && least < 10100 && most <= 30000 && most > 29900);
 }
 
+/* The delay has the mean and the spread that were set, however close together
+ * the frames are, and they stay in order without being held back. */
+static void test_jitter(void)
+{
+    static const struct { const char *settings; int64_t gap; double mean, jitter; } cases[] = {
+        {"delay=50ms|jitter=20ms", 10000, 50, 20},
+        {"delay=50ms|jitter=20ms", 1000000, 50, 20},
+        {"delay=50ms|jitter=20ms", 39000000, 50, 20},
+        {"delay=50ms|jitter=20ms", 41000000, 50, 20},
+        {"delay=80ms|jitter=10ms|bandwidth=50mbps", 300000, 80.16, 10},
+        {"delay=5ms|jitter=5ms", 1000000, 5, 5},
+    };
+    for (size_t c = 0; c < sizeof cases / sizeof *cases; c++) {
+        mcf_shaper s;
+        mcf_pipe pipe = {0};
+        uint8_t frame[1000] = {0};
+        char text[100], *rest = text;
+        snprintf(text, sizeof text, "%s", cases[c].settings);
+        for (char *end; rest; rest = end) {
+            if ((end = strchr(rest, '|')))
+                *end++ = 0;
+            CHECK(mcf_settings_apply(&pipe.settings, rest));
+        }
+        mcf_shaper_init(&s, 5 + c);
+        const double from = cases[c].mean - cases[c].jitter, width = 2 * cases[c].jitter;
+        /* 2000 seconds, or at least 200,000 frames */
+        int64_t count = 2000000000000 / cases[c].gap, previous = -1, part[4] = {0};
+        count = count < 200000 ? 200000 : count > 20000000 ? 20000000 : count;
+        double sum = 0, squares = 0;
+        int wrong = 0;
+        for (int64_t i = 0, at = 0; i < count; i++, at += cases[c].gap) {
+            CHECK(!mcf_shaper_push(&s, &pipe, 0, frame, sizeof frame, at));
+            mcf_shaped_frame *f = mcf_shaper_pop(&s, INT64_MAX - 1);
+            CHECK(f);
+            const double ms = (double)(f->due - at) / 1e6;
+            wrong += f->due <= previous || ms < from - 0.001 || ms > from + width + 0.001;
+            previous = f->due;
+            sum += ms;
+            squares += (ms - cases[c].mean) * (ms - cases[c].mean);
+            const int k = (int)((ms - from) / width * 4);
+            part[k < 0 ? 0 : k > 3 ? 3 : k]++;
+            free(f);
+        }
+        const double n = (double)count, spread = squares / n / (cases[c].jitter * cases[c].jitter / 3);
+        CHECK(!wrong);
+        CHECK(sum / n > cases[c].mean - 0.04 * cases[c].jitter && sum / n < cases[c].mean + 0.04 * cases[c].jitter);
+        CHECK(spread > 0.95 && spread < 1.05);
+        for (int k = 0; k < 4; k++)
+            CHECK((double)part[k] > 0.23 * n && (double)part[k] < 0.27 * n);
+        mcf_shaper_free(&s);
+    }
+}
+
 static void test_backbone(void)
 {
     enum { SOURCE = 0, RELAY, DEST };
@@ -1337,6 +1390,7 @@ int main(int argc, char **argv)
     test_links();
     snprintf(path, sizeof path, "%s/multi-cloud-relay.topology", argv[1]);
     CHECK(mcf_topology_load(t, path));
+    test_jitter();
     test_backbone();
     hostile(end);
     test_routing(argv[1], end);

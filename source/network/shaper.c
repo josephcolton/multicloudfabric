@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "network/shaper.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -41,6 +42,34 @@ static int64_t send_time(const mcf_link_settings *s, size_t bytes)
     return (int64_t)((double)bytes * 8e9 / (double)s->bandwidth_bps + 0.5);
 }
 
+/* How much the jitter adds to the delay of a frame sent at 'at', in nanoseconds.
+ * The delay grows or shrinks by half of the time that passes, and turns at its
+ * limits and at random moments between them. That makes all delays as likely. */
+static int64_t jitter(mcf_shaper *s, mcf_pipe *p, int64_t at)
+{
+    const double most = (double)p->settings.jitter_us * 1000, speed = 0.5;
+    double left = at > p->jitter_at ? (double)(at - p->jitter_at) : 0;
+    if (!p->jitter_way || left >= 2 * most) {
+        /* After so long, no delay can put this frame before the last one. */
+        p->jitter = chance(s) * 2 - 1;
+        p->jitter_way = chance(s) < 0.5 ? -1 : 1;
+        left = 0;
+    }
+    left *= speed / most; /* now how far it moves, of the 2 from one limit to the other */
+    while (left > 0) {
+        const double turn = -2 * log(1 - chance(s)), limit = 1 - p->jitter * p->jitter_way;
+        double step = turn < limit ? turn : limit;
+        const int turns = step <= left;
+        step = turns ? step : left;
+        p->jitter += step * p->jitter_way;
+        left -= step;
+        if (turns)
+            p->jitter_way = -p->jitter_way;
+    }
+    p->jitter_at = at > p->jitter_at ? at : p->jitter_at;
+    return (int64_t)(p->jitter * most);
+}
+
 int mcf_shaper_push(mcf_shaper *s, mcf_pipe *p, int target, const uint8_t *frame, size_t length,
                     int64_t now)
 {
@@ -74,9 +103,9 @@ int mcf_shaper_push(mcf_shaper *s, mcf_pipe *p, int target, const uint8_t *frame
     }
     int64_t delay = (int64_t)set->delay_us * 1000;
     if (set->jitter_us)
-        delay += (int64_t)((chance(s) * 2 - 1) * (double)set->jitter_us * 1000);
+        delay += jitter(s, p, sent);
     int64_t due = sent + (delay > 0 ? delay : 0);
-    if (due < p->last_due)
+    if (due < p->last_due) /* the settings were changed */
         due = p->last_due;
 
     if (s->count == s->limit) {

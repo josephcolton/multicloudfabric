@@ -17,7 +17,7 @@ The operating system sometimes stops the probe itself. The probe notices when th
 
 ## Results of 2026-12-30
 
-All on one computer (Intel Core i7-12700, Windows 11), with MCFabric 0.2.1, three rounds of 4 seconds, and 1,000 frames per second for the delays:
+All on one computer (Intel Core i7-12700, Windows 11), with MCFabric 0.2.1 (and the version after it for [jitter](#jitter)), three rounds of 4 seconds, and 1,000 frames per second for the delays:
 
 - **MCFabric, Windows:** as most people use it.
 - **MCFabric, Linux** and **netem, Linux:** in WSL 2, with Linux 6.18.
@@ -60,17 +60,23 @@ With 1%, 5% and 10%, from 60,000 frames each, every system lost what it should w
 
 ### Jitter
 
-**The two systems mean different things by jitter.** With 50 ms and a jitter of 20 ms, frames should take from 30 to 70 ms:
+With 50 ms and a jitter of 20 ms, frames should take from 30 to 70 ms, each time in between being as likely. Here with 1,000 frames per second:
 
 | | Mean | Spread (sd) | Frames that overtook another |
 |---|---|---|---|
-| Ideal, if frames may overtake each other | 50.0 | 11.5 | |
-| netem, 1,000 frames per second | 50.0 | 11.5 | 80% |
-| MCFabric, 1,000 frames per second | 63.0 | 3.8 | 0% |
+| Ideal | 50.0 | 11.5 | |
+| MCFabric, Windows | 50.3 | 11.5 | 0% |
+| MCFabric, Linux | 50.1 | 11.6 | 0% |
+| MCFabric 0.2.1 and older | 63.0 | 3.8 | 0% |
+| netem, Linux | 50.0 | 11.5 | 80% |
 
-MCFabric never puts frames out of order, so each one also waits for the slowest before it. When frames follow each other closely, **the mean delay grows and the spread shrinks**. With frames 20 ms apart and a jitter of 9 ms, none can catch up with another, and both systems give what was set. netem behaves like MCFabric once it also has a rate: with 80 ms, 10 ms of jitter and 50 Mbps, the mean was 88.9 ms with netem and 87.4 to 87.7 ms with MCFabric.
+**netem draws a new delay for every frame**, so frames that follow each other closely arrive in another order. On real paths, that is rare within one connection.
 
-Neither is wrong. On real paths, frames of one connection rarely overtake each other. But a mean above the setting surprises, and a paper that uses jitter should say which kind it was.
+**MCFabric lets the delay wander** between its limits, slowly enough that no frame catches up with the one before it. Frames close together have similar delays, and frames that are further apart than twice the jitter have unrelated ones. A paper that uses jitter should say which kind it was.
+
+MCFabric 0.2.1 and older drew a new delay for every frame, and held frames back to keep them in order. That made the mean longer and the spread smaller. netem does the same once it also has a rate: with 80 ms, 10 ms of jitter and 50 Mbps, its mean was 88.9 ms, where 80.2 ms is right. MCFabric now gives 80.5 ms.
+
+The MCFabric measurements with jitter were repeated after this change, with 20 seconds a round for 20 ms of jitter. A wandering delay needs longer runs than independent ones for its mean to settle: over a few seconds, it can be a millisecond or two off.
 
 ## Limits
 
