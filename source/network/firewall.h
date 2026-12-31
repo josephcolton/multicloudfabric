@@ -14,7 +14,6 @@
  */
 typedef struct mcf_firewall mcf_firewall;
 
-enum { MCF_RULE_ADDRESSES = 64 };
 typedef struct {
     /* Finds the addresses of a device or interface, with those of IPv4 as in mcf_ip6_from_ip().
      * Returns how many there are now. */

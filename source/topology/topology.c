@@ -275,7 +275,7 @@ static int parse_router_iface(parser *p, mcf_iface *f, const char *full_name, in
         if (value && !strcmp(field[k], "address")) {
             if (!parse_address(p, f, value))
                 return 0;
-        } else if (value && !region && !strcmp(field[k], "address6")) {
+        } else if (value && !strcmp(field[k], "address6")) {
             if (!parse_address6(p, f, value))
                 return 0;
         } else if (value && !strcmp(field[k], "range")) {
@@ -1831,6 +1831,8 @@ static int parse_rule(parser *p, int router, char **field, int count)
 const char *mcf_egress_read(const mcf_topology *t, mcf_egress *e, char **field, int count)
 {
     uint32_t network, mask;
+    mcf_ip6 network6;
+    int bits;
     if (count != 3 || strlen(field[1]) >= sizeof e->to)
         return "write an egress cost like client.int1|server|0.09, for each GB; or with 'default' for all other destinations";
     e->iface = mcf_topology_find(t, field[0]);
@@ -1840,7 +1842,7 @@ const char *mcf_egress_read(const mcf_topology *t, mcf_egress *e, char **field, 
     if (type != MCF_HOST && type != MCF_TEST && type != MCF_ROUTER)
         return "only hosts, test hosts and routers can have egress costs; use the other end of the link";
     strcpy(e->to, field[1]);
-    if (strcmp(e->to, "default") != 0 && !mcf_read_subnet(e->to, &network, &mask)) {
+    if (strcmp(e->to, "default") != 0 && !mcf_read_subnet(e->to, &network, &mask) && !mcf_read_subnet6(e->to, &network6, &bits)) {
         const char *wrong = target_problem(t, t->ifaces[e->iface].device, e->to);
         if (wrong)
             return wrong;
@@ -1991,6 +1993,12 @@ static int check_ip6(parser *p, int i)
                 return fail_at(p, p->iface_line[i], "'%s' and '%s' have the same IPv6 address", a, b);
         } else if (mcf_ip6_near(&f->address6, &g->address6, f->bits6 < g->bits6 ? f->bits6 : g->bits6)) {
             return fail_at(p, p->iface_line[i], "this IPv6 prefix overlaps another one on '%s'; every network needs its own", a, "");
+        }
+        if (f->device == g->device && t->devices[f->device].type == MCF_BACKBONE) {
+            const unsigned there = t->paths[f->region][g->region].settings.mtu, back = t->paths[g->region][f->region].settings.mtu;
+            if ((there && there < MCF_IP6_MTU) || (back && back < MCF_IP6_MTU))
+                return fail_at(p, p->iface_line[i], "IPv6 needs an MTU of at least 1280, also from here to '%s'",
+                               t->devices[t->ifaces[mcf_topology_peer(t, k)].device].name, "");
         }
     }
     for (int k = 0; k < t->link_count; k++) {

@@ -55,7 +55,7 @@ Hosts have no address settings, because addressing is configured inside the VM's
 
 ### IPv6
 
-IPv6 is off unless a router interface or test host has `address6=`. Then it works beside IPv4, for traffic inside the network:
+IPv6 is off unless a router interface, a region of a cloud or a test host has `address6=`. Then it works beside IPv4, for traffic inside the network:
 
 ```text
 [routers]
@@ -71,14 +71,14 @@ r1|Router 1
 - With `routing=manual`, `-route|fd00:2::/64|fd00:12::2` is a route to an IPv6 network, and `::/0` is all others. `default` means the same if the next router is written as an IPv6 address. See [Manual routes](#manual-routes).
 - Test hosts and routers can ping, trace and TCP ping IPv6 addresses. `-6` chooses the one of a device, as in `net ping my-network test1 server -6`. That of a VM is known once it has used it.
 - [Firewall rules](#firewalls) are for IPv6 too.
-- Links need an MTU of at least 1280. Routers do not split IPv6 packets. They tell the sender what fits.
+- Regions of clouds take `address6=` like a router interface. Traffic between two of them uses the same path as IPv4, with its delay, bandwidth and MTU, and nothing leads from a region with IPv6 to one without it.
+- [Egress costs](#egress) count IPv6 traffic too, also those between regions.
+- Links and paths between regions need an MTU of at least 1280. Routers do not split IPv6 packets. They tell the sender what fits.
 
 Not possible yet:
 
 - The internet over IPv6. A VM that tries gets "no route" at once, and then uses IPv4.
-- IPv6 addresses for regions of clouds.
 - Streams of test hosts and their forwarded ports over IPv6. They can ping, and answer.
-- [Egress costs](#egress) for IPv6 traffic, which is not counted.
 
 A switch passes on IPv6 in any case, so VMs on the same switch can always reach each other with their link-local addresses.
 
@@ -153,7 +153,7 @@ A backbone is `name|Description`, followed by:
 |---|---|
 | `-metrics\|file\|delay=rtt-ms\|bandwidth=kbps` | Metrics file for region pairs, and the units it uses. The path is relative to the topology file. |
 | `-egress\|aws.egress` | Egress file with the prices of one cloud. Several can be given. See [Prices](#prices-of-a-cloud). |
-| `-region\|name\|address=10.1.0.1/24\|dhcp=server` | Adds a region. Takes the same `address`, `dhcp`, `range` and `mac` settings as a router interface, plus `nat` (below). |
+| `-region\|name\|address=10.1.0.1/24\|dhcp=server` | Adds a region. Takes the same `address`, [`address6`](#ipv6), `dhcp`, `range` and `mac` settings as a router interface, plus `nat` (below). |
 | `-reserve\|host.interface\|address` | DHCP reservation, as on a router. |
 | `-oneway\|region\|region\|settings...` | The same as `-path`, but only from the first region to the second. |
 | `-path\|region\|region\|settings...` | Replaces metrics for one pair, in both directions. Takes the same settings as a link; any not given still come from the metrics file. |
@@ -315,9 +315,9 @@ app.int1|default|0.09
 ```
 
 - This works like the rules of a firewall: the first line that fits counts, so put special destinations first. `default` fits everything that is left, and must be the last line of its interface. What fits none is free.
-- A destination is a device, an interface such as `server.int1`, an address, or a subnet. The address of a virtual machine is found out while it runs. A device means all of its addresses.
+- A destination is a device, an interface such as `server.int1`, an address, or a subnet. The address of a virtual machine is found out while it runs. A device means all of its addresses, also those of [IPv6](#ipv6), of which a virtual machine can have up to 8. **An address or a subnet is only for its own kind:** `10.0.2.0/24` does not fit what goes to the same devices by IPv6, so add a line for `fd00:2::/64`. `default` fits both.
 - Hosts, test hosts and routers can have costs. A switch has none: use the other end of the link. For traffic to the internet, use the router's `nat` interface.
-- Whole IP packets count, with their headers. A packet that is lost on the way was sent, so it costs too, but not one that the link itself had no room for.
+- Whole IP packets count, with their headers. That of IPv6 has 20 bytes more, so the same data costs slightly more. Messages with which neighbors and routers find each other are free, like ARP. A packet that is lost on the way was sent, so it costs too, but not one that the link itself had no room for.
 - Only the destination of the packet matters. For a relay that is the relay itself, which then pays for what it sends on.
 - `currency=USD` in `[global]` is only a name. Default: `USD`.
 - There are no steps for large amounts yet, such as a free first 100 GB.

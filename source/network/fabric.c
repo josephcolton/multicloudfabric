@@ -423,6 +423,8 @@ static void cross_backbone(mcf_fabric *f, int from, int to, uint8_t *p, size_t n
 /* --- Router: packets --------------------------------------------------------- */
 
 static void route(mcf_fabric *f, int device, int from, uint8_t *p, size_t n);
+static void to_router6(mcf_fabric *f, int device, int iface, const mcf_ip6 *answer_from, uint8_t *p, size_t n);
+static int own_address6(const mcf_fabric *f, int device, const mcf_ip6 *ip);
 static int is_backbone(const mcf_fabric *f, int device);
 
 static void to_internet(mcf_fabric *f, int device, const uint8_t *p, size_t n)
@@ -887,7 +889,13 @@ forward:
 static void reach_region(mcf_fabric *f, int iface, uint8_t *p, size_t n)
 {
     int device = f->t->ifaces[iface].device;
-    if (own_address(f, device, mcf_get32(p + 30)))
+    if (mcf_get16(p + 12) == MCF_TYPE_IP6) {
+        const mcf_ip6 dest = mcf_ip6_at(p + MCF_IP6_DEST);
+        if (own_address6(f, device, &dest))
+            to_router6(f, device, iface, &dest, p, n);
+        else
+            send_to_neighbor6(f, iface, &dest, p, n);
+    } else if (own_address(f, device, mcf_get32(p + 30)))
         to_router(f, device, iface, p, n);
     else
         send_to_neighbor(f, iface, mcf_get32(p + 30), p, n);
@@ -931,10 +939,16 @@ static int own_address6(const mcf_fabric *f, int device, const mcf_ip6 *ip)
     return 0;
 }
 
-/* Sends a packet to a neighbor, or to the next router on its way. */
-static void send_on6(mcf_fabric *f, mcf_route6 way, uint8_t *p, size_t n)
+/* Whether a packet at one region of a backbone goes on to another. */
+static int crosses6(const mcf_fabric *f, int device, int from, mcf_route6 way) { return is_backbone(f, device) && from >= 0 && from != way.iface; }
+
+/* Sends a packet to a neighbor, to the next router on its way, or from a region to another. */
+static void send_on6(mcf_fabric *f, int device, int from, mcf_route6 way, uint8_t *p, size_t n)
 {
-    send_to_neighbor6(f, way.iface, &way.via, p, n);
+    if (crosses6(f, device, from, way))
+        cross_backbone(f, from, way.iface, p, n);
+    else
+        send_to_neighbor6(f, way.iface, &way.via, p, n);
 }
 
 /* The way from a router to an address. A link-local one is on the network where it was seen. */
@@ -990,13 +1004,23 @@ static void send_error6(mcf_fabric *f, int device, int at, int type, int code, s
     e[HEADERS - 7] = (uint8_t)code;
     mcf_put32(e + HEADERS - 4, (uint32_t)mtu);
     memcpy(e + HEADERS, p + MCF_ETH, quote);
-    mcf_ip6_wrap(e, broadcast, broadcast, MCF_ICMP6, own_address6(f, device, &dest) ? &dest : &f->t->ifaces[way.iface].address6,
-                 &source, 8 + quote);
+    mcf_ip6_wrap(e, broadcast, broadcast, MCF_ICMP6, own_address6(f, device, &dest) ? &dest :
+                 &f->t->ifaces[crosses6(f, device, at, way) ? at : way.iface].address6, &source, 8 + quote);
     mcf_icmp6_sign(e, HEADERS + quote);
-    send_on6(f, way, e, HEADERS + quote);
+    send_on6(f, device, at, way, e, HEADERS + quote);
 }
 
-/* Routers do not split IPv6 packets. The sender does, once it is told what fits. */
+/* Routers do not split IPv6 packets. The sender does, once it is told what fits. Returns 0 if this one does not. */
+static int is_small6(mcf_fabric *f, int device, int from, mcf_route6 way, const uint8_t *p, size_t n)
+{
+    size_t mtu = least_mtu(MCF_HIGHEST_MTU, mcf_fabric_link(f, way.iface));
+    if (crosses6(f, device, from, way))
+        mtu = least_mtu(mtu, mcf_fabric_path(f, from, way.iface));
+    if (n - MCF_ETH > mtu)
+        send_error6(f, device, from, MCF_IP6_TOO_BIG, 0, mtu, p, n);
+    return n - MCF_ETH <= mtu;
+}
+
 static void route6(mcf_fabric *f, int device, int from, uint8_t *p, size_t n)
 {
     const mcf_ip6 dest = mcf_ip6_at(p + MCF_IP6_DEST);
@@ -1009,13 +1033,10 @@ static void route6(mcf_fabric *f, int device, int from, uint8_t *p, size_t n)
         send_error6(f, device, from, MCF_IP6_UNREACHABLE, 0, 0, p, n);
         return;
     }
-    const size_t mtu = least_mtu(MCF_HIGHEST_MTU, mcf_fabric_link(f, way.iface));
-    if (n - MCF_ETH > mtu) {
-        send_error6(f, device, from, MCF_IP6_TOO_BIG, 0, mtu, p, n);
+    if (!is_small6(f, device, from, way, p, n))
         return;
-    }
     p[MCF_IP6_HOPS]--;
-    send_on6(f, way, p, n);
+    send_on6(f, device, from, way, p, n);
 }
 
 /* Sends a TCP packet without data for a probe. */
@@ -1086,7 +1107,7 @@ static void to_router6(mcf_fabric *f, int device, int iface, const mcf_ip6 *answ
     memcpy(p + MCF_IP6_DEST, source.b, 16);
     p[MCF_IP6_HOPS] = 64;
     mcf_icmp6_sign(p, n);
-    send_on6(f, way, p, n);
+    send_on6(f, device, iface, way, p, n);
 }
 
 /* Tells a network its prefix, from which computers make their own addresses, and that
@@ -1156,7 +1177,12 @@ static void router_frame6(mcf_fabric *f, int iface, const uint8_t *frame, size_t
         return;
     if (!let_in6(f, i->device, iface, p, n))
         return;
-    if (own || everybody)
+    const int there = is_backbone(f, i->device) ? mcf_topology_toward6(f->t, i->device, &dest) : -1;
+    if (own && there >= 0 && there != iface) { /* a gateway is in its region */
+        const mcf_route6 way = {there, dest};
+        if (is_small6(f, i->device, iface, way, p, n))
+            send_on6(f, i->device, iface, way, p, n);
+    } else if (own || everybody)
         to_router6(f, i->device, iface, everybody ? &local : &dest, p, n);
     else if (is_test(f, i->device))
         return; /* it passes nothing on */
@@ -1269,14 +1295,19 @@ static void send_traffic(void *context, int iface, uint8_t *p, size_t n)
 
 static uint32_t find_for_traffic(void *context, const char *name) { return mcf_fabric_address(context, name); }
 
+/* An interface by its name or that of its device. For a region it is that of its cloud, which has the address. */
+static int find_iface(const mcf_topology *t, const char *name)
+{
+    const int region = mcf_topology_region(t, name);
+    return region >= 0 ? region : mcf_topology_find(t, name);
+}
+
 uint32_t mcf_fabric_address(const mcf_fabric *f, const char *name)
 {
     const mcf_topology *t = f->t;
     unsigned a, b, c, d;
     char rest;
-    int i = mcf_topology_find(t, name);
-    if (i < 0)
-        i = mcf_topology_region(t, name);
+    int i = find_iface(t, name);
     for (int k = 0; i < 0 && k < t->iface_count; k++) /* a router has several; take the first */
         if (t->ifaces[k].address && !strcmp(t->devices[t->ifaces[k].device].name, name))
             i = k;
@@ -1290,7 +1321,7 @@ uint32_t mcf_fabric_address(const mcf_fabric *f, const char *name)
 int mcf_fabric_address6(const mcf_fabric *f, const char *name, mcf_ip6 *out)
 {
     const mcf_topology *t = f->t;
-    int i = mcf_topology_find(t, name);
+    int i = find_iface(t, name);
     for (int k = 0; i < 0 && k < t->iface_count; k++)
         if (t->ifaces[k].bits6 && !strcmp(t->devices[t->ifaces[k].device].name, name))
             i = k;
@@ -1300,39 +1331,22 @@ int mcf_fabric_address6(const mcf_fabric *f, const char *name, mcf_ip6 *out)
     return !mcf_ip6_is_none(out);
 }
 
-/* A router can have several addresses. */
-static int find_all(void *context, const char *name, uint32_t out[MCF_EGRESS_ADDRESSES])
+enum { MOST_IP = 8 }; /* of IPv4, so that there is room for the others */
+
+/* All addresses of a device, for firewall rules and egress costs. A router can have several, and a host with IPv6 too. */
+static int find_all(void *context, const char *name, mcf_ip6 out[MCF_RULE_ADDRESSES])
 {
     const mcf_fabric *f = context;
     const mcf_topology *t = f->t;
-    const int one = mcf_topology_find(t, name);
+    const int one = find_iface(t, name);
     int count = 0;
-    for (int i = one < 0 ? 0 : one; i < (one < 0 ? t->iface_count : one + 1) && count < MCF_EGRESS_ADDRESSES; i++) {
+    for (int i = one < 0 ? 0 : one; i < (one < 0 ? t->iface_count : one + 1) && count < MOST_IP; i++) {
         const mcf_iface *x = &t->ifaces[i];
         /* A VM that passes on packets has only the address that it answers for. */
         const uint32_t ip = x->address ? x->address : f->hosts[i].own_ip ? f->hosts[i].own_ip : f->hosts[i].ip;
         if (ip && (one >= 0 || !strcmp(t->devices[x->device].name, name)))
-            out[count++] = ip;
+            out[count++] = mcf_ip6_from_ip(ip);
     }
-    if (!count && mcf_topology_region(t, name) >= 0)
-        out[count++] = t->ifaces[mcf_topology_region(t, name)].address;
-    return count;
-}
-
-mcf_relay *mcf_fabric_relay(mcf_fabric *f) { return f->relay; }
-mcf_book *mcf_fabric_egress(mcf_fabric *f) { return f->egress; }
-mcf_firewall *mcf_fabric_firewall(mcf_fabric *f) { return f->firewall; }
-
-/* The same for firewall rules, with IPv6. */
-static int find_both(void *context, const char *name, mcf_ip6 out[MCF_RULE_ADDRESSES])
-{
-    const mcf_fabric *f = context;
-    const mcf_topology *t = f->t;
-    const int one = mcf_topology_find(t, name);
-    uint32_t four[MCF_EGRESS_ADDRESSES];
-    int count = find_all(context, name, four);
-    for (int i = 0; i < count; i++)
-        out[i] = mcf_ip6_from_ip(four[i]);
     for (int i = one < 0 ? 0 : one; i < (one < 0 ? t->iface_count : one + 1) && count + MCF_OWN_ADDRESSES <= MCF_RULE_ADDRESSES; i++) {
         const mcf_iface *x = &t->ifaces[i];
         if (one < 0 && strcmp(t->devices[x->device].name, name) != 0)
@@ -1346,6 +1360,10 @@ static int find_both(void *context, const char *name, mcf_ip6 out[MCF_RULE_ADDRE
     }
     return count;
 }
+
+mcf_relay *mcf_fabric_relay(mcf_fabric *f) { return f->relay; }
+mcf_book *mcf_fabric_egress(mcf_fabric *f) { return f->egress; }
+mcf_firewall *mcf_fabric_firewall(mcf_fabric *f) { return f->firewall; }
 
 static int in_lab(void *context, const mcf_ip6 *ip)
 {
@@ -1385,7 +1403,7 @@ mcf_fabric *mcf_fabric_new(const mcf_topology *t, const mcf_fabric_callbacks *ca
     f->traffic = mcf_traffic_new(t, &(mcf_traffic_callbacks){send_traffic, find_for_traffic, f}, 0);
     f->egress = mcf_book_new(t, find_all, f);
     f->relay = mcf_relay_new(t, find_for_traffic, f);
-    f->firewall = mcf_firewall_new(t, &(mcf_firewall_callbacks){find_both, in_lab, f});
+    f->firewall = mcf_firewall_new(t, &(mcf_firewall_callbacks){find_all, in_lab, f});
     if (!f->paths || !f->routing || !f->traffic || !f->egress || !f->relay || !f->firewall)
         goto fail;
     for (size_t a = 0; a < regions; a++)
@@ -1471,7 +1489,7 @@ static int could_have6(const mcf_fabric *f, int iface, const mcf_ip6 *ip)
     return near;
 }
 
-/* Learns the IPv6 addresses of a host, so that firewall rules with its name can find them. Before it uses one,
+/* Learns the IPv6 addresses of a host, so that firewall rules and egress costs with its name can find them. Before it uses one,
  * it asks whether somebody else has it (RFC 4862), so even its first packet from there is known. */
 static void learn_own6(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
 {
@@ -1488,8 +1506,10 @@ static void learn_own6(mcf_fabric *f, int iface, const uint8_t *frame, size_t n)
         return;
     memmove(own + 1, own, (size_t)at * sizeof *own);
     own[0] = ip;
-    if (fresh)
+    if (fresh) {
+        mcf_book_refresh(f->egress);
         mcf_firewall_refresh(f->firewall);
+    }
 }
 
 void mcf_fabric_from_host(mcf_fabric *f, int iface, const uint8_t *frame, size_t n, int64_t now)

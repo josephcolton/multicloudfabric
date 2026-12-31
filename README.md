@@ -312,7 +312,7 @@ VLANs can be changed only while the network is off. See [VLANs](docs/topology_fo
 
 ### Use IPv6
 
-In versions after 0.2.1. In the editor, click the background and tick **Use IPv6 too**. Every router and test host gets IPv6 addresses beside the others, which can be changed at each interface. Start the network, and the virtual machines make their own IPv6 addresses within a few seconds. Routers find the ways, also around a failure, and the **Routing table** and **ARP table** show both kinds of addresses.
+In versions after 0.2.1. In the editor, click the background and tick **Use IPv6 too**. Every router, region of a cloud and test host gets IPv6 addresses beside the others, which can be changed at each interface. Start the network, and the virtual machines make their own IPv6 addresses within a few seconds. Routers find the ways, also around a failure, and the **Routing table** and **ARP table** show both kinds of addresses.
 
 To try it, type this in Ubuntu, with an address of the other virtual machine from `ip -6 addr`:
 
@@ -323,11 +323,11 @@ tracepath -6 fd00:2::5054:ff:fe12:3456
 
 Test hosts and routers can use it too: in the **To** list of **Ping**, **TCP ping** and **Traceroute**, choose a device with its IPv6 address. From scripts, end the command with `-6`, as in `mcfabric-cli net ping my-network r1 server -6`.
 
-[Firewalls](#protect-a-network-with-a-firewall) check IPv6 too. A rule about a device is for all its addresses, but one about a network like `10.0.1.0/24` is only for IPv4. Add a second one for its IPv6 network, such as `fd00:1::/64`, or its devices get around the first. The form for a rule reminds you.
+[Firewalls](#protect-a-network-with-a-firewall) check IPv6 too. A rule about a device is for all its addresses, but one about a network like `10.0.1.0/24` is only for IPv4. Add a second one for its IPv6 network, such as `fd00:1::/64`, or its devices get around the first. The form for a rule reminds you. [Egress costs](#see-what-traffic-costs) work the same way: a price for a device or **Everywhere else** counts both kinds, and one for a network only its own.
 
 In a virtual machine, [tcpping](https://github.com/josephcolton/tcpping) tests TCP ports over IPv6, with `tcpping -6 -p 22` and an address.
 
-IPv6 works inside the network, not to the internet, and not yet with clouds or the traffic that test hosts send. See [IPv6](docs/topology_format.md#ipv6).
+IPv6 works inside the network, not to the internet, and not yet for the traffic that test hosts send. See [IPv6](docs/topology_format.md#ipv6).
 
 ## Make traffic
 

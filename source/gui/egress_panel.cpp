@@ -162,7 +162,8 @@ void EgressPanel::ask(bool old)
     to->setObjectName("egressTo");
     to->setEditable(true);
     to->setInsertPolicy(QComboBox::NoInsert);
-    to->setToolTip(tr("A device, an address, or a subnet such as 10.0.2.0/24"));
+    to->setToolTip(tr("A device, with all its addresses, or an address, or a subnet such as 10.0.2.0/24. "
+                       "A subnet is only for IPv4 or IPv6, so a network with both needs two prices."));
     const auto fill = [&] {
         to->clear();
         for (const EgressSource &s : std::as_const(sources)) {
@@ -207,8 +208,11 @@ void EgressPanel::ask(bool old)
         const int i = to->findText(to->currentText());
         target = i >= 0 ? to->itemData(i).toString() : to->currentText().trimmed();
         quint32 network, mask;
+        mcf_ip6 network6;
+        int bits;
         QString why;
-        if (i < 0 && !mcf_read_subnet(target.toUtf8().constData(), &network, &mask))
+        if (i < 0 && !mcf_read_subnet(target.toUtf8().constData(), &network, &mask) &&
+            !mcf_read_subnet6(target.toUtf8().constData(), &network6, &bits))
             why = tr("Choose a device, or write an address like 10.0.2.10 or a subnet like 10.0.2.0/24.");
         for (const EgressRule &r : std::as_const(rules))
             if (r.from == from->currentData().toString() && r.to == target && !(old && r.to == was.to))

@@ -156,7 +156,7 @@ static const char more_usage[] = /* a compiler need not take longer strings */
     "  egress show NETWORK         show what the traffic that left cost so far\n"
     "  egress set NETWORK INTERFACE TO PRICE\n"
     "                              set the price for each GB that leaves at an interface, such\n"
-    "                              as client.int1, for TO: a device, address or subnet, or\n"
+    "                              as client.int1, for TO: a device, address or subnet (IPv4 or IPv6), or\n"
     "                              'default' for all that no other price is for; or a\n"
     "                              region of a cloud, for TO another, itself or 'internet'\n"
     "  egress remove NETWORK INTERFACE TO\n"

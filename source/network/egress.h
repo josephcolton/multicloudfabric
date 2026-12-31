@@ -20,9 +20,8 @@ typedef struct {
     double cost;
 } mcf_egress_status;
 
-enum { MCF_EGRESS_ADDRESSES = 8 };
-/* Finds the addresses of a device or interface. Returns how many there are now. */
-typedef int (*mcf_egress_find)(void *context, const char *name, uint32_t out[MCF_EGRESS_ADDRESSES]);
+/* Finds the addresses of a device or interface, with those of IPv4 as in mcf_ip6_from_ip(). Returns how many there are now. */
+typedef int (*mcf_egress_find)(void *context, const char *name, mcf_ip6 out[MCF_RULE_ADDRESSES]);
 
 mcf_book *mcf_book_new(const mcf_topology *t, mcf_egress_find find, void *context);
 void mcf_book_free(mcf_book *b);

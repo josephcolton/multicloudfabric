@@ -189,7 +189,11 @@ static void test_files(void)
     CHECK(mcf_topology_parse(t, TWO("|address6=fd00::1/64", "", "|mtu=1280")) && mcf_topology_parse(t, TWO("", "", "|mtu=1000")));
     CHECK(wrong(TOP "mtu=1000\n[routers]\nr|R\n-iface|i|address=10.0.0.1/24|address6=fd00::1/64\n[hosts]\nh|H\n-iface|i\n[links]\nr.i|h.i\n", "at least 1280"));
     CHECK(wrong(TOP "[routers]\nr|R\n-iface|i|address=10.0.0.1/24|address6=fd00::1/64\n-iface|k|address=10.0.1.1/24|address6=fd00::2/48\n", "overlaps"));
-    CHECK(wrong(TOP "[clouds]\nc|C\n-region|x|address=10.0.0.1/24|address6=fd00::1/64\n", "not a valid interface setting"));
+#define REGIONS(second, path) TOP "[clouds]\nc|C\n-region|x|address=10.0.0.1/24|address6=fd00:1::1/64\n-region|y|address=10.0.1.1/24" second "\n-path|x|y|" path "\n"
+    CHECK(mcf_topology_parse(t, REGIONS("|address6=fd00:2::1/64|nat", "delay=1ms|mtu=1280")));
+    CHECK(mcf_topology_parse(t, REGIONS("", "mtu=1000")));
+    CHECK(wrong(REGIONS("|address6=fd00:2::1/64", "mtu=1279"), "at least 1280, also from here to 'x'"));
+    CHECK(wrong(REGIONS("|address6=fd00:1::2/64", "delay=1ms"), "overlaps"));
 }
 
 /* What a computer needs to choose an address by itself. */
@@ -468,6 +472,110 @@ static void test_probes(void)
     CHECK(wrong(ROW("", "", "", "") "[test-hosts]\nw|W\n-iface|i|address=10.0.7.1/24|gateway6=fd00:8::1\n", "the same prefix"));
 }
 
+/* a, b and test host x are in one region, and c in another. The third region has no IPv6. */
+#define CLOUD(routing) TOP routing "[clouds]\ncl|Cloud\n-region|one|address=10.0.1.1/24|address6=fd00:1::1/64\n-region|two|address=10.0.2.1/24|address6=fd00:2::1/64|nat\n" \
+    "-region|three|address=10.0.3.1/24\n-path|one|two|delay=50ms|mtu=1400\n-oneway|two|one|delay=30ms|mtu=1300\n[hosts]\na|A\n-iface|i\nb|B\n-iface|i\nc|C\n-iface|i\n" \
+    "[test-hosts]\nx|X\n-iface|i|address=10.0.1.10/24|address6=fd00:1::10/64\ny|Y\n-iface|i|address=10.0.2.10/24|address6=fd00:2::10/64\n" \
+    "z|Z\n-iface|i|address=10.0.3.10/24\n[links]\na.i|one.intX\nb.i|one.intX\nx.i|one.intX\nc.i|two.intX\ny.i|two.intX\nz.i|three.intX\n" \
+    "[egress]\none|two|10\none|one|1\ntwo|one|100\ntwo|internet|5\nx|y|3\nx|10.0.0.0/8|7\nx|fd00:1::/64|2\nx|default|4\n"
+
+static void try_address(int host, const char *address);
+
+static const mcf_region_cost *region_cost(const char *from, const char *to)
+{
+    return mcf_book_region(mcf_fabric_egress(f), t->ifaces[mcf_topology_region(t, from)].region, t->ifaces[mcf_topology_region(t, to)].region);
+}
+
+static uint64_t cost_to(const char *to)
+{
+    mcf_egress_status e;
+    for (int i = 0; mcf_book_rule(mcf_fabric_egress(f), i, &e); i++)
+        if (!strcmp(e.set.to, to))
+            return e.bytes;
+    CHECK(!"there is no such rule");
+    return 0;
+}
+
+/* Regions of a cloud, and what their IPv6 traffic costs. */
+static void test_cloud(void)
+{
+    uint8_t p[MCF_ETH_MAX];
+    mcf_ip6 found;
+    for (int manual = 0; manual < 2; manual++) { /* it has no routes, so this makes no difference */
+        begin(manual ? CLOUD("routing=manual\n") : CLOUD(""));
+        wait_for(250);
+        CHECK(count[A] == 1 && got[A][0].data[L4] == MCF_ND_ROUTER && is(got[A][0].data + L4 + 48, "fd00:1::") && is(got[C][0].data + L4 + 48, "fd00:2::"));
+        const uint8_t *q = after(A, C, p, build(p, A, "cl.r1", "fd00:2::c", MCF_ICMP6, 64, 64));
+        CHECK(q[L4] == MCF_IP6_PING && q[MCF_IP6_HOPS] == 63 && is(q + MCF_IP6_SOURCE, "fd00:1::a") && !memcmp(q + 6, t->ifaces[at("cl.r2")].mac, 6));
+        CHECK(region_cost("one", "two")->bytes == 104 && region_cost("one", "two")->cost == 104 * 10 / 1e9 && !region_cost("two", "one")->bytes);
+        /* Both gateways answer, the far one after the whole way. */
+        CHECK(answers("x.i", "fd00:1::1") && answers("x.i", "fd00:2::1") && answers("x.i", "fd00:2::10"));
+        const mcf_ip6 far = ip("fd00:2::1");
+        mcf_fabric_probe6(f, t->ifaces[at("x.i")].device, &far, 64, 0, now * MS);
+        for (int i = 0; i < 200 && mcf_fabric_probe_result(f).state == MCF_PROBE_WAITING; i++)
+            mcf_fabric_run(f, ++now * MS);
+        CHECK(mcf_fabric_probe_result(f).state == MCF_PROBE_REPLY && mcf_fabric_probe_result(f).time_ns >= 80 * MS && mcf_fabric_probe_result(f).time_ns < 81 * MS);
+        CHECK(probe("x.i", "fd00:2::10", 1, 0).state == MCF_PROBE_EXPIRED && is(mcf_fabric_probe_result(f).from6.b, "fd00:1::1"));
+        CHECK(probe("x.i", "fd00:2::10", 64, 80).state == MCF_PROBE_REFUSED && probe("x.i", "fd00:2::1", 64, 80).state == MCF_PROBE_REFUSED);
+        /* The far region finds out that nobody is there, and tells the sender. */
+        mcf_probe r = probe("x.i", "fd00:2::99", 64, 0);
+        CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 1 && is(r.from6.b, "fd00:2::1"));
+        r = probe("x.i", "2606:4700::1111", 64, 0); /* also where IPv4 reaches the internet */
+        CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 0 && is(r.from6.b, "fd00:1::1") && !internet);
+        CHECK(probe("y.i", "2606:4700::1111", 64, 0).state == MCF_PROBE_UNREACHABLE && !internet);
+        /* Each way has its own MTU. */
+        q = after(A, A, p, build(p, A, "cl.r1", "fd00:2::c", MCF_ICMP6, 64, 1361));
+        CHECK(q[L4] == MCF_IP6_TOO_BIG && mcf_get32(q + L4 + 4) == 1400 && is(q + MCF_IP6_SOURCE, "fd00:1::1") && !count[C]);
+        q = after(A, A, p, build(p, A, "cl.r1", "fd00:2::1", MCF_ICMP6, 64, 1361));
+        CHECK(q[L4] == MCF_IP6_TOO_BIG && mcf_get32(q + L4 + 4) == 1400);
+        CHECK(after(A, C, p, build(p, A, "cl.r1", "fd00:2::c", MCF_ICMP6, 64, 1360))[L4] == MCF_IP6_PING);
+        q = after(C, C, p, build(p, C, "cl.r2", "fd00:1::a", MCF_ICMP6, 64, 1261));
+        CHECK(q[L4] == MCF_IP6_TOO_BIG && mcf_get32(q + L4 + 4) == 1300 && is(q + MCF_IP6_SOURCE, "fd00:2::1"));
+    }
+    /* The name of a region is the address of its gateway. */
+    CHECK(mcf_fabric_address6(f, "two", &found) && is(found.b, "fd00:2::1") && !mcf_fabric_address6(f, "three", &found));
+    CHECK(mcf_fabric_address(f, "two") == 0x0A000201 && mcf_fabric_address(f, "three") == 0x0A000301);
+    begin(REGIONS("|address6=fd00:2::1/64", "delay=1ms")); /* also if nothing is linked to it */
+    CHECK(mcf_fabric_address(f, "y") == 0x0A000101 && mcf_fabric_address6(f, "y", &found) && is(found.b, "fd00:2::1"));
+    begin(CLOUD(""));
+    wait_for(250);
+
+    /* The first price that fits counts, by all addresses of a device, and subnets only for their own kind. */
+    mcf_book_clear(mcf_fabric_egress(f));
+    CHECK(answers("x.i", "fd00:2::10") && cost_to("y") == 104 && region_cost("one", "two")->bytes == 104 && region_cost("two", "one")->bytes == 104);
+    CHECK(answers("x.i", "fd00:2::1") && cost_to("default") == 104);
+    CHECK(answers("x.i", "fd00:1::1") && cost_to("fd00:1::/64") == 104 && !cost_to("10.0.0.0/8"));
+    CHECK(region_cost("one", "two")->bytes == 208 && !region_cost("one", "one")->bytes); /* a gateway costs nothing, nor does finding neighbors */
+    mcf_fabric_probe(f, t->ifaces[at("x.i")].device, 0x0A000301, 64, 0, now * MS);
+    wait_for(500);
+    CHECK(mcf_fabric_probe_result(f).state == MCF_PROBE_REPLY && cost_to("10.0.0.0/8") == 84 && cost_to("default") == 104);
+    answers("x.i", "fd00:1::a"); /* in the same region: only the ping counts, not the questions for its address */
+    CHECK(region_cost("one", "one")->bytes == 104 && cost_to("fd00:1::/64") == 208);
+
+    /* A price for a VM is also for the addresses that it makes up later. */
+    char text[3][20] = {"x", "c", "9"}, *field[] = {text[0], text[1], text[2]};
+    mcf_egress e;
+    CHECK(!mcf_egress_read(t, &e, field, 3) && !mcf_book_set(mcf_fabric_egress(f), &e));
+    const uint64_t others = cost_to("default");
+    try_address(C, "fd00:2::c");
+    probe("x.i", "fd00:2::c", 64, 0);
+    CHECK(cost_to("c") == 104 && cost_to("default") == others);
+    strcpy(text[1], "::/0");
+    CHECK(!mcf_egress_read(t, &e, field, 3) && !mcf_book_set(mcf_fabric_egress(f), &e));
+    probe("x.i", "fd00:2::99", 64, 0);
+    CHECK(cost_to("::/0") == 104 && cost_to("default") == others);
+
+    /* A region that is off. */
+    int two = 0;
+    while (strcmp(t->devices[two].name, "two") != 0)
+        two++;
+    mcf_fabric_power(f, two, 0, now * MS);
+    CHECK(!answers("x.i", "fd00:2::10") && answers("x.i", "fd00:1::1"));
+    mcf_fabric_power(f, two, 1, now * MS);
+    wait_for(500);
+    CHECK(answers("x.i", "fd00:2::10"));
+}
+
 /* A TCP packet, or another with ports, from any address of a host. */
 static size_t build_ports(uint8_t *p, int host, const char *source, const char *router, const char *to, int protocol, unsigned from_port, unsigned to_port)
 {
@@ -695,6 +803,7 @@ int main(void)
     test_probes();
     test_manual();
     test_firewall();
+    test_cloud();
     mcf_fabric_free(f);
     free(t);
     FINISH();

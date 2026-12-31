@@ -557,6 +557,52 @@ private slots:
             moved.tidyRoutes();
             QCOMPARE(moved.routes.size(), 2);
             QCOMPARE(check(moved, t.data()), QString());
+            /* So do the regions of a cloud, also one with the internet, and what is linked to them follows. */
+            {
+                Design c;
+                const int cloud = c.add(MCF_BACKBONE, {300, 100}), one = c.add(MCF_TEST, {100, 200}), two = c.add(MCF_TEST, {300, 200});
+                QCOMPARE(c.addRegion(cloud, "aws.us-east-1"), QString());
+                QCOMPARE(c.addRegion(cloud, "gcp.us-east1"), QString());
+                QCOMPARE(c.connect(one, cloud, "aws.us-east-1"), QString());
+                QCOMPARE(c.connect(two, cloud, "gcp.us-east1"), QString());
+                c.iface({cloud, "gcp.us-east1"})->nat = true;
+                c.setIpv6(true);
+                const auto region = [&](const char *name) { return c.iface({cloud, name})->address6; };
+                QCOMPARE((QStringList{region("aws.us-east-1"), region("gcp.us-east1"), c.find(one)->ifaces[0].address6, c.find(two)->ifaces[0].address6}),
+                         (QStringList{"fd00:1::1/64", "fd00:2::1/64", "fd00:1::10/64", "fd00:2::10/64"}));
+                Design grown = c;
+                QCOMPARE(grown.addRegion(cloud, "azure.eastus"), QString());
+                grown.tidyIpv6(c);
+                QCOMPARE(grown.iface({cloud, "azure.eastus"})->address6, "fd00:3::1/64");
+                grown.setAddress6({cloud, "gcp.us-east1"}, "fd00:44::1/64");
+                QCOMPARE(grown.find(two)->ifaces[0].address6, "fd00:44::10/64");
+                grown.setEgress({one, "int1"}, QString(), "fd00:44::/64", "0.5");
+                QCOMPARE(check(grown, t.data()), QString());
+                QVERIFY(t->egress_count == 1 && Design::read(grown.text(), *t).text() == grown.text());
+                grown.setIpv6(false);
+                QVERIFY(!grown.text().contains("address6"));
+
+                Design now = c;
+                NetworkEditor editor("clouds", c, {}, [&](const Design &next, const Design &) { now = next; return QString(); });
+                editor.resize(1100, 700);
+                editor.show();
+                find<NetworkCanvas>(editor, "canvas")->select(cloud);
+                QTRY_VERIFY(editor.findChild<QToolButton *>("region-aws.us-east-1"));
+                QTest::qWait(100); /* the panel is made anew */
+                find<QToolButton>(editor, "region-aws.us-east-1")->click();
+                QTest::qWait(100); /* and makes room for it */
+                auto *field = find<QLineEdit>(editor, "address6-aws.us-east-1");
+                QCOMPARE(field->text(), "fd00:1::1/64");
+                picture(editor, "ipv6-cloud");
+                field->setFocus();
+                field->selectAll();
+                QTest::keyClicks(field, "fd00:7::1/64");
+                QTest::keyClick(field, Qt::Key_Return);
+                QTRY_VERIFY(find<QPushButton>(editor, "save")->isEnabled());
+                QTest::mouseClick(find<QPushButton>(editor, "save"), Qt::LeftButton);
+                QCOMPARE(now.iface({cloud, "aws.us-east-1"})->address6, "fd00:7::1/64");
+                QCOMPARE(now.find(one)->ifaces[0].address6, "fd00:7::10/64");
+            }
             /* Test hosts by themselves have a prefix, too, and take that of a router that comes later. */
             Design late = e;
             const int c = late.add(MCF_TEST, {500, 200}), s = late.add(MCF_SWITCH, {500, 100});
