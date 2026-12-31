@@ -255,6 +255,17 @@ DeviceDialog::TestPage DeviceDialog::makeTest(Tool which)
         else if (x.address)
             p.to->addItem(deviceIcon(d.type), QString("%1 (%2)").arg(text(d.label), addressText(x.address)), addressText(x.address));
     }
+    for (int i = 0; i < t.iface_count; i++) { /* the same with IPv6, where that is used */
+        const mcf_iface &x = t.ifaces[i];
+        const mcf_device &d = t.devices[x.device];
+        const bool announced = std::any_of(t.ifaces, t.ifaces + t.iface_count, [&x](const mcf_iface &r) { return r.bits6 && r.lan == x.lan; });
+        char ip[MCF_IP6_TEXT];
+        mcf_ip6_format(ip, &x.address6);
+        if (d.type == MCF_HOST && !x.wildcard && announced)
+            p.to->addItem(deviceIcon(d.type), tr("%1 (its IPv6 address)").arg(hostTitle(t, i)), "ipv6:" + ifaceName(t, i));
+        else if (x.bits6)
+            p.to->addItem(deviceIcon(d.type), QString("%1 (%2)").arg(text(d.label), QString(ip)), QString(ip));
+    }
     p.go = new QPushButton(way ? tr("&Trace the way") : connects ? tr("TCP &ping") : tr("&Ping"));
     p.go->setObjectName(called + "Go");
     p.go->setToolTip(way ? tr("Show every router on the way") :
@@ -653,7 +664,7 @@ int DeviceDialog::addressOwner(const QString &address) const
 int DeviceDialog::targetOwner(const QString &target) const
 {
     int i = addressOwner(target);
-    return i >= 0 ? i : mcf_topology_find(topology.data(), target.toUtf8().constData());
+    return i >= 0 ? i : mcf_topology_find(topology.data(), (target.startsWith("ipv6:") ? target.mid(5) : target).toUtf8().constData());
 }
 
 static void keepLine(void *context, char *line) { static_cast<QStringList *>(context)->append(QString::fromUtf8(line)); }
@@ -829,7 +840,7 @@ void DeviceDialog::fillTable(const QStringList &lines)
             int owner = addressOwner(p[2]);
             QString via = p[2] == "direct" ? tr("(directly connected)") : p[2] == "internet" ? tr("(the internet)") :
                           owner < 0 ? p[2] : QString("%1 (%2)").arg(p[2], text(topology->devices[topology->ifaces[owner].device].label));
-            QString to = p[1] == "0.0.0.0/0" ? tr("0.0.0.0/0 (everything else)") : p[1];
+            QString to = p[1] == "0.0.0.0/0" ? tr("0.0.0.0/0 (everything else)") : p[1] == "::/0" ? tr("::/0 (everything else)") : p[1];
             const bool set = p[5] == "manual" || p[5] == "unusable";
             shownRoutes.append(set ? QStringList{p[1] == "0.0.0.0/0" ? QString("default") : p[1], p[2]} : QStringList());
             if (by == "manual")

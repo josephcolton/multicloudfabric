@@ -337,6 +337,12 @@ static int parse_test_iface(parser *p, mcf_iface *f, const char *full_name, char
         if (!strncmp(field[k], "address=", 8)) {
             if (!parse_address(p, f, field[k] + 8))
                 return 0;
+        } else if (!strncmp(field[k], "address6=", 9)) {
+            if (!parse_address6(p, f, field[k] + 9))
+                return 0;
+        } else if (!strncmp(field[k], "gateway6=", 9)) {
+            if (!mcf_ip6_read(field[k] + 9, &f->gateway6) || mcf_ip6_is_none(&f->gateway6))
+                return fail(p, "'%s' is not a valid IPv6 address", field[k] + 9);
         } else if (strncmp(field[k], "gateway=", 8) != 0) {
             return fail(p, "'%s' is not a setting for a test host", field[k]);
         } else if (!parse_ip(field[k] + 8, &f->gateway) || !f->gateway) {
@@ -347,6 +353,9 @@ static int parse_test_iface(parser *p, mcf_iface *f, const char *full_name, char
         return fail(p, "a test host needs an address, like address=192.168.0.10/24");
     if (f->gateway && ((f->gateway ^ f->address) & f->mask || f->gateway == f->address))
         return fail(p, "the gateway must be another address in the same subnet");
+    if (!mcf_ip6_is_none(&f->gateway6) &&
+        (!f->bits6 || !mcf_ip6_near(&f->gateway6, &f->address6, f->bits6) || mcf_ip6_same(&f->gateway6, &f->address6)))
+        return fail(p, "the IPv6 gateway must be another address with the same prefix as 'address6='");
     mcf_sha256(full_name, strlen(full_name), hash);
     memcpy(f->mac, "\x02\x4D\x43", 3);
     memcpy(f->mac + 3, hash, 3);
@@ -1552,6 +1561,8 @@ static int check_test(parser *p, int i)
             return 0;
         if (!f->gateway && mcf_is_router(t, g->device))
             f->gateway = g->address;
+        if (f->bits6 && g->bits6 && mcf_ip6_is_none(&f->gateway6) && mcf_is_router(t, g->device))
+            f->gateway6 = g->address6;
     }
     return 1;
 }
@@ -1614,15 +1625,85 @@ int mcf_topology_toward(const mcf_topology *t, int device, uint32_t ip)
     return -1;
 }
 
+int mcf_topology_toward6(const mcf_topology *t, int device, const mcf_ip6 *ip)
+{
+    for (int i = 0; i < t->iface_count; i++) {
+        const mcf_iface *x = &t->ifaces[i];
+        if (x->device == device && x->bits6 && mcf_ip6_near(&x->address6, ip, x->bits6))
+            return i;
+    }
+    return -1;
+}
+
+int mcf_route_read_network(const char *s, mcf_manual_route *r)
+{
+    r->network = r->mask = 0;
+    r->six = strchr(s, ':') != NULL;
+    r->bits6 = 0;
+    memset(&r->network6, 0, sizeof r->network6);
+    if (!r->six)
+        return !strcmp(s, "default") || (mcf_read_subnet(s, &r->network, &r->mask) && r->network >> 28 < 14);
+    if (!strchr(s, '/')) { /* one address */
+        r->bits6 = 128;
+        return mcf_ip6_read(s, &r->network6);
+    }
+    if (!mcf_ip6_read_prefix(s, &r->network6, &r->bits6) || (!r->bits6 && !mcf_ip6_is_none(&r->network6)))
+        return 0;
+    r->network6 = mcf_ip6_network(&r->network6, r->bits6);
+    return !r->bits6 || (r->network6.b[0] != 0xFF && !mcf_ip6_is_local(&r->network6));
+}
+
+void mcf_route_format(char to[MCF_IP6_TEXT + 4], char via[MCF_IP6_TEXT], const mcf_manual_route *r)
+{
+    if (r->six) {
+        mcf_ip6_format(to, &r->network6);
+        snprintf(to + strlen(to), 5, "/%d", r->bits6);
+        mcf_ip6_format(via, &r->via6);
+    } else {
+        mcf_format_subnet(to, r->network, r->mask);
+        mcf_format_ip(via, r->via);
+    }
+}
+
+int mcf_route_same(const mcf_manual_route *a, const mcf_manual_route *b)
+{
+    return a->device == b->device && a->six == b->six &&
+           (a->six ? a->bits6 == b->bits6 && mcf_ip6_same(&a->network6, &b->network6) : a->network == b->network && a->mask == b->mask);
+}
+
+static const char *read_route6(const mcf_topology *t, mcf_manual_route *r, const char *via)
+{
+    if (!mcf_ip6_read(via, &r->via6))
+        return r->bits6 ? "the next router must have an IPv6 address too, such as fd00:12::2" : "the next router must be an address, such as fd00:12::2";
+    const int i = mcf_topology_toward6(t, r->device, &r->via6);
+    if (i < 0)
+        return "the next router must be on one of this router's own IPv6 networks, by its address there";
+    const mcf_iface *x = &t->ifaces[i];
+    const mcf_ip6 net = mcf_ip6_network(&x->address6, x->bits6);
+    if (mcf_ip6_same(&r->via6, &x->address6))
+        return "the next router cannot be this router itself";
+    if (mcf_ip6_same(&r->via6, &net))
+        return "the next router's address belongs to the network itself, not to a router";
+    for (int k = 0; k < t->iface_count; k++)
+        if (t->ifaces[k].device == r->device && t->ifaces[k].bits6 && t->ifaces[k].bits6 == r->bits6 &&
+            mcf_ip6_near(&t->ifaces[k].address6, &r->network6, r->bits6))
+            return "this router is on that network itself, so it needs no route to it";
+    return NULL;
+}
+
 const char *mcf_route_read(const mcf_topology *t, mcf_manual_route *r, int router, char **field, int count)
 {
+    memset(r, 0, sizeof *r);
     if (count != 2)
         return "write a route like -route|10.0.2.0/24|10.0.12.2, with the network and the address of the next router; "
                "or with 'default' for all other networks";
     r->device = router;
-    r->network = r->mask = 0;
-    if (strcmp(field[0], "default") != 0 && (!mcf_read_subnet(field[0], &r->network, &r->mask) || r->network >> 28 >= 14))
-        return "a route leads to a network such as 10.0.2.0/24, or to 'default'";
+    if (!mcf_route_read_network(field[0], r))
+        return "a route leads to a network such as 10.0.2.0/24 or fd00:2::/64, or to 'default'";
+    if (!strcmp(field[0], "default") && strchr(field[1], ':'))
+        r->six = 1;
+    if (r->six)
+        return read_route6(t, r, field[1]);
     if (!parse_ip(field[1], &r->via))
         return "the next router must be an address, such as 10.0.12.2";
     const int i = mcf_topology_toward(t, router, r->via);
@@ -1650,7 +1731,7 @@ static int parse_route(parser *p, int router, char **field, int count)
     if (wrong)
         return fail(p, "%s", wrong);
     for (int i = 0; i < t->routes.count; i++)
-        if (t->routes.list[i].device == router && t->routes.list[i].network == r->network && t->routes.list[i].mask == r->mask)
+        if (mcf_route_same(&t->routes.list[i], r))
             return fail(p, "'%s' already has a route to '%s'", t->devices[router].name, field[1]);
     t->routes.count++;
     return 1;

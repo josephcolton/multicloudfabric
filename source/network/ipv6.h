@@ -48,7 +48,7 @@ int mcf_icmp6_right(const uint8_t *p, size_t n);
 /* These build whole messages and return their length. 'mac' is the sender's. */
 size_t mcf_nd_ask(uint8_t *p, const uint8_t mac[6], const mcf_ip6 *wanted);
 /* The answer that 'found' is at 'mac', to one who asked. Without an address, they check whether it is free. */
-size_t mcf_nd_answer(uint8_t *p, const uint8_t mac[6], const mcf_ip6 *found, const uint8_t to_mac[6], const mcf_ip6 *to);
+size_t mcf_nd_answer(uint8_t *p, const uint8_t mac[6], int router, const mcf_ip6 *found, const uint8_t to_mac[6], const mcf_ip6 *to);
 /* A router tells a network its prefix and MTU. 'to' and 'to_mac' are NULL for everybody. */
 size_t mcf_nd_announce(uint8_t *p, const uint8_t mac[6], const mcf_ip6 *address, int bits, unsigned mtu,
                        const uint8_t *to_mac, const mcf_ip6 *to);

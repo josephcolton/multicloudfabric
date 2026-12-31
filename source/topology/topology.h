@@ -37,10 +37,11 @@ typedef struct {
     /* The rest is for routers, backbones and test hosts. Addresses are in host byte order. */
     int nat, dhcp;
     uint32_t address, mask, first, last;
-    mcf_ip6 address6; /* only a router's, beside the other one */
+    mcf_ip6 address6; /* of a router or test host, beside the other one */
     int bits6;        /* of its prefix, or 0 if it has none */
     uint8_t mac[6];
     uint32_t gateway; /* of a test host, or 0 */
+    mcf_ip6 gateway6; /* the same, or :: */
     int region; /* on a backbone: which row and column of 'paths' it uses */
     /* Of a router: this one is a VLAN of its interface 'parent', and uses the cable there. Its
      * link is that of the parent, or -1 if that does not carry the VLAN. 0 for all others. */
@@ -116,6 +117,9 @@ typedef struct {
     int device;
     uint32_t network, mask; /* both 0: everything else */
     uint32_t via;           /* the next router, on one of this one's networks */
+    int six;                /* it is for IPv6, and these count instead */
+    mcf_ip6 network6, via6;
+    int bits6;              /* 0: everything else */
 } mcf_manual_route;
 typedef struct { int count; mcf_manual_route list[MCF_MAX_ROUTES]; } mcf_manual_routes;
 
@@ -209,12 +213,17 @@ void mcf_event_time(char out[24], int64_t at_ms); /* such as "2.5s" */
 /* Reads a way from a router to a network from fields such as "10.0.2.0/24" or "default", and
  * "10.0.12.2". Returns what is wrong, or NULL. */
 const char *mcf_route_read(const mcf_topology *t, mcf_manual_route *r, int router, char **field, int count);
+/* Reads only the network. "default" is for IPv4, and "::/0" the same for IPv6. Returns 0 if it is none. */
+int mcf_route_read_network(const char *s, mcf_manual_route *r);
+void mcf_route_format(char to[MCF_IP6_TEXT + 4], char via[MCF_IP6_TEXT], const mcf_manual_route *r); /* the same fields */
+int mcf_route_same(const mcf_manual_route *a, const mcf_manual_route *b); /* whether both are of one router, to one network */
 /* Reads a rule from fields such as "allow", "any", "server", "tcp/80". Returns what is wrong, or NULL. */
 const char *mcf_rule_read(const mcf_topology *t, mcf_rule *r, int router, char **field, int count);
 void mcf_rule_service(char out[24], const mcf_rule *r); /* its last field */
 int mcf_read_verdict(const char *s, mcf_verdict *out); /* 0 if it is none */
 /* The interface of a device on whose network an address is, or -1. */
 int mcf_topology_toward(const mcf_topology *t, int device, uint32_t ip);
+int mcf_topology_toward6(const mcf_topology *t, int device, const mcf_ip6 *ip);
 void mcf_format_subnet(char out[24], uint32_t network, uint32_t mask); /* such as "10.0.2.0/24", or "default" */
 int mcf_price_read(const char *s, double *price); /* such as "0.09" */
 int mcf_read_subnet(const char *s, uint32_t *network, uint32_t *mask); /* such as "10.0.0.0/8", or one address */

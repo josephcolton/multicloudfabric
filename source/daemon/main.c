@@ -317,6 +317,16 @@ static void say(const char *text)
     }
 }
 
+static void say_address6(const mcf_iface *x, const mcf_ip6 *address)
+{
+    char line[256], ip[MCF_IP6_TEXT];
+    if (mcf_ip6_is_none(address))
+        return;
+    mcf_ip6_format(ip, address);
+    snprintf(line, sizeof line, "ipv6|%s.%s|%s\n", topology->devices[x->device].name, x->name, ip);
+    say(line);
+}
+
 static void say_status(void)
 {
     char line[256], ip[16], mac[18];
@@ -335,6 +345,7 @@ static void say_status(void)
                  p->peer != MCF_NO_SOCKET ? "connected" : "empty", s.ip ? ip : "-",
                  s.has_mac ? mac : "-", s.frames_in, s.frames_out, p->missed);
         say(line);
+        say_address6(x, &s.ip6);
         if (p->door) {
             snprintf(line, sizeof line, "ssh|%s.%s|%d\n", topology->devices[x->device].name, x->name,
                      p->door_port);
@@ -349,6 +360,7 @@ static void say_status(void)
         snprintf(line, sizeof line, "test|%s.%s|%s|%s\n", topology->devices[x->device].name, x->name,
                  topology->devices[x->device].label, ip);
         say(line);
+        say_address6(x, &x->address6);
     }
     /* What failed, or was made to. */
     for (int d = 0; d < topology->device_count; d++)
@@ -384,20 +396,32 @@ static const char *start_probe(const char *from, const char *to, const char *ttl
 {
     int i = mcf_topology_find(topology, from), hops = atoi(ttl), port = tcp ? atoi(tcp) : 0;
     int device = i < 0 ? -1 : topology->ifaces[i].device;
-    uint32_t dest = find_address(to);
+    /* "ipv6:server" is its IPv6 address. One that is written out needs no such hint. */
+    const int hint = !strncmp(to, "ipv6:", 5), six = hint || strchr(to, ':') != NULL;
+    mcf_ip6 dest6;
+    uint32_t dest = six ? 0 : find_address(to);
     if (find_device(from) >= 0)
         device = find_device(from);
     if (device < 0 || (topology->devices[device].type != MCF_TEST && topology->devices[device].type != MCF_ROUTER))
         return "only a test host or router can send pings, and there is none of that name";
     if (!mcf_fabric_is_on(fabric, device))
         return "that device is turned off";
-    if (!dest)
-        return "that is not an address, or a device whose address is known";
+    if (six ? !mcf_fabric_address6(fabric, to + (hint ? 5 : 0), &dest6) : !dest)
+        return six ? "that is not an IPv6 address, or a device whose IPv6 address is known" :
+                     "that is not an address, or a device whose address is known";
+    int has6 = 0;
+    for (int k = 0; k < topology->iface_count; k++)
+        has6 |= topology->ifaces[k].device == device && topology->ifaces[k].bits6;
+    if (six && !has6)
+        return "the device that sends the pings has no IPv6 address";
     if (hops < 1 || hops > 64)
         return "the time to live must be from 1 to 64";
     if (tcp && (port < 1 || port > 65535))
         return "the port must be from 1 to 65535";
-    mcf_fabric_probe(fabric, device, dest, hops, port, mcf_clock_ns());
+    if (six)
+        mcf_fabric_probe6(fabric, device, &dest6, hops, port, mcf_clock_ns());
+    else
+        mcf_fabric_probe(fabric, device, dest, hops, port, mcf_clock_ns());
     probing = tcp ? TCP_PROBE_MS : PROBE_MS;
     return NULL;
 }
@@ -407,10 +431,13 @@ static void finish_probe(void)
 {
     static const char *const kinds[] = {"timeout", "timeout", "reply", "expired", "unreachable", "refused"};
     mcf_probe r = mcf_fabric_probe_result(fabric);
-    char line[100], ip[16];
+    char line[140], ip[MCF_IP6_TEXT];
     if (r.state == MCF_PROBE_WAITING && mcf_clock_ms() - visitor_since < probing)
         return;
-    mcf_format_ip(ip, r.from);
+    if (r.six)
+        mcf_ip6_format(ip, &r.from6);
+    else
+        mcf_format_ip(ip, r.from);
     snprintf(line, sizeof line, "probe|%s|%s|%" PRId64 "|%d\n", kinds[r.state], ip, r.time_ns / 1000, r.code);
     say(line);
     end_visit();
@@ -489,7 +516,7 @@ static const char *say_routes(const char *name)
         int bits = 0;
         for (uint32_t m = e->mask; m; m <<= 1)
             bits++;
-        if (e->bits6) {
+        if (e->six) {
             bits = e->bits6;
             mcf_ip6_format(network, &e->network6);
             mcf_ip6_format(via, &e->via6);
@@ -521,10 +548,9 @@ static void say_kept(void)
 {
     const mcf_manual_routes *all = mcf_fabric_manual(fabric);
     mcf_firewall *w = mcf_fabric_firewall(fabric);
-    char line[256], to[24], via[16], service[24];
+    char line[256], to[MCF_IP6_TEXT + 4], via[MCF_IP6_TEXT], service[24];
     for (int i = 0; i < all->count; i++) {
-        mcf_format_subnet(to, all->list[i].network, all->list[i].mask);
-        mcf_format_ip(via, all->list[i].via);
+        mcf_route_format(to, via, &all->list[i]);
         snprintf(line, sizeof line, "keep|%s|-route|%s|%s\n", topology->devices[all->list[i].device].name, to, via);
         say(line);
     }
@@ -607,12 +633,12 @@ static const char *route_request(char **word, int count)
         const char *wrong = mcf_route_read(topology, &r, device, word + 2, count - 2);
         return wrong ? wrong : mcf_fabric_add_route(fabric, &r);
     }
-    uint32_t network = 0, mask = 0;
+    mcf_manual_route r = {.device = device};
     if (count != 3 || strcmp(word[0], "remove") != 0)
         return "unknown request";
-    if (strcmp(word[2], "default") != 0 && !mcf_read_subnet(word[2], &network, &mask))
-        return "a route leads to a network such as 10.0.2.0/24, or to 'default'";
-    return mcf_fabric_remove_route(fabric, device, network, mask);
+    if (!mcf_route_read_network(word[2], &r))
+        return "a route leads to a network such as 10.0.2.0/24 or fd00:2::/64, or to 'default', or for IPv6 to '::/0'";
+    return mcf_fabric_remove_route(fabric, &r);
 }
 
 /* Describes one direction of a link or path. 'cost' is that of its traffic, or -1. */

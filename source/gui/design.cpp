@@ -116,6 +116,8 @@ Design Design::read(const QString &text, const mcf_topology &t)
                     i.range = value;
                 else if (setting.startsWith("mac="))
                     i.mac = value;
+                else if (setting.startsWith("gateway6="))
+                    i.gateway6 = value;
                 else if (setting.startsWith("gateway="))
                     i.gateway = value;
             }
@@ -208,11 +210,11 @@ QByteArray Design::text() const
                 const bool bare = onlyVlans(d, i);
                 if ((gateway(d.type) || d.type == MCF_TEST) && !bare)
                     section += i.nat && !region ? QString() : "|address=" + i.address;
-                if (d.type == MCF_ROUTER && !i.nat && !bare && !i.address6.isEmpty())
+                if ((d.type == MCF_ROUTER || d.type == MCF_TEST) && !i.nat && !bare && !i.address6.isEmpty())
                     section += "|address6=" + i.address6;
                 if (i.dhcp && !bare)
                     section += "|dhcp=server";
-                for (const auto &[name, value] : {std::pair("range", i.range), {"mac", i.mac}, {"gateway", i.gateway}})
+                for (const auto &[name, value] : {std::pair("range", i.range), {"mac", i.mac}, {"gateway", i.gateway}, {"gateway6", i.gateway6}})
                     if (!value.isEmpty() && !bare)
                         section += QString("|%1=%2").arg(name, value);
                 section += '\n';
@@ -535,8 +537,28 @@ const Design::Iface *Design::dhcpFor(const End &host) const
 static quint32 maskOf(int prefix) { return ~0u << (32 - prefix); }
 
 /* Such as "10.0.2.0/24" for "10.0.2.1/24". */
+static bool readAddress6(const QString &text, mcf_ip6 *ip, int *bits)
+{
+    return mcf_ip6_read_prefix(text.toLatin1().constData(), ip, bits) && *bits >= 16 && *bits <= 126;
+}
+
+static QString address6Text(const mcf_ip6 &ip, int bits)
+{
+    char text[MCF_IP6_TEXT];
+    mcf_ip6_format(text, &ip);
+    return QString("%1/%2").arg(text).arg(bits);
+}
+
+/* A route is for IPv6 if its next router is. */
+static bool isSix(const QStringList &route) { return route.value(1).contains(':'); }
+static const QString &addressFor(const Design::Iface &i, bool six) { return six ? i.address6 : i.address; }
+
 static QString subnetOf(const QString &address)
 {
+    mcf_ip6 six;
+    int bits;
+    if (address.contains(':'))
+        return readAddress6(address, &six, &bits) ? address6Text(mcf_ip6_network(&six, bits), bits) : QString();
     quint32 ip;
     int prefix;
     return readAddress(address, &ip, &prefix) ? QString("%1/%2").arg(addressText(ip & maskOf(prefix))).arg(prefix) : QString();
@@ -547,9 +569,9 @@ Design::Route Design::route(int router, const QStringList &words) const
     Route r{router, {}, {}, words};
     for (const Device &d : devices)
         for (const Iface &i : d.type == MCF_ROUTER || d.type == MCF_TEST ? d.ifaces : QList<Iface>()) {
-            if (d.type == MCF_ROUTER && !r.to.device && !i.nat && subnetOf(i.address) == words.value(0))
+            if (d.type == MCF_ROUTER && !r.to.device && !i.nat && subnetOf(addressFor(i, isSix(words))) == words.value(0))
                 r.to = {d.id, i.name};
-            if (!r.via.device && !i.nat && i.address.section('/', 0, 0) == words.value(1))
+            if (!r.via.device && !i.nat && addressFor(i, isSix(words)).section('/', 0, 0) == words.value(1))
                 r.via = {d.id, i.name};
         }
     return r;
@@ -559,10 +581,11 @@ QStringList Design::routeWords(const Route &r) const
 {
     QStringList words = r.words;
     if (const Iface *i = iface(r.to))
-        if (const QString subnet = subnetOf(i->address); !subnet.isEmpty())
+        if (const QString subnet = subnetOf(addressFor(*i, isSix(r.words))); !subnet.isEmpty())
             words[0] = subnet;
     if (const Iface *i = iface(r.via))
-        words[1] = i->address.section('/', 0, 0);
+        if (const QString address = addressFor(*i, isSix(r.words)); !address.isEmpty())
+            words[1] = address.section('/', 0, 0);
     return words;
 }
 
@@ -580,10 +603,22 @@ void Design::tidyRoutes()
         if (!router || (r.to.device && !iface(r.to)) || (r.via.device && !iface(r.via)))
             return true;
         const QStringList words = routeWords(r);
+        const bool six = isSix(words);
         bool near = false, itself = false;
+        if (six && ((r.via.device && iface(r.via)->address6.isEmpty()) || (r.to.device && iface(r.to)->address6.isEmpty())))
+            return true;
         for (const Iface &i : router->ifaces) {
             quint32 ip, next;
             int prefix;
+            mcf_ip6 ip6, next6;
+            if (six) {
+                if (i.nat || !readAddress6(i.address6, &ip6, &prefix))
+                    continue;
+                itself = itself || subnetOf(i.address6) == words[0];
+                near = near || (r.via.device ? lan({router->id, i.name}).contains(r.via) :
+                                               mcf_ip6_read(words[1].toLatin1().constData(), &next6) && mcf_ip6_near(&ip6, &next6, prefix));
+                continue;
+            }
             if (i.nat || !readAddress(i.address, &ip, &prefix)) /* it is being typed */
                 continue;
             itself = itself || subnetOf(i.address) == words[0];
@@ -650,11 +685,11 @@ void Design::fillRoutes(const mcf_topology &t)
     routes.clear();
     for (int i = 0; i < all->count; i++) {
         const mcf_manual_route &r = all->list[i];
-        char subnet[24];
-        mcf_format_subnet(subnet, r.network, r.mask);
+        char subnet[MCF_IP6_TEXT + 4], via[MCF_IP6_TEXT];
+        mcf_route_format(subnet, via, &r);
         for (const Device &d : std::as_const(devices))
             if (d.name == QString::fromUtf8(t.devices[r.device].name))
-                routes.append(route(d.id, {QString::fromUtf8(subnet), addressText(r.via)}));
+                routes.append(route(d.id, {QString::fromUtf8(subnet), QString::fromUtf8(via)}));
     }
 }
 
@@ -817,25 +852,16 @@ void Design::setAddress(const End &router, const QString &address)
 
 /* --- IPv6 addresses ------------------------------------------------------------------ */
 
-static bool readAddress6(const QString &text, mcf_ip6 *ip, int *bits)
-{
-    return mcf_ip6_read_prefix(text.toLatin1().constData(), ip, bits) && *bits >= 16 && *bits <= 126;
-}
-
-static QString address6Text(const mcf_ip6 &ip, int bits)
-{
-    char text[MCF_IP6_TEXT];
-    mcf_ip6_format(text, &ip);
-    return QString("%1/%2").arg(text).arg(bits);
-}
-
 QList<Design::End> Design::withAddress() const
 {
     QList<End> all;
     for (const Device &d : devices)
-        for (const Iface &i : d.type == MCF_ROUTER ? d.ifaces : QList<Iface>())
-            if (!i.nat && !i.address.isEmpty())
+        for (const Iface &i : d.type == MCF_ROUTER || d.type == MCF_TEST ? d.ifaces : QList<Iface>()) {
+            const QList<End> there = d.type == MCF_TEST ? lan({d.id, i.name}) : QList<End>();
+            const bool cloud = std::any_of(there.cbegin(), there.cend(), [this](const End &e) { return find(e.device)->type == MCF_BACKBONE; });
+            if (!i.nat && !i.address.isEmpty() && !cloud) /* clouds have no IPv6 yet */
                 all.append({d.id, i.name});
+        }
     return all;
 }
 
@@ -845,7 +871,10 @@ bool Design::hasIpv6() const
     return std::any_of(all.cbegin(), all.cend(), [this](const End &e) { return !iface(e)->address6.isEmpty(); });
 }
 
-/* Gives the other routers on a network the prefix of this one. They keep the rest of their address
+/* Where test hosts begin, so that routers have the first addresses. */
+enum { FIRST_TESTER = 0x10 };
+
+/* Gives the others on a network the prefix of this one. They keep the rest of their address
  * if they can. */
 void Design::join6(const End &reference, const QList<End> &wanting)
 {
@@ -864,14 +893,17 @@ void Design::join6(const End &reference, const QList<End> &wanting)
         for (int k = 0; had && k < 128; k++)
             if (k < bits)
                 ip.b[k / 8] = uint8_t((ip.b[k / 8] & ~(0x80 >> k % 8)) | (net.b[k / 8] & (0x80 >> k % 8)));
-        for (int n = 1; !had || !fits(); n++) {
+        for (int n = find(end.device)->type == MCF_TEST ? FIRST_TESTER : 1; !had || !fits(); n++) {
             ip = net;
             ip.b[15] = uint8_t(ip.b[15] | (n & 0xFF));
             if (fits() || n == 255)
                 break;
         }
         taken.append(QByteArray(reinterpret_cast<const char *>(ip.b), 16));
-        iface(end)->address6 = address6Text(ip, bits);
+        const QString address = address6Text(ip, bits);
+        if (iface(end)->address6 != address)
+            iface(end)->gateway6.clear();
+        iface(end)->address6 = address;
     }
 }
 
@@ -897,9 +929,11 @@ void Design::settle6(const QList<End> &wanting)
         for (const End &e : all) {
             if (!routers.contains(e))
                 continue;
-            if (!reference.device && readAddress6(iface(e)->address6, &ip, &bits) && isFree(ip, bits))
+            const auto better = [&](const End &than) { /* a router decides, if there is one */
+                return !than.device || (find(than.device)->type == MCF_TEST && find(e.device)->type == MCF_ROUTER); };
+            if (better(reference) && readAddress6(iface(e)->address6, &ip, &bits) && isFree(ip, bits))
                 reference = e;
-            if (!wants.device && (wanting.contains(e) || !iface(e)->address6.isEmpty()))
+            if (better(wants) && (wanting.contains(e) || !iface(e)->address6.isEmpty()))
                 wants = e;
         }
         if (reference.device) {
@@ -912,7 +946,8 @@ void Design::settle6(const QList<End> &wanting)
     }
     for (const End &end : std::as_const(later))
         for (int n = 1; n < 0x10000; n++) {
-            const mcf_ip6 ip = {{0xFD, 0, uint8_t(n >> 8), uint8_t(n), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}};
+            const mcf_ip6 ip = {{0xFD, 0, uint8_t(n >> 8), uint8_t(n), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                 uint8_t(find(end.device)->type == MCF_TEST ? FIRST_TESTER : 1)}};
             if (!isFree(ip, 64))
                 continue;
             used.append({ip, 64});
@@ -927,14 +962,17 @@ void Design::setIpv6(bool on)
     const QList<End> all = withAddress();
     if (on)
         settle6(all);
-    for (const End &end : on ? QList<End>() : all)
+    for (const End &end : on ? QList<End>() : all) {
         iface(end)->address6.clear();
+        iface(end)->gateway6.clear();
+    }
 }
 
 void Design::setAddress6(const End &router, const QString &address)
 {
     if (Iface *i = iface(router)) {
         i->address6 = address;
+        i->gateway6.clear(); /* the router there is used */
         join6(router, {});
     }
 }

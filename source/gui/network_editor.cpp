@@ -770,7 +770,7 @@ QWidget *NetworkEditor::networkPanel()
     ipv6->setChecked(design.hasIpv6());
     ipv6->setEnabled(ipv6->isChecked() || std::any_of(design.devices.cbegin(), design.devices.cend(), [](const Design::Device &d) {
         return d.type == MCF_ROUTER && std::any_of(d.ifaces.cbegin(), d.ifaces.cend(), [](const Design::Iface &i) { return !i.nat; }); }));
-    ipv6->setToolTip(tr("Gives every router IPv6 addresses beside the others, for traffic inside this network. "
+    ipv6->setToolTip(tr("Gives every router and test host IPv6 addresses beside the others, for traffic inside this network. "
                         "Virtual machines then get theirs by themselves."));
     connect(ipv6, &QCheckBox::clicked, this, [this](bool on) { change([on](Design &d) { d.setIpv6(on); }); }, Qt::QueuedConnection);
     form->addRow(ipv6);
@@ -898,7 +898,7 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
                 });
             }));
         }
-        if (d.type == MCF_ROUTER && design.hasIpv6()) {
+        if ((d.type == MCF_ROUTER || d.type == MCF_TEST) && design.hasIpv6()) {
             auto *address6 = textField(i->address6, qPrintable("address6-" + i->name), address6Text_, 43, [=, this](const QString &text) {
                 change([&](Design &x) { x.setAddress6(end, text); });
             });
@@ -1236,7 +1236,7 @@ void NetworkEditor::routeBoxes(const Design::Device &d, QVBoxLayout *layout)
         const QStringList words = design.routeWords(r);
         const Design::Device *next = design.find(r.via.device);
         const QString name = "route-" + words[0], key = QString("%1/%2").arg(router).arg(name);
-        auto *box = new Section(tr("%1 through %2").arg(words[0] == "default" ? tr("Everything else") : words[0], next ? next->label : words[1]),
+        auto *box = new Section(tr("%1 through %2").arg(words[0] == "default" ? tr("Everything else") : words[0] == "::/0" ? tr("Everything else by IPv6") : words[0], next ? next->label : words[1]),
                                 name, opened.value(key, false));
         connect(box->header, &QToolButton::toggled, this, [=, this](bool on) { opened[key] = on; });
         box->form->addRow(hint(tr("Next router: %1").arg(words[1])));

@@ -494,6 +494,64 @@ private slots:
         d.setIpv6(false);
         QVERIFY(!d.hasIpv6() && !d.text().contains("address6"));
 
+        /* Test hosts get one too, behind the routers', and routes by hand lead to IPv6 networks. */
+        {
+            Design e;
+            const int a = e.add(MCF_ROUTER, {100, 100}), b = e.add(MCF_ROUTER, {300, 100}), x = e.add(MCF_TEST, {100, 200}), y = e.add(MCF_TEST, {300, 200});
+            for (auto [one, two] : {std::pair(x, a), {a, b}, {b, y}})
+                QCOMPARE(e.connect(one, two), QString());
+            e.setIpv6(true);
+            QCOMPARE(e.find(x)->ifaces[0].address6, "fd00:1::10/64");
+            QCOMPARE(e.find(a)->ifaces[0].address6, "fd00:1::1/64");
+            e.routing = MCF_MANUAL;
+            QCOMPARE(check(e, t.data()), QString());
+            e.fillRoutes(*t);
+            QCOMPARE(e.routes.size(), 4);
+            QCOMPARE(check(e, t.data()), QString());
+            QVERIFY(e.text().contains("-route|fd00:3::/64|fd00:2::2\n") && Design::read(e.text(), *t).text() == e.text());
+            /* They follow the addresses, and go with them. */
+            Design moved = e;
+            moved.setAddress6({b, "int1"}, "fd00:77::5/64");
+            moved.setAddress6({b, "int2"}, "fd00:88::1/64");
+            moved.tidyRoutes();
+            QCOMPARE(check(moved, t.data()), QString());
+            QVERIFY(moved.text().contains("-route|fd00:88::/64|fd00:77::5\n") && moved.find(y)->ifaces[0].address6 == "fd00:88::10/64");
+            moved.setIpv6(false);
+            moved.tidyRoutes();
+            QCOMPARE(moved.routes.size(), 2);
+            QCOMPARE(check(moved, t.data()), QString());
+            /* Test hosts by themselves have a prefix, too, and take that of a router that comes later. */
+            Design late = e;
+            const int c = late.add(MCF_TEST, {500, 200}), s = late.add(MCF_SWITCH, {500, 100});
+            const auto step = [&](int one, int two) { const Design was = late; const QString why = late.connect(one, two); late.tidyIpv6(was); return why; };
+            late.setIpv6(true);
+            QCOMPARE(step(c, s), QString());
+            QCOMPARE(late.find(c)->ifaces[0].address6, "fd00:4::10/64");
+            QCOMPARE(step(b, s), QString());
+            QCOMPARE(late.find(b)->ifaces[2].address6, "fd00:4::1/64");
+            QCOMPARE(check(late, t.data()), QString());
+
+            Design now;
+            NetworkEditor w("lab", e, {}, [&](const Design &next, const Design &) { now = next; return QString(); });
+            w.show();
+            auto *canvas = find<NetworkCanvas>(w, "canvas");
+            canvas->select(a);
+            QTRY_VERIFY(w.findChild<QToolButton *>("route-fd00:3::/64"));
+            QCOMPARE(find<QToolButton>(w, "route-fd00:3::/64")->text(), "fd00:3::/64 through Router 2");
+            QStringList offered;
+            fillRoute("10.0.0.2", "::/0", "fd00:2::2", &offered); /* an IPv4 address is refused first */
+            QTest::mouseClick(find<QPushButton>(w, "change-route-fd00:3::/64"), Qt::LeftButton);
+            QTRY_VERIFY(w.findChild<QToolButton *>("route-::/0"));
+            QCOMPARE(find<QToolButton>(w, "route-::/0")->text(), "Everything else by IPv6 through Router 2");
+            QVERIFY(offered.contains("Router 2 (fd00:2::2)") && offered.contains("Everything else by IPv6 (default route)"));
+            picture(w, "ipv6-routes");
+            canvas->select(x);
+            QTRY_VERIFY(w.findChild<QLineEdit *>("address6-int1"));
+            QCOMPARE(find<QLineEdit>(w, "address6-int1")->text(), "fd00:1::10/64");
+            QTest::mouseClick(find<QPushButton>(w, "save"), Qt::LeftButton);
+            QVERIFY(now.text().contains("-route|::/0|fd00:2::2\n"));
+        }
+
         /* The same in the window. */
         Design last;
         NetworkEditor w("my-net", d, {}, [&](const Design &now, const Design &) { last = now; return QString(); });

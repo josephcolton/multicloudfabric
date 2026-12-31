@@ -60,7 +60,7 @@ static void to_host(void *context, int iface, const uint8_t *frame, size_t n)
             const mcf_ip6 to = mcf_ip6_at(frame + MCF_IP6_SOURCE);
             CHECK(mcf_nd_right(frame, n) && frame[0] == 0x33 && frame[2] == 0xFF && frame[5] == mine.b[15]);
             if (answering)
-                send(i, p, mcf_nd_answer(p, macs[i], &mine, frame + 6, &to));
+                send(i, p, mcf_nd_answer(p, macs[i], 0, &mine, frame + 6, &to));
             continue;
         }
         if (count[i] < KEEP) {
@@ -382,6 +382,145 @@ static void test_limits(void)
     CHECK(after(A, A, p, build(p, A, "r1.int1", "fd00:12::1", MCF_ICMP6, 64, 64))[L4] == MCF_IP6_PONG);
 }
 
+/* Three routers in a row, with a test host at each end, and VM a beside the first. */
+#define ROW(routing, r1, r2, r3) TOP routing "[routers]\n" \
+    "r1|R\n-iface|int1|address=10.0.1.1/24|address6=fd00:1::1/64\n-iface|int2|address=10.0.12.1/30|address6=fd00:12::1/64\n" r1 \
+    "r2|R\n-iface|int1|address=10.0.12.2/30|address6=fd00:12::2/64\n-iface|int2|address=10.0.23.1/30|address6=fd00:23::1/64\n" r2 \
+    "r3|R\n-iface|int1|address=10.0.23.2/30|address6=fd00:23::2/64\n-iface|int2|address=10.0.3.1/24|address6=fd00:3::1/64\n" r3 \
+    "[switches]\ns1|S\n-iface|intX\n[hosts]\na|A\n-iface|i\nb|B\n-iface|i\nc|C\n-iface|i\n[test-hosts]\n" \
+    "x|X\n-iface|i|address=10.0.1.10/24|address6=fd00:1::10/64\ny|Y\n-iface|i|address=10.0.3.10/24|address6=fd00:3::10/64\nz|Z\n-iface|i|address=10.0.1.11/24\n" \
+    "[links]\nr1.int1|s1.intX\na.i|s1.intX\nx.i|s1.intX\nz.i|s1.intX\nr1.int2|r2.int1\nr2.int2|r3.int1\nr3.int2|y.i\n"
+
+static mcf_probe probe(const char *from, const char *to, int ttl, int port)
+{
+    const mcf_ip6 dest = ip(to);
+    mcf_fabric_probe6(f, t->ifaces[at(from)].device, &dest, ttl, port, now * MS);
+    for (int i = 0; i < 20 && mcf_fabric_probe_result(f).state == MCF_PROBE_WAITING; i++)
+        wait_for(250);
+    return mcf_fabric_probe_result(f);
+}
+
+static int answers(const char *from, const char *to)
+{
+    const mcf_probe r = probe(from, to, 64, 0);
+    return r.state == MCF_PROBE_REPLY && r.six && is(r.from6.b, to);
+}
+
+/* Pings, traceroute and TCP pings that test hosts and routers send. */
+static void test_probes(void)
+{
+    static mcf_route_entry e[MCF_ROUTE_ROWS];
+    mcf_ip6 found;
+    mcf_probe r;
+    uint8_t p[MCF_ETH_MAX];
+    begin(ROW("", "", "", ""));
+    CHECK(answers("x.i", "fd00:1::1") && answers("x.i", "fd00:3::10") && answers("y.i", "fd00:1::10") && answers("r2.int1", "fd00:3::10"));
+    CHECK(answers("x.i", "fd00:1::10") && answers("x.i", "fd00:1::a") == 0); /* itself; and a, which has not learned to answer pings */
+    const char *const hops[] = {"fd00:1::1", "fd00:12::2", "fd00:23::2", "fd00:3::10"};
+    for (int i = 0; i < 4; i++) {
+        r = probe("x.i", "fd00:3::10", i + 1, 0);
+        CHECK(r.state == (i < 3 ? MCF_PROBE_EXPIRED : MCF_PROBE_REPLY) && is(r.from6.b, hops[i]));
+    }
+    r = probe("x.i", "fd00:9::1", 64, 0);
+    CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 0 && is(r.from6.b, "fd00:1::1"));
+    r = probe("x.i", "fd00:3::99", 64, 0);
+    CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 1 && is(r.from6.b, "fd00:23::2"));
+    r = probe("r3.int1", "fd00:3::99", 64, 0); /* it finds out by itself */
+    CHECK(r.state == MCF_PROBE_UNREACHABLE && r.code == 1 && is(r.from6.b, "fd00:3::1"));
+    CHECK(probe("z.i", "fd00:1::1", 64, 0).state == MCF_PROBE_UNREACHABLE); /* it has no IPv6 address */
+    CHECK(probe("x.i", "fd00:3::10", 64, 80).state == MCF_PROBE_REFUSED && probe("x.i", "fd00:23::2", 64, 80).state == MCF_PROBE_REFUSED);
+    CHECK(mcf_fabric_routes(f, t->ifaces[at("x.i")].device, e) == 4 && e[2].six && e[2].direct && e[3].six && !e[3].bits6 && is(e[3].via6.b, "fd00:1::1"));
+
+    /* An open port of a VM: the SYN is a real one, and it is told that this was all. */
+    const mcf_ip6 a = ip("fd00:1::a"), x = ip("fd00:1::10");
+    for (int flags = 0x12; flags; flags = flags == 0x12 ? 0x14 : 0) { /* SYN and ACK, then RST and ACK */
+        memset(count, 0, sizeof count);
+        mcf_fabric_probe6(f, t->ifaces[at("x.i")].device, &a, 64, 22, now * MS);
+        const uint8_t *syn = got[A][count[A] - 1].data;
+        const size_t n = got[A][count[A] - 1].length;
+        CHECK(count[A] && syn[20] == MCF_TCP && syn[L4 + 13] == 2 && syn[L4 + 3] == 22 && n == L4 + 24 &&
+              !mcf_checksum(mcf_sum(MCF_TCP + 24, syn + MCF_IP6_SOURCE, 32 + 24)));
+        memset(p, 0, sizeof p);
+        memcpy(p + L4, syn + L4 + 2, 2);
+        memcpy(p + L4 + 2, syn + L4, 2);
+        mcf_put32(p + L4 + 8, mcf_get32(syn + L4 + 4) + 1);
+        p[L4 + 12] = 0x50;
+        p[L4 + 13] = (uint8_t)flags;
+        mcf_ip6_wrap(p, syn + 6, macs[A], MCF_TCP, &a, &x, 20);
+        mcf_put16(p + L4 + 16, mcf_checksum(mcf_sum(MCF_TCP + 20, p + MCF_IP6_SOURCE, 32 + 20)) ^ 1);
+        send(A, p, L4 + 20); /* damaged */
+        CHECK(mcf_fabric_probe_result(f).state == MCF_PROBE_WAITING);
+        mcf_put16(p + L4 + 16, 0);
+        mcf_put16(p + L4 + 16, mcf_checksum(mcf_sum(MCF_TCP + 20, p + MCF_IP6_SOURCE, 32 + 20)));
+        memset(count, 0, sizeof count);
+        send(A, p, L4 + 20);
+        r = mcf_fabric_probe_result(f);
+        CHECK(r.state == (flags == 0x12 ? MCF_PROBE_REPLY : MCF_PROBE_REFUSED) && is(r.from6.b, "fd00:1::a"));
+        CHECK(count[A] == (flags == 0x12) && (!count[A] || got[A][0].data[L4 + 13] == 4));
+    }
+
+    /* A test host is no router, and says so. The address of a VM is known once it has answered for it. */
+    const uint8_t *q = after(A, A, p, mcf_nd_ask(p, macs[A], &x));
+    CHECK(q[L4] == MCF_ND_FOUND && q[L4 + 4] == 0x60);
+    CHECK(mcf_fabric_address6(f, "a", &found) && is(found.b, "fd00:1::a") && !mcf_fabric_address6(f, "b", &found) &&
+          mcf_fabric_address6(f, "x", &found) && is(found.b, "fd00:1::10") && mcf_fabric_address6(f, "r3.int2", &found) && is(found.b, "fd00:3::1") &&
+          mcf_fabric_address6(f, "r2", &found) && is(found.b, "fd00:12::2") && !mcf_fabric_address6(f, "z", &found) &&
+          mcf_fabric_address6(f, "fd00::7", &found) && !mcf_fabric_address6(f, "ff02::1", &found) && !mcf_fabric_address6(f, "nobody", &found));
+    mcf_fabric_unplugged(f, at("a"));
+    CHECK(!mcf_fabric_address6(f, "a", &found));
+
+    CHECK(wrong(ROW("", "", "", "") "[test-hosts]\nw|W\n-iface|i|address=10.0.7.1/24|address6=fd00:7::1/64|gateway6=fd00:8::1\n", "the same prefix"));
+    CHECK(wrong(ROW("", "", "", "") "[test-hosts]\nw|W\n-iface|i|address=10.0.7.1/24|gateway6=fd00:8::1\n", "the same prefix"));
+}
+
+static const char *set(const char *router, const char *to, const char *via)
+{
+    char a[60], b[60], *field[2] = {a, b};
+    mcf_manual_route r;
+    snprintf(a, sizeof a, "%s", to);
+    snprintf(b, sizeof b, "%s", via);
+    const char *why = mcf_route_read(t, &r, t->ifaces[at(router)].device, field, 2);
+    return why ? why : mcf_fabric_add_route(f, &r);
+}
+
+static void test_manual(void)
+{
+    static mcf_route_entry e[MCF_ROUTE_ROWS];
+    static mcf_manual_routes all;
+    begin(ROW("routing=manual\n", "-route|default|fd00:12::2\n-route|default|10.0.12.2\n", "-route|fd00:3::/64|fd00:23::2\n", ""));
+    CHECK(probe("x.i", "fd00:3::10", 64, 0).state != MCF_PROBE_REPLY); /* there is no way back */
+    CHECK(!set("r3.int1", "::/0", "fd00:23::1") && !answers("x.i", "fd00:3::10"));
+    CHECK(!set("r2.int1", "fd00:1::/64", "fd00:12::1") && answers("x.i", "fd00:3::10") && answers("y.i", "fd00:1::1"));
+    /* The table has them behind the router's own networks, and IPv4 has its own default route. */
+    const int r1 = t->ifaces[at("r1.int1")].device;
+    CHECK(mcf_fabric_routes(f, r1, e) == 6 && e[2].manual && !e[2].six && !e[2].mask && e[5].six && e[5].manual && !e[5].bits6 && is(e[5].via6.b, "fd00:12::2"));
+    /* The smallest network counts, and one address is the smallest. */
+    CHECK(!set("r2.int1", "fd00:3::10", "fd00:12::1") && !answers("x.i", "fd00:3::10") && answers("x.i", "fd00:3::1"));
+    mcf_manual_route r = {.device = t->ifaces[at("r2.int1")].device};
+    CHECK(mcf_route_read_network("fd00:3::10", &r) && !mcf_fabric_remove_route(f, &r) && answers("x.i", "fd00:3::10") && mcf_fabric_remove_route(f, &r));
+    r.device = r1;
+    CHECK(mcf_route_read_network("default", &r) && !mcf_fabric_remove_route(f, &r) && answers("x.i", "fd00:3::10")); /* only the one of IPv4 */
+    CHECK(mcf_route_read_network("::/0", &r) && !mcf_fabric_remove_route(f, &r) && !answers("x.i", "fd00:3::10"));
+    CHECK(strstr(set("r1.int1", "fd00:3::/64", "10.0.12.2"), "IPv6 address too") && strstr(set("r1.int1", "fd00:3::/64", "fd00:23::1"), "own IPv6 networks") &&
+          strstr(set("r1.int1", "fd00:3::/64", "fd00:12::1"), "router itself") && strstr(set("r1.int1", "fd00:3::/64", "fd00:12::"), "network itself") &&
+          strstr(set("r1.int1", "fd00:1::/64", "fd00:12::2"), "on that network itself") && strstr(set("r1.int1", "fd00:3::/129", "fd00:12::2"), "a route leads") &&
+          strstr(set("r1.int1", "fe80::/64", "fd00:12::2"), "a route leads") && set("r1.int1", "10.0.3.0/24", "fd00:12::2"));
+    /* A circle ends, and traceroute shows it. */
+    CHECK(!set("r1.int1", "fd00:9::/64", "fd00:12::2") && !set("r2.int1", "fd00:9::/64", "fd00:12::1") &&
+          probe("x.i", "fd00:9::1", 64, 0).state == MCF_PROBE_EXPIRED && is(probe("x.i", "fd00:9::1", 5, 0).from6.b, "fd00:1::1"));
+    /* What the editor fills in works, and can be written and read again. */
+    CHECK(mcf_routing_fill(t, &all) && all.count == 12);
+    int six = 0;
+    for (int i = 0; i < all.count; i++) {
+        char to[MCF_IP6_TEXT + 4], via[MCF_IP6_TEXT], *field[2] = {to, via};
+        mcf_route_format(to, via, &all.list[i]);
+        six += all.list[i].six;
+        CHECK(!mcf_route_read(t, &r, all.list[i].device, field, 2) && mcf_route_same(&r, &all.list[i]) && !mcf_fabric_add_route(f, &r));
+    }
+    CHECK(six == 6 && answers("x.i", "fd00:3::10") && answers("y.i", "fd00:1::10"));
+    CHECK(wrong(ROW("", "-route|default|fd00:12::2\n-route|::/0|fd00:12::2\n", "", ""), "already has a route"));
+}
+
 int main(void)
 {
     t = malloc(sizeof *t);
@@ -393,6 +532,8 @@ int main(void)
     test_neighbors();
     test_ways();
     test_limits();
+    test_probes();
+    test_manual();
     mcf_fabric_free(f);
     free(t);
     FINISH();

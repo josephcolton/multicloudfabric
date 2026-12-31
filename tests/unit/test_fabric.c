@@ -1191,11 +1191,11 @@ static void test_manual(const char *folder)
     probe("test1", E3, 64, &r);
     CHECK(r.state == MCF_PROBE_EXPIRED);
     CHECK(!set("r2", "10.0.3.10/32", "10.0.23.2") && mcf_fabric_manual(f)->count == 9 && reaches("test1", E3));
-    CHECK(!mcf_fabric_remove_route(f, device_named("r2"), E3, 0xFFFFFFFFu) && mcf_fabric_manual(f)->count == 8);
-    CHECK(mcf_fabric_remove_route(f, device_named("r2"), E3, 0xFFFFFFFFu) && reaches("test1", E3));
+    CHECK(!mcf_fabric_remove_route(f, &(mcf_manual_route){.device = device_named("r2"), .network = E3, .mask = 0xFFFFFFFFu}) && mcf_fabric_manual(f)->count == 8);
+    CHECK(mcf_fabric_remove_route(f, &(mcf_manual_route){.device = device_named("r2"), .network = E3, .mask = 0xFFFFFFFFu}) && reaches("test1", E3));
 
     /* A default route, also for what is not in the lab at all; there, nobody knows more. */
-    CHECK(!mcf_fabric_remove_route(f, r1, 0x0A000300, 0xFFFFFF00u) && !reaches("test1", E3));
+    CHECK(!mcf_fabric_remove_route(f, &(mcf_manual_route){.device = r1, .network = 0x0A000300, .mask = 0xFFFFFF00u}) && !reaches("test1", E3));
     CHECK(!set("r1", "default", "10.0.12.2") && reaches("test1", E3));
     probe("test1", 0x08080808, 64, &r);
     CHECK(r.state == MCF_PROBE_UNREACHABLE && r.from == 0x0A000C02 && !internet_count);

@@ -56,7 +56,7 @@ static int usable(const mcf_routing *r, int i)
 /* The interface that a manual route uses, or -1 if that is cut off. */
 static int leaves_at(const mcf_routing *r, const mcf_manual_route *m)
 {
-    const int i = mcf_topology_toward(r->t, m->device, m->via);
+    const int i = m->six ? mcf_topology_toward6(r->t, m->device, &m->via6) : mcf_topology_toward(r->t, m->device, m->via);
     return i >= 0 && usable(r, i) ? i : -1;
 }
 
@@ -75,7 +75,7 @@ static mcf_route look_up(const mcf_routing *r, int device, uint32_t ip)
     }
     for (int i = 0; i < r->manual->count; i++) {
         const mcf_manual_route *m = &r->manual->list[i];
-        if (m->device != device || (m->network ^ ip) & m->mask || (way.iface >= 0 && m->mask <= mask))
+        if (m->device != device || m->six || (m->network ^ ip) & m->mask || (way.iface >= 0 && m->mask <= mask))
             continue;
         const int out = leaves_at(r, m);
         if (out >= 0) {
@@ -90,7 +90,7 @@ static const mcf_manual_route *default_route(const mcf_routing *r, int device)
 {
     for (int i = 0; i < r->manual->count; i++) {
         const mcf_manual_route *m = &r->manual->list[i];
-        if (m->device == device && !m->mask && leaves_at(r, m) >= 0)
+        if (m->device == device && !m->six && !m->mask && leaves_at(r, m) >= 0)
             return m;
     }
     return NULL;
@@ -132,7 +132,7 @@ static int list_manual(const mcf_routing *r, int device, mcf_route_entry *out, i
 {
     for (int i = 0; i < r->manual->count; i++) {
         const mcf_manual_route *m = &r->manual->list[i];
-        if (m->device == device)
+        if (m->device == device && !m->six)
             out[count++] = (mcf_route_entry){.network = m->network, .mask = m->mask, .hops = -1, .manual = 1,
                                              .way = {mcf_topology_toward(r->t, device, m->via), m->via},
                                              .unusable = leaves_at(r, m) < 0};
@@ -265,7 +265,10 @@ mcf_routing *mcf_routing_new(const mcf_topology *t, const uint8_t *cut, const mc
     return find_ways(t, cut, manual, 0);
 }
 
-mcf_routing *mcf_routing_new6(const mcf_topology *t, const uint8_t *cut) { return find_ways(t, cut, NULL, 1); }
+mcf_routing *mcf_routing_new6(const mcf_topology *t, const uint8_t *cut, const mcf_manual_routes *manual)
+{
+    return find_ways(t, cut, manual, 1);
+}
 
 void mcf_routing_free(mcf_routing *r)
 {
@@ -389,6 +392,114 @@ int mcf_routing_list(const mcf_routing *r, int device, mcf_route_entry *out)
     return count;
 }
 
+/* --- IPv6 --------------------------------------------------------------------- */
+
+/* As look_up. */
+static mcf_route6 look_up6(const mcf_routing *r, int device, const mcf_ip6 *ip)
+{
+    const mcf_topology *t = r->t;
+    mcf_route6 way = {-1, {{0}}};
+    int bits = -1;
+    for (int i = 0; i < t->iface_count; i++) {
+        const mcf_iface *x = &t->ifaces[i];
+        if (x->device == device && usable(r, i) && x->bits6 > bits && mcf_ip6_near(&x->address6, ip, x->bits6)) {
+            way = (mcf_route6){i, *ip};
+            bits = x->bits6;
+        }
+    }
+    for (int i = 0; i < r->manual->count; i++) {
+        const mcf_manual_route *m = &r->manual->list[i];
+        if (m->device != device || !m->six || m->bits6 <= bits || !mcf_ip6_near(&m->network6, ip, m->bits6))
+            continue;
+        const int out = leaves_at(r, m);
+        if (out >= 0) {
+            way = (mcf_route6){out, m->via6};
+            bits = m->bits6;
+        }
+    }
+    return way;
+}
+
+mcf_route6 mcf_routing_find6(const mcf_routing *r, int device, const mcf_ip6 *ip)
+{
+    const mcf_topology *t = r->t;
+    const mcf_route6 none = {-1, {{0}}};
+    int lan = -1;
+    if (is_manual(r, device))
+        return look_up6(r, device, ip);
+    for (int i = 0; i < t->iface_count; i++) {
+        const mcf_iface *x = &t->ifaces[i];
+        if (x->link < 0 || !x->bits6 || !mcf_ip6_near(&x->address6, ip, x->bits6))
+            continue;
+        /* A router's own network may have another way in. Others have no choice. */
+        if (x->device == device && (r->number[device] < 0 || !r->cut[x->link]))
+            return (mcf_route6){i, *ip};
+        if (t->devices[x->device].type == MCF_ROUTER)
+            lan = x->lan;
+    }
+    for (int i = 0; i < t->iface_count && r->number[device] < 0; i++)
+        if (t->ifaces[i].device == device && t->ifaces[i].link >= 0 && !mcf_ip6_is_none(&t->ifaces[i].gateway6))
+            return (mcf_route6){i, t->ifaces[i].gateway6};
+    if (lan < 0 || r->number[device] < 0)
+        return none;
+    const path *p = &r->best[lan * r->count + r->number[device]];
+    return p->next < 0 ? none : (mcf_route6){p->way.iface, t->ifaces[p->next].address6};
+}
+
+/* Its own networks first, then the others in order, and everything else last. */
+static int compare_routes6(const void *a, const void *b)
+{
+    const mcf_route_entry *x = a, *y = b;
+    if (!x->bits6 != !y->bits6)
+        return x->bits6 ? -1 : 1;
+    if (x->direct != y->direct)
+        return x->direct ? -1 : 1;
+    const int order = memcmp(x->network6.b, y->network6.b, 16);
+    return order ? order : x->bits6 - y->bits6;
+}
+
+int mcf_routing_list6(const mcf_routing *r, int device, mcf_route_entry *out)
+{
+    const mcf_topology *t = r->t;
+    const int manual = is_manual(r, device), row = r->number[device];
+    int count = 0;
+    for (int own = 1; own >= manual; own--)
+        for (int i = 0; i < t->iface_count; i++) {
+            const mcf_iface *x = &t->ifaces[i];
+            const mcf_ip6 net = mcf_ip6_network(&x->address6, x->bits6);
+            int known = 0;
+            if (x->link < 0 || !x->bits6 || (x->device == device) != own || (!own && (row < 0 || !usable(r, i))) ||
+                (own && row >= 0 && r->cut[x->link]))
+                continue;
+            for (int k = 0; k < count; k++)
+                known |= mcf_ip6_same(&out[k].network6, &net);
+            const path direct = {{UNLIMITED, 0}, {i, 0}, -1, -1}, *p = own ? &direct : &r->best[x->lan * r->count + row];
+            if (known || !p->q.width || p->way.iface < 0)
+                continue;
+            mcf_route_entry *e = &out[count++];
+            *e = describe(r, NULL, p);
+            e->six = 1;
+            e->network6 = net;
+            e->bits6 = x->bits6;
+            e->direct = own;
+            if (!own)
+                e->via6 = t->ifaces[p->next].address6;
+        }
+    for (int i = 0; manual && i < r->manual->count; i++) {
+        const mcf_manual_route *m = &r->manual->list[i];
+        if (m->device == device && m->six)
+            out[count++] = (mcf_route_entry){.six = 1, .network6 = m->network6, .bits6 = m->bits6, .via6 = m->via6, .hops = -1,
+                                             .manual = 1, .way = {mcf_topology_toward6(t, device, &m->via6), 0}, .unusable = leaves_at(r, m) < 0};
+    }
+    for (int i = 0; i < t->iface_count && t->devices[device].type == MCF_TEST; i++)
+        if (t->ifaces[i].device == device && t->ifaces[i].link >= 0 && !mcf_ip6_is_none(&t->ifaces[i].gateway6))
+            out[count++] = (mcf_route_entry){.six = 1, .via6 = t->ifaces[i].gateway6, .way = {i, 0}, .hops = -1};
+    qsort(out, (size_t)count, sizeof *out, compare_routes6);
+    return count;
+}
+
+/* --- Filling in manual routes --------------------------------------------------- */
+
 int mcf_routing_fill(const mcf_topology *t, mcf_manual_routes *out)
 {
     mcf_topology *found = malloc(sizeof *found);
@@ -397,75 +508,25 @@ int mcf_routing_fill(const mcf_topology *t, mcf_manual_routes *out)
         *found = *t;
         found->routing = MCF_BY_HOPS;
     }
-    mcf_routing *r = found && row ? mcf_routing_new(found, NULL, NULL) : NULL;
-    int ok = r != NULL;
+    mcf_routing *r = found && row ? mcf_routing_new(found, NULL, NULL) : NULL, *r6 = r ? mcf_routing_new6(found, NULL, NULL) : NULL;
+    int ok = r6 != NULL;
     out->count = 0;
-    for (int d = 0; r && d < t->device_count; d++)
-        for (int i = 0, count = t->devices[d].type == MCF_ROUTER ? mcf_routing_list(r, d, row) : 0; i < count; i++) {
+    for (int d = 0; r6 && d < t->device_count; d++) {
+        int count = t->devices[d].type == MCF_ROUTER ? mcf_routing_list(r, d, row) : 0;
+        count += t->devices[d].type == MCF_ROUTER ? mcf_routing_list6(r6, d, row + count) : 0;
+        for (int i = 0; i < count; i++) {
             if (row[i].direct || row[i].way.iface < 0)
                 continue;
             if (out->count == MCF_MAX_ROUTES)
                 ok = 0;
             else
-                out->list[out->count++] = (mcf_manual_route){d, row[i].network, row[i].mask, row[i].way.via};
+                out->list[out->count++] = (mcf_manual_route){d, row[i].network, row[i].mask, row[i].way.via,
+                                                             row[i].six, row[i].network6, row[i].via6, row[i].bits6};
         }
+    }
     mcf_routing_free(r);
+    mcf_routing_free(r6);
     free(found);
     free(row);
     return ok;
-}
-
-/* --- IPv6 --------------------------------------------------------------------- */
-
-mcf_route6 mcf_routing_find6(const mcf_routing *r, int device, const mcf_ip6 *ip)
-{
-    const mcf_topology *t = r->t;
-    int lan = -1;
-    for (int i = 0; i < t->iface_count; i++) {
-        const mcf_iface *x = &t->ifaces[i];
-        if (x->link < 0 || !x->bits6 || !mcf_ip6_near(&x->address6, ip, x->bits6))
-            continue;
-        /* A router's own network may have another way in. */
-        if (x->device == device && !r->cut[x->link])
-            return (mcf_route6){i, -1};
-        lan = x->lan;
-    }
-    if (lan < 0 || r->number[device] < 0 || is_manual(r, device))
-        return (mcf_route6){-1, -1};
-    const path *p = &r->best[lan * r->count + r->number[device]];
-    return (mcf_route6){p->way.iface, p->next};
-}
-
-static int compare_routes6(const void *a, const void *b)
-{
-    const mcf_route_entry *x = a, *y = b;
-    return x->direct != y->direct ? y->direct - x->direct : memcmp(x->network6.b, y->network6.b, 16);
-}
-
-int mcf_routing_list6(const mcf_routing *r, int device, mcf_route_entry *out)
-{
-    const mcf_topology *t = r->t;
-    int count = 0;
-    for (int i = 0; i < t->iface_count; i++) {
-        const mcf_iface *x = &t->ifaces[i];
-        const mcf_ip6 net = mcf_ip6_network(&x->address6, x->bits6);
-        int known = 0;
-        if (!usable(r, i))
-            continue;
-        for (int k = 0; k < count; k++)
-            known |= mcf_ip6_same(&out[k].network6, &net);
-        const mcf_route6 way = mcf_routing_find6(r, device, &x->address6);
-        if (known || way.iface < 0)
-            continue;
-        const path direct = {{UNLIMITED, 0}, {way.iface, 0}, -1, -1};
-        mcf_route_entry *e = &out[count++];
-        *e = describe(r, NULL, way.next < 0 ? &direct : &r->best[x->lan * r->count + r->number[device]]);
-        e->network6 = net;
-        e->bits6 = x->bits6;
-        e->direct = way.next < 0;
-        if (!e->direct)
-            e->via6 = t->ifaces[way.next].address6;
-    }
-    qsort(out, (size_t)count, sizeof *out, compare_routes6);
-    return count;
 }

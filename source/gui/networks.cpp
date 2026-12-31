@@ -31,6 +31,11 @@ static void readHost(void *context, char *line)
         static_cast<NetInfo *>(context)->off.insert(field[1]);
     if (field.size() == 2 && field[0] == "cut")
         static_cast<NetInfo *>(context)->cut.insert(field[1]);
+    if (field.size() == 3 && field[0] == "ipv6") { /* after its line as a host, if it is one */
+        auto &hosts = static_cast<NetInfo *>(context)->hosts;
+        if (hosts.contains(field[1]))
+            hosts[field[1]].address6 = field[2];
+    }
     if (field.size() < 5 || field[0] != "host")
         return;
     HostStatus status;
