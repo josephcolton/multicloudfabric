@@ -55,7 +55,7 @@ Hosts have no address settings, because addressing is configured inside the VM's
 
 ### IPv6
 
-IPv6 is off unless a router interface has `address6=`. Then it works beside IPv4, for traffic inside the network:
+IPv6 is off unless a router interface or test host has `address6=`. Then it works beside IPv4, for traffic inside the network:
 
 ```text
 [routers]
@@ -68,13 +68,15 @@ r1|Router 1
 - Use addresses that begin with `fd`, which are private, unless you have a reason to use others. Public ones, such as `2001:db8::`, also work.
 - Every router on a network needs the same prefix there, and every network its own.
 - Routers find the ways to IPv6 networks as they do for IPv4, by the same `routing=`, and take others when something fails. Only interfaces with an IPv6 address count, so both ends of a link between routers need one.
+- With `routing=manual`, `-route|fd00:2::/64|fd00:12::2` is a route to an IPv6 network, and `::/0` is all others. `default` means the same if the next router is written as an IPv6 address. See [Manual routes](#manual-routes).
+- Test hosts and routers can ping, trace and TCP ping IPv6 addresses. `-6` chooses the one of a device, as in `net ping my-network test1 server -6`. That of a VM is known once it has used it.
 - Links need an MTU of at least 1280. Routers do not split IPv6 packets. They tell the sender what fits.
 
 Not possible yet:
 
 - The internet over IPv6. A VM that tries gets "no route" at once, and then uses IPv4.
-- IPv6 addresses for test hosts and regions of clouds, and MCFabric's own ping and traceroute to IPv6 addresses. Use `ping` and `traceroute` in the VMs.
-- IPv6 routes with `routing=manual`. There, a router knows only the IPv6 networks that it is on.
+- IPv6 addresses for regions of clouds.
+- Streams of test hosts and their forwarded ports over IPv6. They can ping, and answer.
 - IPv6 in firewall rules. A router that has any rules, or `-otherwise` with something other than `allow`, lets no IPv6 through, so that nothing passes unseen.
 - [Egress costs](#egress) for IPv6 traffic, which is not counted.
 
@@ -101,6 +103,7 @@ sink|Consumer
 |---|---|
 | `address=10.0.1.10/24` | Its address. Required. It must be in the subnet of the router on its network, and outside any DHCP range. |
 | `gateway=10.0.1.1` | Where it sends packets for other networks. Default: the router on its network. |
+| `address6=fd00:1::10/64`, `gateway6=fd00:1::1` | The same for [IPv6](#ipv6). It does not make an address by itself, as a VM does. Default: none. |
 
 It answers traceroute in its ICMP, UDP and TCP modes. To UDP and TCP it answers "port unreachable" unless it listens at that port, as a computer does when nothing is listening.
 
@@ -376,6 +379,7 @@ r1|Router 1
 ```
 
 - `default` is for every network that no other route fits. If several routes fit, the one to the smallest network counts.
+- For IPv6, write both with IPv6 addresses: `-route|fd00:2::/64|fd00:12::2`, or `-route|::/0|fd00:12::2` for all others. IPv4 and IPv6 need routes of their own.
 - The next router's address must be on one of the router's own networks. It can also be a virtual machine that passes on packets.
 - Answers need a way back. If a router on the way does not know the network that a ping came from, the ping gets no answer.
 - Wrong routes are allowed. If routers send a packet in a circle, it is dropped after 64 routers at most, and `net trace` shows the circle.

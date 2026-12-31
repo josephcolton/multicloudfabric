@@ -114,12 +114,12 @@ done:
     return ok;
 }
 
-typedef struct { char kind[16], from[16]; double ms; int code; } answer;
+typedef struct { char kind[16], from[MCF_IP6_TEXT]; double ms; int code; } answer;
 
 static void read_answer(void *context, char *line)
 {
     answer *a = context;
-    if (sscanf(line, "probe|%15[a-z]|%15[0-9.]|%lf|%d", a->kind, a->from, &a->ms, &a->code) == 4)
+    if (sscanf(line, "probe|%15[a-z]|%45[0-9a-f:.]|%lf|%d", a->kind, a->from, &a->ms, &a->code) == 4)
         a->ms /= 1000;
 }
 
@@ -152,7 +152,7 @@ int mcf_lab_test(mcf_vm_manager *m, const char *id, const char *from, const char
         int reply = !strcmp(a.kind, "reply"), expired = !strcmp(a.kind, "expired");
         int unreachable = !strcmp(a.kind, "unreachable"), closed = !strcmp(a.kind, "refused");
         if (tcp && (reply || closed))
-            snprintf(text, sizeof text, "Reply from %s:%d in %.1f ms: %s", a.from, port, a.ms, closed ? "closed" : "open");
+            snprintf(text, sizeof text, strchr(a.from, ':') ? "Reply from [%s]:%d in %.1f ms: %s" : "Reply from %s:%d in %.1f ms: %s", a.from, port, a.ms, closed ? "closed" : "open");
         else if (!reply && !expired && !unreachable)
             snprintf(text, sizeof text, trace ? "%2d  no answer" : "No answer", i);
         else if (trace)
@@ -169,7 +169,7 @@ int mcf_lab_test(mcf_vm_manager *m, const char *id, const char *from, const char
         if (!trace && i < PINGS)
             mcf_sleep(PING_MS);
     }
-    return answered || mcf_vm_fail(m, "%s did not answer", to);
+    return answered || mcf_vm_fail(m, "%s did not answer", strncmp(to, "ipv6:", 5) ? to : to + 5);
 }
 
 static void remove_socket(const char *name, void *context)

@@ -898,14 +898,19 @@ r2|Router 2
 r3|Router 3
 -iface|int1|address=10.0.13.2/30|address6=fd00:13::2/64
 -iface|int2|address=10.0.23.2/30|address6=fd00:23::2/64
+-iface|int3|address=10.0.3.1/24|address6=fd00:3::1/64
 [hosts]
 client|Client
 -iface|int1
 server|Server
 -iface|int1
+[test-hosts]
+probe|Probe
+-iface|int1|address=10.0.3.10/24|address6=fd00:3::10/64
 [links]
 client.int1|r1.int1
 server.int1|r2.int1
+probe.int1|r3.int3
 r1.int2|r2.int2|delay=10ms|mtu=1400
 r1.int3|r3.int1
 r2.int3|r3.int2
@@ -953,6 +958,20 @@ def ipv6():
     out = client(f"curl -sS --max-time 5 'http://[{b}]:81/' 2>&1; echo exit $?; ping -c1 -W5 fd00:2::9999 2>&1; ping -c1 -W3 2606:4700:4700::1111 2>&1; true")
     assert "exit 7" in out and "Address unreachable" in out and "No route" in out, out
     step("a download arrived whole, and what does not exist was refused at once")
+
+    # MCFabric's own tools, to and from the VMs.
+    assert "2 received" in client("ping -c2 -i0.3 fd00:3::10")
+    out = client("traceroute -6 -n fd00:3::10 2>&1 || tracepath -6 -n -m 4 fd00:3::10")
+    assert "fd00:1::1" in out and "fd00:13::2" in out and "fd00:3::10" in out, out
+    status = cli("net", "status", NET)
+    assert f"IPv6: {a}" in status and f"IPv6: {b}" in status and "IPv6: fd00:3::10" in status, status
+    cli("net", "ping", NET, "probe", b, says=f"Reply from {b} in")
+    cli("net", "ping", NET, "r1", "server", "-6", says=f"Reply from {b} in 2")
+    cli("net", "tcpping", NET, "probe", "server", "8000", "-6", says=f"Reply from [{b}]:8000 in")
+    cli("net", "tcpping", NET, "probe", "client", "81", "-6", says="closed")
+    out = cli("net", "trace", NET, "probe", "client", "-6")
+    assert re.search(r"1  fd00:3::1 .*\n 2  fd00:1[23]::1 .*\n 3  " + a, out), out
+    step("test hosts and routers reached the VMs by IPv6, and the other way")
 
     # The internet still works by IPv4, although the VM has an IPv6 address.
     out = client("curl -sS --max-time 20 -o /dev/null -w '%{http_code} %{remote_ip} %{time_total}' http://archive.ubuntu.com/ubuntu/")

@@ -102,12 +102,12 @@ size_t mcf_nd_ask(uint8_t *p, const uint8_t mac[6], const mcf_ip6 *wanted)
     return finish(p, NULL, mac, &source, &to, TARGET + 16 + put_mac(p + TARGET + 16, MCF_ND_MAC, mac));
 }
 
-size_t mcf_nd_answer(uint8_t *p, const uint8_t mac[6], const mcf_ip6 *found, const uint8_t to_mac[6], const mcf_ip6 *to)
+size_t mcf_nd_answer(uint8_t *p, const uint8_t mac[6], int router, const mcf_ip6 *found, const uint8_t to_mac[6], const mcf_ip6 *to)
 {
     const int all = mcf_ip6_is_none(to);
     memset(p, 0, MCF_ND_LARGEST);
     p[ICMP] = MCF_ND_FOUND;
-    p[ICMP + 4] = all ? 0xA0 : 0xE0; /* a router says this, because it was asked, and it replaces what was known */
+    p[ICMP + 4] = (uint8_t)((router ? 0x80 : 0) | (all ? 0 : 0x40 /* because it was asked */) | 0x20 /* replaces what was known */);
     memcpy(p + TARGET, found->b, 16);
     return finish(p, all ? NULL : to_mac, mac, found, all ? &mcf_ip6_all_nodes : to,
                   TARGET + 16 + put_mac(p + TARGET + 16, MCF_ND_TARGET_MAC, mac));

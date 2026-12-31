@@ -68,6 +68,7 @@ static const char net_usage[] =
     "                              which is SSH\n"
     "  net trace NETWORK FROM TARGET\n"
     "                              show the routers on the way, like traceroute\n"
+    "                              End these three with -6 to use the IPv6 address of a device.\n"
     "  net routes NETWORK DEVICE   show the routing table of a router or test host\n"
     "  net arp NETWORK DEVICE      show the MAC address of each neighbor: its ARP table, and the same for IPv6\n"
     "  net macs NETWORK SWITCH     show which MAC addresses are at each port of a switch\n"
@@ -702,6 +703,8 @@ static void print_host(void *context, char *line)
     } else if (n == 4 && !strcmp(field[0], "test")) {
         printf("%-22s %-22s %-16s %-10s %8s  %s\n", field[1], field[2],
                "(test host)", "connected", "-", field[3]);
+    } else if (n == 3 && !strcmp(field[0], "ipv6")) {
+        printf("%-22s IPv6: %s\n", "", field[2]);
     } else if (n == 3 && !strcmp(field[0], "ssh")) {
         printf("%-22s SSH from this computer: 127.0.0.1 port %s\n", "", field[2]);
     } else if (n == 2 && !strcmp(field[0], "off")) {
@@ -1323,6 +1326,13 @@ static int net_command(int argc, char **argv)
     if ((argc == 2 || (argc == 3 && !strcmp(argv[2], "--yes"))) && !strcmp(argv[0], "delete"))
         return argc == 2 && !confirm("Forget the network %s and unplug its VMs?", argv[1]) ? 1 :
                finish(mcf_lab_delete(&manager, argv[1]), "Deleted the network '%s'.\n", argv[1]);
+    char six[300];
+    if ((argc == 5 || argc == 6) && (!strcmp(argv[0], "ping") || !strcmp(argv[0], "trace") || !strcmp(argv[0], "tcpping")) &&
+        !strcmp(argv[argc - 1], "-6")) { /* to the IPv6 address of a device */
+        snprintf(six, sizeof six, "%s%s", strchr(argv[3], ':') ? "" : "ipv6:", argv[3]);
+        argv[3] = six;
+        argc--;
+    }
     if (argc == 4 && (!strcmp(argv[0], "ping") || !strcmp(argv[0], "trace")))
         return finish(mcf_lab_test(&manager, argv[1], argv[2], argv[3],
                                    argv[0][0] == 't' ? MCF_TRACE : MCF_PING, 0, print_result, NULL), "", "");

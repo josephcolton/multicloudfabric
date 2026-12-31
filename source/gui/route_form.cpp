@@ -29,16 +29,32 @@ static QString whoIsAt(const mcf_topology &t, int iface)
     return who.mid(0, 2).join(", ") + (who.size() > 2 ? ", ..." : "");
 }
 
-QList<FlowTarget> networkChoices(const mcf_topology &t)
+static QString address6Text(const mcf_ip6 &ip)
+{
+    char out[MCF_IP6_TEXT];
+    mcf_ip6_format(out, &ip);
+    return text(out);
+}
+
+/* Such as "10.0.1.0/24" or "fd00:1::/64", or nothing. */
+static QString networkOf(const mcf_iface &x, bool six)
+{
+    char subnet[24];
+    if (six)
+        return x.bits6 ? QString("%1/%2").arg(address6Text(mcf_ip6_network(&x.address6, x.bits6))).arg(x.bits6) : QString();
+    mcf_format_subnet(subnet, x.address & x.mask, x.mask);
+    return x.address ? text(subnet) : QString();
+}
+
+QList<FlowTarget> networkChoices(const mcf_topology &t, bool six)
 {
     QList<FlowTarget> all;
     for (int i = 0; i < t.iface_count; i++) {
         const mcf_iface &x = t.ifaces[i];
-        char subnet[24];
-        mcf_format_subnet(subnet, x.address & x.mask, x.mask);
-        if (x.address && x.link >= 0 && t.devices[x.device].type == MCF_ROUTER &&
-            std::none_of(all.cbegin(), all.cend(), [&](const FlowTarget &n) { return n.name == text(subnet); }))
-            all.append(FlowTarget{QString("%1 (%2)").arg(text(subnet), whoIsAt(t, i)), text(subnet), QIcon()});
+        const QString subnet = networkOf(x, six);
+        if (!subnet.isEmpty() && x.link >= 0 && t.devices[x.device].type == MCF_ROUTER &&
+            std::none_of(all.cbegin(), all.cend(), [&](const FlowTarget &n) { return n.name == subnet; }))
+            all.append(FlowTarget{QString("%1 (%2)").arg(subnet, whoIsAt(t, i)), subnet, QIcon()});
     }
     return all;
 }
@@ -76,20 +92,25 @@ bool askRoute(QWidget *parent, const mcf_topology &t, const QString &router, con
     d.setWindowTitle(fresh ? QObject::tr("Add a route") : QObject::tr("Change the route"));
     auto *to = new QComboBox, *via = new QComboBox;
     QStringList own;
-    for (int i = 0; i < t.iface_count; i++)
-        if (const mcf_iface &x = t.ifaces[i]; x.device == device && x.address) {
-            char subnet[24];
-            mcf_format_subnet(subnet, x.address & x.mask, x.mask);
-            own.append(text(subnet));
-            for (int k = 0; k < t.iface_count && x.link >= 0; k++)
-                if (const mcf_iface &y = t.ifaces[k]; y.lan == x.lan && y.address && y.device != device && t.devices[y.device].type == MCF_ROUTER)
-                    via->addItem(deviceIcon(MCF_ROUTER), QString("%1 (%2)").arg(text(t.devices[y.device].label), addressText(y.address)), addressText(y.address));
-        }
-    for (const FlowTarget &n : networkChoices(t))
-        if (!own.contains(n.name) && !taken.contains(n.name))
-            to->addItem(n.text, n.name);
-    if (!taken.contains("default"))
-        to->addItem(QObject::tr("Everything else (default route)"), "default");
+    for (const bool six : {false, true}) {
+        bool has = false;
+        for (int i = 0; i < t.iface_count; i++)
+            if (const mcf_iface &x = t.ifaces[i]; x.device == device && !networkOf(x, six).isEmpty()) {
+                has = true;
+                own.append(networkOf(x, six));
+                for (int k = 0; k < t.iface_count && x.link >= 0; k++)
+                    if (const mcf_iface &y = t.ifaces[k]; y.lan == x.lan && !networkOf(y, six).isEmpty() && y.device != device && t.devices[y.device].type == MCF_ROUTER) {
+                        const QString address = six ? address6Text(y.address6) : addressText(y.address);
+                        via->addItem(deviceIcon(MCF_ROUTER), QString("%1 (%2)").arg(text(t.devices[y.device].label), address), address);
+                    }
+            }
+        for (const FlowTarget &n : has ? networkChoices(t, six) : QList<FlowTarget>())
+            if (!own.contains(n.name) && !taken.contains(n.name))
+                to->addItem(n.text, n.name);
+        const QString rest = six ? "::/0" : "default";
+        if (!taken.contains(rest) && (has || !six))
+            to->addItem(six ? QObject::tr("Everything else by IPv6 (default route)") : QObject::tr("Everything else (default route)"), rest);
+    }
     fill(to, "routeTo", words->value(0));
     fill(via, "routeVia", words->value(1));
     to->setToolTip(QObject::tr("Choose a network, or write one like 10.0.2.0/24"));
@@ -111,12 +132,12 @@ bool askRoute(QWidget *parent, const mcf_topology &t, const QString &router, con
     QStringList now;
     QObject::connect(buttons, &QDialogButtonBox::accepted, &d, [&] {
         QByteArray a = value(to).toUtf8(), b = value(via).toUtf8();
-        char *field[] = {a.data(), b.data()}, subnet[24];
+        char *field[] = {a.data(), b.data()}, subnet[MCF_IP6_TEXT + 4], next[MCF_IP6_TEXT];
         mcf_manual_route r;
         QString why = text(mcf_route_read(&t, &r, device, field, 2));
         if (why.isEmpty()) {
-            mcf_format_subnet(subnet, r.network, r.mask);
-            now = QStringList{text(subnet), addressText(r.via)};
+            mcf_route_format(subnet, next, &r);
+            now = QStringList{text(subnet), text(next)};
             if (taken.contains(now[0]))
                 why = QObject::tr("there is already a route to this network; change that one");
         }

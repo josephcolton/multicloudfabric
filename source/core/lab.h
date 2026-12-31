@@ -37,7 +37,7 @@ int mcf_lab_request(mcf_vm_manager *m, const char *id, const char *request, mcf_
                     void *context);
 /* Pings from a test host or router in a running network, finds the way like
  * traceroute, or times how long a TCP port takes to answer.
- * 'to' is an address or a device. Passes on each line of the result,
+ * 'to' is an address or a device, or "ipv6:" and a device for its IPv6 address. Passes on each line of the result,
  * until 'line' returns 0. Returns 1 if the target answered, also if only to say
  * that its port is closed. */
 typedef int (*mcf_lab_result)(void *context, const char *line);

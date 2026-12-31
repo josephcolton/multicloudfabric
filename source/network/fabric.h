@@ -39,6 +39,7 @@ typedef struct {
      * machines' addresses too, but it uses ARP only for its own. */
     uint32_t own_ip;
     uint8_t own_mac[6];
+    mcf_ip6 ip6; /* what it answers for by itself, other than link-local ones; or :: */
     uint64_t frames_in, frames_out; /* from and to the host */
 } mcf_host_status;
 
@@ -48,8 +49,10 @@ typedef enum { MCF_PROBE_NONE, MCF_PROBE_WAITING, MCF_PROBE_REPLY, MCF_PROBE_EXP
 typedef struct {
     mcf_probe_state state;
     uint32_t from;   /* who answered */
-    int code;        /* for unreachable: the ICMP code */
+    int code;        /* for unreachable: the ICMP code, also if it came by IPv6, where the numbers differ */
     int64_t time_ns; /* the round trip */
+    int six;         /* it was sent by IPv6, and this answered: */
+    mcf_ip6 from6;
 } mcf_probe;
 
 /* The topology must outlive the fabric. internet_dns is where DNS queries
@@ -91,6 +94,7 @@ int mcf_fabric_rerouted(const mcf_fabric *f, int64_t *when);
  * traceroute. With a port other than 0, it begins a TCP connection there instead,
  * and gives it up once that is answered. Replaces the probe before it. */
 void mcf_fabric_probe(mcf_fabric *f, int device, uint32_t dest, int ttl, int port, int64_t now);
+void mcf_fabric_probe6(mcf_fabric *f, int device, const mcf_ip6 *dest, int ttl, int port, int64_t now);
 mcf_probe mcf_fabric_probe_result(const mcf_fabric *f);
 
 mcf_relay *mcf_fabric_relay(mcf_fabric *f); /* the forwarded ports of its test hosts */
@@ -101,6 +105,7 @@ mcf_traffic *mcf_fabric_traffic(mcf_fabric *f, int64_t now);
 /* Finds the address of a device, interface or region, or reads one. Returns 0 if
  * there is none, or a VM's is not known. */
 uint32_t mcf_fabric_address(const mcf_fabric *f, const char *name);
+int mcf_fabric_address6(const mcf_fabric *f, const char *name, mcf_ip6 *out); /* the same for IPv6 */
 
 /* What a device learned from passing frames: which MAC address has an IP address
  * (the ARP table of a router or test host), or is behind a port (a switch). */
@@ -123,7 +128,7 @@ int mcf_fabric_routes(const mcf_fabric *f, int device, mcf_route_entry *out);
  * an effect at once. Adding one to the same network replaces it. They return what is wrong, or NULL. */
 const mcf_manual_routes *mcf_fabric_manual(const mcf_fabric *f);
 const char *mcf_fabric_add_route(mcf_fabric *f, const mcf_manual_route *r);
-const char *mcf_fabric_remove_route(mcf_fabric *f, int device, uint32_t network, uint32_t mask);
+const char *mcf_fabric_remove_route(mcf_fabric *f, const mcf_manual_route *r); /* its next router does not matter */
 
 /* Finds a host's address, its network's mask, and an address there that nobody is
  * known to use: *spare if that is still so. Returns 0 if there is none yet. */
