@@ -464,7 +464,7 @@ mcfabric-cli link set three-routers r1.int2 down
 mcfabric-cli net power three-routers r2 off
 ```
 
-- Until the time in `reroute=` has passed, routers do not know about it, and packets that go there are lost. Then all of them change to the best ways that are left. A repair takes as long to be noticed. Real routers need from much less than a second to a minute, depending on their routing protocol and its settings. This one time stands for all of that.
+- Until the time in `reroute=` has passed, routers do not know about it, and packets that go there are lost. Then all of them change to the best ways that are left. A repair takes as long to be noticed. After several changes, each is noticed at its own time. Real routers need from much less than a second to a minute, depending on their routing protocol and its settings. This one time stands for all of that.
 - With `reroute=off`, routers never change their ways.
 - If no way is left, routers answer that the network cannot be reached.
 - The network between two routers whose link is down cannot be reached at all, and neither can the addresses that they have there.

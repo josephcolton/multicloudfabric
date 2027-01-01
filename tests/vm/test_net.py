@@ -633,16 +633,24 @@ r2.c|r3.c|delay=20ms|bandwidth=50mbps
     for run in range(2):
         cli("events", "start", NET)
         began = time.monotonic()
-        r = json.loads(ssh_to("client", f"iperf3 -c {server} -t 22 -J").stdout)
-        assert time.monotonic() - began < 30 and "error" not in r, r.get("error")
+        # Beside it, 20 small pings each second show when the way was cut, however TCP recovers.
+        out = ssh_to("client", f"ping -D -i 0.05 -w 26 {server} >pings & iperf3 -c {server} -t 26 -J; wait; echo =====; cat pings").stdout.decode()
+        report, answers = out.split("=====")
+        r = json.loads(report)
+        assert time.monotonic() - began < 34 and "error" not in r, r.get("error")
+        at = [float(x) for x in re.findall(r"\[([\d.]+)\] .*icmp_seq=\d+ ttl=", answers)]
+        cuts = [(round(a - at[0], 2), round(b - a, 2)) for a, b in zip(at, at[1:]) if b - a > 0.4]
+        print("         the way was cut (at second, for seconds):", cuts)
         rates = [round(i["sum"]["bits_per_second"] / 1e6, 1) for i in r["intervals"]]
         print("         Mbps each second:", rates)
         text = cli("events", "show", NET)
         assert "The events are done" in text and text.count(" done ") == 5, text
         assert ttl() == direct - 1, "the packets do not go through R3"
-        # It stopped for a moment at both failures, but not when an unused router failed, and always went on.
-        assert max(rates[:3]) > 35 and max(rates[6:9]) > 20 and min(rates[14:17]) > 20 and rates[-1] > 20, rates
-        assert min(rates[4:6]) < 25 and min(rates[18:20]) < 25, rates
+        # The way was cut for the time of "reroute" at both failures, and not when an unused router failed.
+        assert len(cuts) == 2 and all(0.8 < long < 1.6 for _, long in cuts), cuts
+        assert 2.5 < cuts[0][0] < 4.5 and 13.7 < cuts[1][0] - cuts[0][0] < 14.3, cuts
+        # TCP always went on. How soon it is fast again is up to Linux, and differs much from run to run.
+        assert max(rates[:3]) > 35 and max(rates[6:14]) > 35 and min(rates[14:17]) > 20 and max(rates[20:]) > 20, rates
         seconds.append(r["end"]["sum_received"]["bytes"])
     assert 0.6 < seconds[0] / seconds[1] < 1.7, seconds
     cli("events", "stop", NET)

@@ -51,6 +51,13 @@ typedef struct {
     uint8_t packet[MCF_ETH + 65536];
 } assembly;
 
+/* A link that failed or works again, which routers will notice at a time. */
+typedef struct {
+    int64_t at;
+    int link;
+    uint8_t cut;
+} change;
+
 struct mcf_fabric {
     const mcf_topology *t;
     mcf_routing *routing, *routing6; /* routing6: NULL if no router has an IPv6 address */
@@ -82,7 +89,10 @@ struct mcf_fabric {
     uint16_t probe_number;
     int64_t probe_sent;
     uint8_t off[MCF_MAX_DEVICES], cut[MCF_MAX_LINKS]; /* cut: also those of a device that is off */
-    int64_t reroute_at, changed_at, rerouted_at;      /* reroute_at: INT64_MAX if there is no need */
+    uint8_t noticed[MCF_MAX_LINKS];                   /* what routers know of 'cut' */
+    change *changes;                                  /* those not noticed yet, oldest first */
+    int change_count, change_room;
+    int64_t reroute_at, rerouted_at; /* reroute_at: INT64_MAX if there is no need */
     int reroutes;
 };
 
@@ -1472,6 +1482,7 @@ void mcf_fabric_free(mcf_fabric *f)
 {
     if (!f)
         return;
+    free(f->changes);
     for (int i = 0; i < f->t->device_count; i++) {
         free(f->switches[i]);
         for (int k = 0; f->routers[i] && k < NEIGHBORS; k++)
@@ -1627,12 +1638,18 @@ int64_t mcf_fabric_next(const mcf_fabric *f)
 
 /* --- Failures --------------------------------------------------------------- */
 
-/* Each change is noticed as long after it as reroute= says. */
+/* Each change is noticed as long after it as reroute= says, whatever else changes meanwhile. */
 static void reroute(mcf_fabric *f)
 {
-    const int64_t wait = (int64_t)f->t->reroute_ms * 1000000, at = f->reroute_at;
-    f->reroute_at = f->changed_at + wait > at ? f->changed_at + wait : INT64_MAX;
-    mcf_routing *now = mcf_routing_new(f->t, f->cut, &f->manual), *now6 = f->routing6 ? mcf_routing_new6(f->t, f->cut, &f->manual) : NULL;
+    const int64_t at = f->reroute_at;
+    int known = 0;
+    for (; known < f->change_count && f->changes[known].at <= at; known++)
+        f->noticed[f->changes[known].link] = f->changes[known].cut;
+    f->change_count -= known;
+    if (known && f->change_count)
+        memmove(f->changes, f->changes + known, (size_t)f->change_count * sizeof *f->changes);
+    f->reroute_at = f->change_count ? f->changes[0].at : INT64_MAX;
+    mcf_routing *now = mcf_routing_new(f->t, f->noticed, &f->manual), *now6 = f->routing6 ? mcf_routing_new6(f->t, f->noticed, &f->manual) : NULL;
     if (!now || (f->routing6 && !now6)) { /* no memory: the ways stay as they are */
         mcf_routing_free(now);
         mcf_routing_free(now6);
@@ -1648,20 +1665,35 @@ static void reroute(mcf_fabric *f)
     f->reroutes++;
 }
 
+static void notice_later(mcf_fabric *f, int link, int64_t at)
+{
+    if (f->change_count == f->change_room) {
+        const int room = f->change_room ? f->change_room * 2 : 16;
+        change *more = realloc(f->changes, (size_t)room * sizeof *more);
+        if (more) {
+            f->changes = more;
+            f->change_room = room;
+        }
+    }
+    if (f->change_count < f->change_room)
+        f->changes[f->change_count++] = (change){at, link, f->cut[link]};
+    else
+        f->noticed[link] = f->cut[link]; /* no memory: with the next change that is noticed */
+    if (f->reroute_at == INT64_MAX)
+        f->reroute_at = at;
+}
+
 void mcf_fabric_cut(mcf_fabric *f, int64_t now)
 {
-    int changed = 0;
     set_time(f, now);
     for (int i = 0; i < f->t->link_count; i++) {
         const uint8_t cut = f->links[i][0].down || f->links[i][1].down;
-        changed |= cut != f->cut[i];
+        if (cut == f->cut[i])
+            continue;
         f->cut[i] = cut;
+        if (f->t->reroute_ms >= 0)
+            notice_later(f, i, now + (int64_t)f->t->reroute_ms * 1000000);
     }
-    if (!changed || f->t->reroute_ms < 0)
-        return;
-    f->changed_at = now;
-    if (f->reroute_at == INT64_MAX)
-        f->reroute_at = now + (int64_t)f->t->reroute_ms * 1000000;
 }
 
 void mcf_fabric_settle(mcf_fabric *f, int64_t now)
@@ -1669,8 +1701,9 @@ void mcf_fabric_settle(mcf_fabric *f, int64_t now)
     set_time(f, now);
     if (f->reroute_at == INT64_MAX)
         return;
+    f->change_count = 0;
+    memcpy(f->noticed, f->cut, sizeof f->noticed);
     f->reroute_at = now;
-    f->changed_at = now - (int64_t)f->t->reroute_ms * 1000000;
     reroute(f);
 }
 
