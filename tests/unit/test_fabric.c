@@ -1096,6 +1096,23 @@ static void test_failures(void)
     cut("r1.b", 1); /* nothing new */
     CHECK(mcf_fabric_next(f) == INT64_MAX);
 
+    /* Of several changes, each is noticed at its own time, and not with an earlier one. */
+    cut("r1.b", 0);
+    mcf_fabric_run(f, (now += 1000) * MS);
+    cut("r1.a", 0);
+    mcf_fabric_run(f, (now += 1000) * MS);
+    cut("r1.b", 1);
+    mcf_fabric_run(f, (now += 3000) * MS);
+    CHECK(mcf_fabric_rerouted(f, &when) == 5 && when == now * MS && mcf_fabric_next(f) == (now + 1000) * MS);
+    CHECK(has_route("r1", 0x0A000200, "b", 0x0A000D02, 2, 0, 0)); /* although r1.b is cut again and r1.a works */
+    mcf_fabric_run(f, (now += 1000) * MS);
+    CHECK(mcf_fabric_rerouted(f, &when) == 6 && has_route("r1", 0x0A000200, "a", 0x0A000C02, 1, 0, 0));
+    CHECK(has_route("r1", 0x0A000300, "b", 0x0A000D02, 1, 0, 0)); /* it does not know about the last one yet */
+    mcf_fabric_run(f, (now += 1000) * MS);
+    CHECK(mcf_fabric_rerouted(f, &when) == 7 && has_route("r1", 0x0A000300, "a", 0x0A000C02, 2, 0, 0));
+    CHECK(mcf_fabric_next(f) == INT64_MAX);
+    CHECK(mcf_fabric_next(f) == INT64_MAX);
+
     /* A router that is off: others go around it, and it forgets its neighbors. */
     lab(TRIANGLE("reroute=0ms", "", "r1.a|r2.a|delay=5ms\nr1.b|r3.a\nr2.b|r3.b|delay=1ms\n"));
     static mcf_learned learned[MCF_MAX_LEARNED];
