@@ -769,8 +769,8 @@ QWidget *NetworkEditor::networkPanel()
     ipv6->setObjectName("ipv6");
     ipv6->setChecked(design.hasIpv6());
     ipv6->setEnabled(ipv6->isChecked() || std::any_of(design.devices.cbegin(), design.devices.cend(), [](const Design::Device &d) {
-        return d.type == MCF_ROUTER && std::any_of(d.ifaces.cbegin(), d.ifaces.cend(), [](const Design::Iface &i) { return !i.nat; }); }));
-    ipv6->setToolTip(tr("Gives every router and test host IPv6 addresses beside the others, for traffic inside this network. "
+        return (d.type == MCF_BACKBONE && !d.ifaces.isEmpty()) || (d.type == MCF_ROUTER && std::any_of(d.ifaces.cbegin(), d.ifaces.cend(), [](const Design::Iface &i) { return !i.nat; })); }));
+    ipv6->setToolTip(tr("Gives every router, test host and region of a cloud IPv6 addresses beside the others, for traffic inside this network. "
                         "Virtual machines then get theirs by themselves."));
     connect(ipv6, &QCheckBox::clicked, this, [this](bool on) { change([on](Design &d) { d.setIpv6(on); }); }, Qt::QueuedConnection);
     form->addRow(ipv6);
@@ -898,14 +898,8 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
                 });
             }));
         }
-        if ((d.type == MCF_ROUTER || d.type == MCF_TEST) && design.hasIpv6()) {
-            auto *address6 = textField(i->address6, qPrintable("address6-" + i->name), address6Text_, 43, [=, this](const QString &text) {
-                change([&](Design &x) { x.setAddress6(end, text); });
-            });
-            address6->setPlaceholderText(tr("none"));
-            address6->setToolTip(tr("Like fd00:1::1/64. With 64 bits, virtual machines there get an IPv6 address by themselves."));
-            box->form->addRow(tr("IPv6 address:"), address6);
-        }
+        if ((d.type == MCF_ROUTER || d.type == MCF_TEST) && design.hasIpv6())
+            box->form->addRow(tr("IPv6 address:"), address6Field(end, *i));
         if (d.type == MCF_ROUTER) {
             auto *dhcp = new QCheckBox(tr("Give out addresses (DHCP)"));
             dhcp->setObjectName("dhcp-" + i->name);
@@ -995,6 +989,16 @@ QWidget *NetworkEditor::devicePanel(const Design::Device &d)
     return w;
 }
 
+QWidget *NetworkEditor::address6Field(const Design::End &end, const Design::Iface &i)
+{
+    auto *field = textField(i.address6, qPrintable("address6-" + i.name), address6Text_, 43, [=, this](const QString &text) {
+        change([&](Design &x) { x.setAddress6(end, text); });
+    });
+    field->setPlaceholderText(tr("none"));
+    field->setToolTip(tr("Like fd00:1::1/64. With 64 bits, virtual machines there get an IPv6 address by themselves."));
+    return field;
+}
+
 /* The regions of a cloud, and what is between them. */
 QWidget *NetworkEditor::cloudPanel(const Design::Device &d)
 {
@@ -1021,6 +1025,8 @@ QWidget *NetworkEditor::cloudPanel(const Design::Device &d)
         box->form->addRow(tr("Address:"), textField(i.address, qPrintable("address-" + i.name), addressText_, 18, [=, this](const QString &text) {
             change([&](Design &x) { x.setAddress(end, text); });
         }));
+        if (design.hasIpv6())
+            box->form->addRow(tr("IPv6 address:"), address6Field(end, i));
         auto *dhcp = new QCheckBox(tr("Give out addresses (DHCP)"));
         dhcp->setObjectName("dhcp-" + i.name);
         dhcp->setChecked(i.dhcp);

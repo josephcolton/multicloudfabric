@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Connects real Ubuntu VMs to MCFabric networks and tests from inside them.
 
-    python tests/vm/test_net.py [routed | own-dhcp | routers | experiment | mtu | failures | firewall | firewall6 | vlans | ipv6 | tcp]
+    python tests/vm/test_net.py [routed | own-dhcp | routers | experiment | mtu | failures | firewall | firewall6 | vlans | ipv6 | clouds6 | tcp]
 
 routed    docs/examples/small-network.topology: a server and another machine in
           a DMZ, a client on its own LAN, and one router between them
@@ -17,6 +17,7 @@ firewall  two VMs behind routers with manual routes, one of which has firewall r
 firewall6 the same for IPv6, with a virtual machine that has several addresses
 vlans     two VMs in different VLANs with one router on a trunk, and one that tags frames itself
 ipv6      two VMs behind different routers that make their own IPv6 addresses, also in tunnels
+clouds6   two VMs in different regions of a cloud that talk by IPv6, and what that costs
 tcp       the TCP of test hosts beside that of Linux, and a relay between two VMs
 
 With no name, all of them run, some together, which needs about 5 GB of free memory. The
@@ -1109,7 +1110,98 @@ def ipv6():
         step(what + " worked")
 
 
-PARTS = {"tcp": tcp, "failures": failures, "firewall": firewall, "firewall6": firewall6, "vlans": vlans, "ipv6": ipv6, "routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment, "mtu": mtu}
+CLOUDS6_TOPOLOGY = """[global]
+version=1
+name=Clouds with IPv6
+[clouds]
+clouds|Clouds
+-region|aws.us-east-1|address=10.0.1.1/24|address6=fd00:1::1/64|dhcp=server|nat
+-region|gcp.us-east1|address=10.0.2.1/24|address6=fd00:2::1/64|dhcp=server|nat
+-path|aws.us-east-1|gcp.us-east1|delay=20ms|bandwidth=200mbps|mtu=1400
+[hosts]
+client|Client
+-iface|int1
+server|Server
+-iface|int1
+[test-hosts]
+probe|Probe
+-iface|int1|address=10.0.1.10/24|address6=fd00:1::10/64
+[links]
+client.int1|aws.us-east-1.intX
+probe.int1|aws.us-east-1.intX
+server.int1|gcp.us-east1.intX
+[egress]
+aws.us-east-1|gcp.us-east1|0.09
+aws.us-east-1|aws.us-east-1|0.02
+gcp.us-east1|aws.us-east-1|0.11
+server.int1|client|1
+server.int1|default|2
+"""
+
+
+def clouds6():
+    """Two Linux VMs in regions of different clouds, by IPv6."""
+    global NET
+    NET = "clouds6"
+    (HOME / "clouds6.topology").write_text(CLOUDS6_TOPOLOGY)
+    cli("net", "start", str(HOME / "clouds6.topology"))
+    start_reachable(["client", "server"])
+
+    def on(host, command):
+        return ssh_to(host, "sudo bash -c " + shlex.quote(command)).stdout.decode()
+
+    def costs():
+        """The IP bytes that were sent for each price."""
+        lines = []
+        for line in cli("egress", "show", NET).splitlines():
+            m = re.match(r"(\S+) +(\S+) +([\d.]+) +([\d.]+) ([kMG]?)B +[\d.]+ USD$", line)
+            if m:
+                lines.append(((m[1], m[2]), float(m[4]) * {"": 1, "k": 1e3, "M": 1e6, "G": 1e9}[m[5]]))
+        return dict(lines)
+
+    address = "for i in $(seq 40); do ip -6 -o addr show scope global -tentative | awk '{print $4}' | cut -d/ -f1 | grep . && break; sleep 0.5; done"
+    a, b = on("client", address).split()[0], on("server", address).split()[0]
+    assert a.startswith("fd00:1:") and b.startswith("fd00:2:"), (a, b)
+    out = on("client", f"ping -c5 -i0.3 {b}; ping -c3 -i0.3 fd00:2::1; ping -c3 -i0.3 fd00:1::1; ping -c2 -i0.3 fd00:1::10")
+    least = [float(x) for x in re.findall(r"= ([\d.]+)/", out)]
+    assert "ttl=63" in out and len(least) == 4 and all(40 <= x < 50 for x in least[:2]) and all(x < 10 for x in least[2:]), out
+    step(f"{a} reached {b} in {least[0]} ms and its gateway in {least[1]} ms, over a path of 20 ms each way")
+    out = on("client", f"tracepath -6 -n -m 5 {b}; ping -c1 -W5 fd00:2::9999; ping -c1 -W3 2606:4700:4700::1111; true")
+    assert "fd00:1::1" in out and "pmtu 1400" in out and "Address unreachable" in out and "No route" in out, out
+    step("tracepath found the MTU of the path, and what does not exist was refused")
+    cli("net", "ping", NET, "probe", "gcp.us-east1", "-6", says="Reply from fd00:2::1 in 4")
+    cli("net", "ping", NET, "probe", "gcp.us-east1", says="Reply from 10.0.2.1 in 4")
+    cli("net", "tcpping", NET, "probe", "server", "22", "-6", says=f"Reply from [{b}]:22 in 4")
+    step("a test host reached a gateway by the name of its region, and SSH of a VM by IPv6")
+
+    # The same download by both kinds. Each packet has 1400 bytes, of which IPv6 needs 20 more for its header.
+    size = 40_000_000
+    on("server", f"head -c {size} /dev/urandom > /tmp/big; cd /tmp; nohup python3 -m http.server --bind :: 8000 >/dev/null 2>&1 & sleep 2")
+    want = on("server", "sha256sum /tmp/big | cut -c1-64").strip()
+    sent = {}
+    for what, to, header in (("IPv6", f"[{b}]", 72), ("IPv4", address_of("server"), 52)):
+        cli("egress", "clear", NET)
+        assert on("client", f"curl -sS --max-time 50 http://{to}:8000/big | sha256sum | cut -c1-64").strip() == want, what
+        time.sleep(0.5)
+        now = costs()
+        least = size * 1400 / (1400 - header)
+        for key in (("gcp.us-east1", "aws.us-east-1"), ("server.int1", "client")):
+            assert least * 0.998 <= now[key] < least * 1.05, (what, key, least, now)
+        assert 0 < now["aws.us-east-1", "gcp.us-east1"] < size / 10, now  # only acknowledgments
+        sent[what] = now["gcp.us-east1", "aws.us-east-1"]
+        step(f"a download of {size / 1e6:g} MB by {what} cost {sent[what] / 1e9 * 0.11:.6f} USD for {sent[what] / 1e6:.2f} MB")
+
+    # Within a region, only its own price counts, and the internet still works by IPv4.
+    cli("egress", "clear", NET)
+    on("client", "ping -c4 -i0.3 fd00:1::10")
+    now = costs()
+    assert 4 * 104 <= now["aws.us-east-1", "aws.us-east-1"] <= 20 * 104 and ("aws.us-east-1", "gcp.us-east1") not in now, now
+    out = on("client", "curl -sS --max-time 20 -o /dev/null -w '%{http_code} %{remote_ip}' http://archive.ubuntu.com/ubuntu/")
+    assert int(out.split()[0]) and "." in out.split()[1], out  # whatever it answers
+    step("pings within a region cost its own price, and the internet still worked by IPv4")
+
+
+PARTS = {"tcp": tcp, "failures": failures, "firewall": firewall, "firewall6": firewall6, "vlans": vlans, "ipv6": ipv6, "clouds6": clouds6, "routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment, "mtu": mtu}
 if len(sys.argv) == 1:
     runs = [subprocess.Popen([sys.executable, __file__, part]) for part in ("routed", "own-dhcp")]
     runs[1].wait()  # makes room in memory for the next two
@@ -1117,7 +1209,7 @@ if len(sys.argv) == 1:
     runs[0].wait()
     runs.append(subprocess.Popen([sys.executable, __file__, "experiment"]))
     runs[-1].wait()  # this one compares speeds, so it runs alone
-    for part in ("failures", "firewall", "firewall6", "vlans", "ipv6"):
+    for part in ("failures", "firewall", "firewall6", "vlans", "ipv6", "clouds6"):
         runs.append(subprocess.Popen([sys.executable, __file__, part]))
         runs[-1].wait()
     runs.append(subprocess.Popen([sys.executable, __file__, "tcp"]))
@@ -1133,7 +1225,7 @@ VMS = ("ada", "web1", "bob", "dhcp-server", "dhcp-client", "walker", "sizer", "j
 def stop_all():
     for vm in VMS:
         subprocess.run([str(CLI), "--home", str(HOME), "vm", "stop", vm], capture_output=True)
-    for net in ("small-network", "own-dhcp", "routers", "mtu", "jumbo", "tcp", "failures", "firewall", "vlans", "six", "firewall6"):
+    for net in ("small-network", "own-dhcp", "routers", "mtu", "jumbo", "tcp", "failures", "firewall", "vlans", "six", "firewall6", "clouds6"):
         subprocess.run([str(CLI), "--home", str(HOME), "net", "stop", net], capture_output=True)
 
 

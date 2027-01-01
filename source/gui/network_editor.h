@@ -96,6 +96,7 @@ private:
     /* The egress costs at these ends of a link, or of a router's internet access. */
     EgressPanel *egressPanel(const QList<Design::End> &ends);
     QWidget *cloudPanel(const Design::Device &d);
+    QWidget *address6Field(const Design::End &end, const Design::Iface &i);
     void trafficBoxes(const Design::Device &d, QVBoxLayout *layout);
     void editEvents();
     void firewallBox(const Design::Device &d, QVBoxLayout *layout);

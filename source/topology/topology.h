@@ -12,7 +12,7 @@ enum {
     MCF_MAX_DEVICES = 256, MCF_MAX_IFACES = 2048, MCF_MAX_LINKS = 1024,
     MCF_MAX_REGIONS = 128, MCF_MAX_METRICS = 8, MCF_MAX_PRICES = 16,
     MCF_LOWEST_MTU = 576, MCF_MTU = 1500 /* the default, and the internet's */, MCF_HIGHEST_MTU = 9000,
-    MCF_IP6_MTU = 1280 /* the least that IPv6 needs */,
+    MCF_IP6_MTU = 1280 /* the least that IPv6 needs */, MCF_RULE_ADDRESSES = 64 /* that the name of a device can mean */,
     MCF_REROUTE_MS = 1000 /* the default */, MCF_MOST_REROUTE_MS = 600000,
     MCF_MAX_RESERVATIONS = 256, MCF_MAX_STREAMS = 256, MCF_MAX_LISTENERS = 256, MCF_MAX_FORWARDS = 256, MCF_MAX_EGRESS = 1024, MCF_MAX_EVENTS = 256, MCF_MAX_ROUTES = 1024, MCF_MAX_RULES = 512,
     MCF_MAX_VLANS = 64 /* different ones in a network */, MCF_LAST_VLAN = 4094,
@@ -37,7 +37,7 @@ typedef struct {
     /* The rest is for routers, backbones and test hosts. Addresses are in host byte order. */
     int nat, dhcp;
     uint32_t address, mask, first, last;
-    mcf_ip6 address6; /* of a router or test host, beside the other one */
+    mcf_ip6 address6; /* of a router, backbone or test host, beside the other one */
     int bits6;        /* of its prefix, or 0 if it has none */
     uint8_t mac[6];
     uint32_t gateway; /* of a test host, or 0 */
@@ -97,7 +97,7 @@ typedef struct { int device, tcp; unsigned port, to_port; char to[MCF_DEVICE_NAM
 /* What traffic that leaves at an interface costs, if it goes to some destination. */
 typedef struct {
     int iface;
-    char to[MCF_DEVICE_NAME + MCF_IFACE_NAME]; /* a device, interface, address or subnet, or "default" */
+    char to[MCF_DEVICE_NAME + MCF_IFACE_NAME]; /* a device, interface, address or subnet of either kind, or "default" */
     double price; /* for 10^9 bytes */
 } mcf_egress;
 

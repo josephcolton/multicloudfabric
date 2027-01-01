@@ -4,12 +4,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "network/ipv6.h"
 #include "network/packet.h"
 
 typedef struct {
     mcf_egress_status now;
     int everything, subnet, count; /* count: addresses, if it is neither */
-    uint32_t network, mask, addresses[MCF_EGRESS_ADDRESSES];
+    /* Those of IPv4 as in mcf_ip6_from_ip(). A subnet is only for its own kind. */
+    int six, bits;
+    mcf_ip6 network, addresses[MCF_RULE_ADDRESSES];
 } entry;
 
 struct mcf_book {
@@ -45,6 +48,7 @@ static void find_first(mcf_book *b)
 const char *mcf_book_set(mcf_book *b, const mcf_egress *rule)
 {
     const int everything = !strcmp(rule->to, "default");
+    uint32_t network, mask;
     int at = b->first[rule->iface];
     for (; at >= 0 && at < b->count && b->entries[at].now.set.iface == rule->iface; at++) {
         if (!strcmp(b->entries[at].now.set.to, rule->to)) {
@@ -63,7 +67,13 @@ const char *mcf_book_set(mcf_book *b, const mcf_egress *rule)
     memset(e, 0, sizeof *e);
     e->now.set = *rule;
     e->everything = everything;
-    e->subnet = mcf_read_subnet(rule->to, &e->network, &e->mask);
+    e->subnet = e->six = mcf_read_subnet6(rule->to, &e->network, &e->bits);
+    if (!e->six && mcf_read_subnet(rule->to, &network, &mask)) {
+        e->subnet = 1;
+        e->network = mcf_ip6_from_ip(network);
+        for (e->bits = 96; mask; mask <<= 1)
+            e->bits++;
+    }
     b->count++;
     find_first(b);
     refresh(b, e);
@@ -114,37 +124,52 @@ void mcf_book_free(mcf_book *b)
 
 mcf_region_cost *mcf_book_region(mcf_book *b, int from, int to) { return &b->cloud[(size_t)from * ((size_t)b->regions + 1) + (size_t)to]; }
 
+/* Reads where an IP packet goes, and returns its size. Or returns 0, if it costs nothing: what goes to
+ * everybody nearby, such as DHCP, and that with which neighbors find each other, like ARP. */
+static uint32_t read_packet(const uint8_t *frame, size_t length, mcf_ip6 *dest, int *six)
+{
+    const size_t l4 = MCF_ETH + MCF_IP6_HEADER;
+    *six = 0;
+    if (length >= MCF_ETH + MCF_IP_HEADER && mcf_get16(frame + 12) == MCF_TYPE_IP) {
+        *dest = mcf_ip6_from_ip(mcf_get32(frame + 30));
+        return mcf_get32(frame + 30) >> 28 >= 14 ? 0 : mcf_get16(frame + 16);
+    }
+    if (length < l4 || mcf_get16(frame + 12) != MCF_TYPE_IP6)
+        return 0;
+    *six = 1;
+    *dest = mcf_ip6_at(frame + MCF_IP6_DEST);
+    if (dest->b[0] == 0xFF || (frame[MCF_ETH + 6] == MCF_ICMP6 && length > l4 && frame[l4] >= MCF_ND_ROUTER_WANTED && frame[l4] <= MCF_ND_REDIRECT))
+        return 0;
+    return MCF_IP6_HEADER + mcf_get16(frame + MCF_ETH + 4);
+}
+
 void mcf_book_add_region(mcf_book *b, int from, int to, const uint8_t *frame, size_t length)
 {
+    mcf_ip6 dest;
+    int six;
     mcf_region_cost *c = mcf_book_region(b, from, to);
-    if (!c->priced || length < MCF_ETH + MCF_IP_HEADER || mcf_get16(frame + 12) != MCF_TYPE_IP || mcf_get32(frame + 30) >> 28 >= 14)
-        return;
-    const uint32_t bytes = mcf_get16(frame + 16);
+    const uint32_t bytes = c->priced ? read_packet(frame, length, &dest, &six) : 0;
     c->bytes += bytes;
     c->cost += bytes * c->price / 1e9;
 }
 
-static int fits(const entry *e, uint32_t dest)
+static int fits(const entry *e, const mcf_ip6 *dest, int six)
 {
-    if (e->everything || (e->subnet && !((dest ^ e->network) & e->mask)))
+    if (e->everything || (e->subnet && e->six == six && mcf_ip6_near(&e->network, dest, e->bits)))
         return 1;
     for (int i = 0; !e->subnet && i < e->count; i++)
-        if (e->addresses[i] == dest)
+        if (mcf_ip6_same(&e->addresses[i], dest))
             return 1;
     return 0;
 }
 
 void mcf_book_add(mcf_book *b, int iface, const uint8_t *frame, size_t length)
 {
-    int i = b->first[iface];
-    if (i < 0 || length < MCF_ETH + MCF_IP_HEADER || mcf_get16(frame + 12) != MCF_TYPE_IP)
-        return;
-    const uint32_t dest = mcf_get32(frame + 30);
-    if (dest >> 28 >= 14) /* to everybody nearby, such as DHCP */
-        return;
-    for (; i < b->count && b->entries[i].now.set.iface == iface; i++)
-        if (fits(&b->entries[i], dest)) {
-            const uint32_t bytes = mcf_get16(frame + 16);
+    mcf_ip6 dest;
+    int i = b->first[iface], six;
+    const uint32_t bytes = i < 0 ? 0 : read_packet(frame, length, &dest, &six);
+    for (; bytes && i < b->count && b->entries[i].now.set.iface == iface; i++)
+        if (fits(&b->entries[i], &dest, six)) {
             b->entries[i].now.bytes += bytes;
             b->entries[i].now.cost += bytes * b->entries[i].now.set.price / 1e9;
             return;

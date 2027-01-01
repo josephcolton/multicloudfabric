@@ -210,7 +210,7 @@ QByteArray Design::text() const
                 const bool bare = onlyVlans(d, i);
                 if ((gateway(d.type) || d.type == MCF_TEST) && !bare)
                     section += i.nat && !region ? QString() : "|address=" + i.address;
-                if ((d.type == MCF_ROUTER || d.type == MCF_TEST) && !i.nat && !bare && !i.address6.isEmpty())
+                if ((gateway(d.type) || d.type == MCF_TEST) && (!i.nat || region) && !bare && !i.address6.isEmpty())
                     section += "|address6=" + i.address6;
                 if (i.dhcp && !bare)
                     section += "|dhcp=server";
@@ -856,12 +856,9 @@ QList<Design::End> Design::withAddress() const
 {
     QList<End> all;
     for (const Device &d : devices)
-        for (const Iface &i : d.type == MCF_ROUTER || d.type == MCF_TEST ? d.ifaces : QList<Iface>()) {
-            const QList<End> there = d.type == MCF_TEST ? lan({d.id, i.name}) : QList<End>();
-            const bool cloud = std::any_of(there.cbegin(), there.cend(), [this](const End &e) { return find(e.device)->type == MCF_BACKBONE; });
-            if (!i.nat && !i.address.isEmpty() && !cloud) /* clouds have no IPv6 yet */
+        for (const Iface &i : gateway(d.type) || d.type == MCF_TEST ? d.ifaces : QList<Iface>())
+            if ((!i.nat || d.type == MCF_BACKBONE) && !i.address.isEmpty())
                 all.append({d.id, i.name});
-        }
     return all;
 }
 
@@ -930,7 +927,7 @@ void Design::settle6(const QList<End> &wanting)
             if (!routers.contains(e))
                 continue;
             const auto better = [&](const End &than) { /* a router decides, if there is one */
-                return !than.device || (find(than.device)->type == MCF_TEST && find(e.device)->type == MCF_ROUTER); };
+                return !than.device || (find(than.device)->type == MCF_TEST && gateway(find(e.device)->type)); };
             if (better(reference) && readAddress6(iface(e)->address6, &ip, &bits) && isFree(ip, bits))
                 reference = e;
             if (better(wants) && (wanting.contains(e) || !iface(e)->address6.isEmpty()))

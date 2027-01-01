@@ -22,7 +22,7 @@ public:
     struct Iface {
         QString name; /* of a router's VLAN: that of the interface with the cable and the number, like int1.10 */
         QString address; /* like 192.168.0.1/24; hosts have none */
-        QString address6; /* only of a router or test host, like fd00:1::1/64, or empty */
+        QString address6; /* only of a router, region or test host, like fd00:1::1/64, or empty */
         QString range, mac, gateway, gateway6;
         QString reserved; /* of a host: the address that DHCP keeps for it */
         bool dhcp = false, nat = false;
