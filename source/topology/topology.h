@@ -16,7 +16,7 @@ enum {
     MCF_REROUTE_MS = 1000 /* the default */, MCF_MOST_REROUTE_MS = 600000,
     MCF_MAX_RESERVATIONS = 256, MCF_MAX_STREAMS = 256, MCF_MAX_LISTENERS = 256, MCF_MAX_FORWARDS = 256, MCF_MAX_EGRESS = 1024, MCF_MAX_EVENTS = 256, MCF_MAX_ROUTES = 1024, MCF_MAX_RULES = 512,
     MCF_MAX_VLANS = 64 /* different ones in a network */, MCF_LAST_VLAN = 4094,
-    MCF_LOWEST_SIZE = 64, MCF_TRAFFIC_PORT = 5001 /* unless another is given */, MCF_DEVICE_NAME = 41, MCF_IFACE_NAME = 16
+    MCF_LOWEST_SIZE = 64, MCF_LOWEST_SIZE6 = MCF_LOWEST_SIZE + 20 /* as its header is larger */, MCF_TRAFFIC_PORT = 5001 /* unless another is given */, MCF_DEVICE_NAME = 41, MCF_IFACE_NAME = 16
 };
 
 /* A backbone is a router with one interface per region. Each region is a switch
@@ -83,6 +83,7 @@ typedef struct {
     char name[24], to[MCF_DEVICE_NAME + MCF_IFACE_NAME]; /* a device, interface or address */
     mcf_flow_type type;
     mcf_tcp_kind tcp;
+    int six;                  /* it uses the IPv6 address of the destination */
     unsigned port, from_port; /* 0: chosen by itself */
     unsigned size;            /* of its IP packets; 0: as large as fits */
     uint64_t rate_bps;        /* 0, for TCP: as fast as it can */
@@ -91,7 +92,7 @@ typedef struct {
 } mcf_flow;
 typedef struct { int device, tcp; unsigned port; int at_start; } mcf_listener;
 
-/* A port of a test host whose traffic goes on to a port of another device. */
+/* A port of a test host whose traffic goes on to a port of another device, over IPv4 or IPv6 as it came. */
 typedef struct { int device, tcp; unsigned port, to_port; char to[MCF_DEVICE_NAME + MCF_IFACE_NAME]; } mcf_forward;
 
 /* What traffic that leaves at an interface costs, if it goes to some destination. */

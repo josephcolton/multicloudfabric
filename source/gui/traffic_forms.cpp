@@ -60,8 +60,9 @@ QString sizeText(double bytes)
 
 static QString tcpName(int kind) { return kind == MCF_CUBIC ? "CUBIC" : kind == MCF_RENO ? "Reno" : "Tahoe"; }
 
-QString flowText(const mcf_flow &flow, const QString &to)
+QString flowText(const mcf_flow &flow, const QString &name)
 {
+    const QString to = flow.six && !name.contains(':') ? QObject::tr("%1 by IPv6").arg(name) : name;
     const QString rate = flow.rate_bps ? rateText(double(flow.rate_bps)) : QObject::tr("as fast as it can");
     QString text = flow.type == MCF_FLOW_ICMP ? QObject::tr("ICMP to %1, %2").arg(to, rate) :
                    flow.type == MCF_FLOW_UDP ? QObject::tr("UDP to %1, port %2, %3").arg(to).arg(flow.port).arg(rate) :
@@ -90,7 +91,7 @@ static QCheckBox *autoBox(bool on)
     return box;
 }
 
-bool askFlow(QWidget *parent, const QList<FlowTarget> &targets, const QStringList &taken, QStringList *words)
+bool askFlow(QWidget *parent, const QList<FlowTarget> &targets, const QStringList &taken, bool six, QStringList *words)
 {
     mcf_flow now = readFlow(*words);
     const bool fresh = !now.name[0];
@@ -168,7 +169,14 @@ bool askFlow(QWidget *parent, const QList<FlowTarget> &targets, const QStringLis
             name->setText(QString("stream%1").arg(n));
     name->setToolTip(QObject::tr("A short name without spaces, for scripts"));
     auto *begins = autoBox(now.at_start);
+    auto *version = new QCheckBox(QObject::tr("Use &IPv6"));
+    version->setObjectName("flowSix");
+    version->setChecked(now.six);
+    version->setEnabled(six || now.six);
+    version->setToolTip(version->isEnabled() ? QObject::tr("Sends to the IPv6 address of the device") :
+                                               QObject::tr("This test host has no IPv6 address. To give it one, turn off the network, and tick Use IPv6 too in the editor."));
     form->addRow(QObject::tr("&Send to:"), to);
+    form->addRow(QString(), version);
     form->addRow(QObject::tr("&Type:"), kind);
     form->addRow(QObject::tr("&Congestion control:"), control);
     form->addRow(QObject::tr("S&peed:"), rate);
@@ -212,6 +220,10 @@ bool askFlow(QWidget *parent, const QList<FlowTarget> &targets, const QStringLis
         const int type = kind->currentIndex();
         const auto digits = [](double v) { return QString::number(v, 'f', 6).remove(QRegularExpression("\\.?0+$")); };
         made = {name->text(), i >= 0 ? to->itemData(i).toString() : to->currentText().trimmed(), kind->currentData().toString()};
+        quint32 four;
+        const bool isFour = readAddress(made[1], &four, nullptr), isSix = made[1].contains(':');
+        if (version->isChecked() && !isFour)
+            made.append("ip=6");
         if (type == MCF_FLOW_TCP)
             made.append("cc=" + control->currentData().toString());
         if (rate->value() > 0)
@@ -231,6 +243,10 @@ bool askFlow(QWidget *parent, const QList<FlowTarget> &targets, const QStringLis
             why = QObject::tr("There is already traffic with this name here. Choose another.");
         else if (made[1].isEmpty() || made[1].contains(QRegularExpression("[|#\\s]")))
             why = QObject::tr("Choose where to send it.");
+        else if (version->isChecked() && isFour)
+            why = QObject::tr("This is an IPv4 address. Choose a device or an IPv6 address, or untick Use IPv6.");
+        else if ((version->isChecked() || isSix) && size->value() >= MCF_LOWEST_SIZE && size->value() < MCF_LOWEST_SIZE6)
+            why = QObject::tr("IPv6 packets need a size of at least %1.").arg(int(MCF_LOWEST_SIZE6));
         else if (!readFlow(made).name[0])
             why = QObject::tr("It needs a name of letters and digits.");
         wrong->setText(why);
@@ -256,7 +272,7 @@ bool askForward(QWidget *parent, const QList<FlowTarget> &targets, QStringList *
     d.setObjectName("forwardForm");
     d.setWindowTitle(QObject::tr("Forward a port"));
     auto *layout = new QVBoxLayout(&d);
-    auto *note = new QLabel(QObject::tr("What comes to this port is sent on to another device, and the answers come back the same way."));
+    auto *note = new QLabel(QObject::tr("What comes to this port is sent on to another device, and the answers come back the same way. What comes by IPv6 goes on by IPv6."));
     note->setWordWrap(true);
     layout->addWidget(note);
     auto *form = new QFormLayout;

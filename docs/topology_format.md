@@ -70,6 +70,7 @@ r1|Router 1
 - Routers find the ways to IPv6 networks as they do for IPv4, by the same `routing=`, and take others when something fails. Only interfaces with an IPv6 address count, so both ends of a link between routers need one.
 - With `routing=manual`, `-route|fd00:2::/64|fd00:12::2` is a route to an IPv6 network, and `::/0` is all others. `default` means the same if the next router is written as an IPv6 address. See [Manual routes](#manual-routes).
 - Test hosts and routers can ping, trace and TCP ping IPv6 addresses. `-6` chooses the one of a device, as in `net ping my-network test1 server -6`. That of a VM is known once it has used it.
+- [Streams of test hosts](#test-hosts) use IPv6 with `ip=6`, or if they go to an IPv6 address. Their listeners and forwarded ports take both kinds.
 - [Firewall rules](#firewalls) are for IPv6 too.
 - Regions of clouds take `address6=` like a router interface. Traffic between two of them uses the same path as IPv4, with its delay, bandwidth and MTU, and nothing leads from a region with IPv6 to one without it.
 - [Egress costs](#egress) count IPv6 traffic too, also those between regions.
@@ -78,7 +79,6 @@ r1|Router 1
 Not possible yet:
 
 - The internet over IPv6. A VM that tries gets "no route" at once, and then uses IPv4.
-- Streams of test hosts and their forwarded ports over IPv6. They can ping, and answer.
 
 A switch passes on IPv6 in any case, so VMs on the same switch can always reach each other with their link-local addresses.
 
@@ -115,13 +115,14 @@ Before, there were echo hosts and traffic hosts. Files with `[echo-hosts]` and `
 |---|---|
 | `rate=5mbps` | Its speed, from `1kbps` to `10gbps`. Default: `1mbps`, or with TCP as fast as it can. All headers count, as in a link's `bandwidth`. |
 | `total=100mb` | Stops after this much, in `kb`, `mb`, `gb` or `tb`. With TCP, headers do not count, so this is the size of a file. Default: goes on until it is stopped. |
-| `size=1000` | The size of each packet, from 64 to 9000 bytes, as an MTU counts it. Default: as large as fits. If a packet is too large for a link on the way, the next ones are smaller. |
+| `ip=6` | Sends to the [IPv6](#ipv6) address of the destination. Both need one, or the stream waits and says so. Default: `ip=4`, unless the destination is written as an IPv6 address. |
+| `size=1000` | The size of each packet, from 64 to 9000 bytes, as an MTU counts it. With IPv6, from 84, as its header has 20 bytes more. Default: as large as fits. If a packet is too large for a link on the way, the next ones are smaller. |
 | `cc=cubic` | With TCP, how it avoids congestion: `cubic`, `reno` or `tahoe`. See below. Default: `cubic`. |
 | `port=5001` | With UDP and TCP, the port that it goes to. Default: 5001. |
 | `from-port=6000` | With UDP and TCP, the port that it comes from. Default: one for each stream, from 30000. |
 | `start=auto` | Starts together with the network. Otherwise it waits until it is started. |
 
-`-listen|udp|port` or `-listen|tcp|port` takes and counts what comes to a port, also from virtual machines, and can have `start=auto` too. To other ports, and while it is stopped, the answer is "port unreachable".
+`-listen|udp|port` or `-listen|tcp|port` takes and counts what comes to a port, also from virtual machines, and can have `start=auto` too. It takes both IPv4 and IPv6. To other ports, and while it is stopped, the answer is "port unreachable".
 
 TCP begins with slow start: each packet that arrives lets it send two more, until one is lost. The ways to avoid congestion differ in what they do then:
 
@@ -136,6 +137,7 @@ Reno and CUBIC use selective acknowledgments, as in Linux, and begin with a wind
 `-forward|tcp|8080|server|80` sends what comes to a port of the test host on to a port of another device, for `tcp` or `udp`, and the answers back the same way. This makes a relay without a virtual machine. It works from the start of the network, and can be stopped to see what happens then.
 
 - It passes on the packets themselves with other addresses, like port forwarding in Linux (`iptables` with DNAT and masquerading). The destination sees the test host as the sender. A TCP connection goes from end to end, so its speed depends on the whole way, while a relay such as `socat` would make two connections, one for each part.
+- What comes by IPv4 goes on to the IPv4 address of the other device, and what comes by IPv6 to its IPv6 address. If that has none, or the destination is written as an address of the other kind, the port is closed for it.
 - The relay pays the [egress cost](#egress) of what it sends on, by where that goes.
 - It does not send anything out of the network, and drops UDP packets that were split.
 

@@ -110,6 +110,22 @@ class TestGui : public QObject {
         return found;
     }
 
+    /* Answers the next form of this name; 'fill' changes it first. */
+    void form(const char *name, std::function<void(QDialog &)> fill)
+    {
+        auto *timer = new QTimer(qApp);
+        connect(timer, &QTimer::timeout, this, [=] {
+            auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!d || d->objectName() != name)
+                return;
+            timer->stop();
+            timer->deleteLater();
+            fill(*d);
+            QTest::mouseClick(find<QPushButton>(*d, "flowOk"), Qt::LeftButton);
+        });
+        timer->start(50);
+    }
+
 private slots:
     void initTestCase()
     {
@@ -631,7 +647,26 @@ private slots:
             canvas->select(x);
             QTRY_VERIFY(w.findChild<QLineEdit *>("address6-int1"));
             QCOMPARE(find<QLineEdit>(w, "address6-int1")->text(), "fd00:1::10/64");
+            form("flowForm", [this](QDialog &f) {
+                auto *six = find<QCheckBox>(f, "flowSix");
+                QVERIFY(six->isEnabled() && !six->isChecked());
+                six->setChecked(true);
+                find<QComboBox>(f, "flowTo")->setEditText("10.0.2.10"); /* of the other kind */
+                QTest::mouseClick(find<QPushButton>(f, "flowOk"), Qt::LeftButton);
+                QVERIFY(f.isVisible() && find<QLabel>(f, "flowWrong")->text().startsWith("This is an IPv4 address."));
+                find<QComboBox>(f, "flowTo")->setCurrentIndex(0);
+                find<QSpinBox>(f, "flowSize")->setValue(70);
+                QTest::mouseClick(find<QPushButton>(f, "flowOk"), Qt::LeftButton);
+                QVERIFY(f.isVisible() && find<QLabel>(f, "flowWrong")->text() == "IPv6 packets need a size of at least 84.");
+                find<QSpinBox>(f, "flowSize")->setValue(find<QSpinBox>(f, "flowSize")->minimum());
+                picture(f, "ipv6-flow");
+            });
+            QTest::mouseClick(find<QPushButton>(w, "addFlow"), Qt::LeftButton);
+            QTRY_VERIFY(w.findChild<QToolButton *>("flow-stream1"));
+            QCOMPARE(find<QToolButton>(w, "flow-stream1")->text(), "UDP to Test Host 2 by IPv6, port 5001, 1.0 Mbps");
             QTest::mouseClick(find<QPushButton>(w, "save"), Qt::LeftButton);
+            QCOMPARE(check(now, t.data()), QString());
+            QVERIFY(t->stream_count == 1 && t->streams[0].six && Design::read(now.text(), *t).text() == now.text());
             QVERIFY(now.text().contains("-route|::/0|fd00:2::2\n"));
         }
 
@@ -1733,20 +1768,6 @@ private slots:
     /* Test hosts, in the editor and while their network is on. */
     void traffic()
     {
-        /* What the form asks for; 'fill' changes it first. */
-        auto form = [this](const char *name, std::function<void(QDialog &)> fill) {
-            auto *timer = new QTimer(qApp);
-            connect(timer, &QTimer::timeout, this, [=] {
-                auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-                if (!d || d->objectName() != name)
-                    return;
-                timer->stop();
-                timer->deleteLater();
-                fill(*d);
-                QTest::mouseClick(find<QPushButton>(*d, "flowOk"), Qt::LeftButton);
-            });
-            timer->start(50);
-        };
         /* Renaming a device takes the traffic to it along, and removing it ends that. */
         auto t = QSharedPointer<mcf_topology>::create();
         Design d;
@@ -1784,6 +1805,7 @@ private slots:
         form("flowForm", [this](QDialog &f) {
             QVERIFY(find<QComboBox>(f, "flowTo")->findText("Test Host 2") >= 0 && find<QComboBox>(f, "flowTo")->findText("Test Host 1") < 0);
             QCOMPARE(find<QLineEdit>(f, "flowName")->text(), "stream1");
+            QVERIFY(!find<QCheckBox>(f, "flowSix")->isEnabled()); /* this network has no IPv6 */
             find<QDoubleSpinBox>(f, "flowRate")->setValue(0.5);
             find<QDoubleSpinBox>(f, "flowTotal")->setValue(12.5);
             find<QSpinBox>(f, "flowFrom")->setValue(7000);

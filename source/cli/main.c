@@ -165,9 +165,10 @@ static const char more_usage[] = /* a compiler need not take longer strings */
     "  traffic send NETWORK HOST NAME TO udp|tcp|icmp [SETTING...]\n"
     "                              add or change a stream of packets from a test host to\n"
     "                              TO, a device or address in the network. A setting is\n"
-    "                              rate=5mbps, total=100mb or size=1000; with UDP and TCP\n"
-    "                              port=5001 or from-port=6000; and with TCP cc=cubic,\n"
-    "                              cc=reno or cc=tahoe, its congestion control\n"
+    "                              rate=5mbps, total=100mb, size=1000, or ip=6 for the\n"
+    "                              IPv6 address of TO; with UDP and TCP port=5001 or\n"
+    "                              from-port=6000; and with TCP cc=cubic, cc=reno or\n"
+    "                              cc=tahoe, its congestion control\n"
     "  traffic listen NETWORK HOST udp|tcp PORT\n"
     "                              count what comes to a port of a test host\n"
     "  traffic forward NETWORK HOST udp|tcp PORT TO TOPORT\n"
@@ -881,7 +882,7 @@ static int egress_command(int argc, char **argv)
 static int traffic_command(int argc, char **argv)
 {
     static const struct { const char *name; int least, most; } kinds[] = {
-        {"start", 2, 4}, {"stop", 2, 4}, {"send", 6, 13}, {"listen", 5, 6}, {"forward", 7, 7}, {"remove", 4, 4}};
+        {"start", 2, 4}, {"stop", 2, 4}, {"send", 6, 14}, {"listen", 5, 6}, {"forward", 7, 7}, {"remove", 4, 4}};
     char first[24];
     if (argc == 2 && !strcmp(argv[0], "show"))
         return finish(request(argv[1], "traffic", NULL, 0, print_traffic), "", "");

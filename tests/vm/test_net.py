@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Connects real Ubuntu VMs to MCFabric networks and tests from inside them.
 
-    python tests/vm/test_net.py [routed | own-dhcp | routers | experiment | mtu | failures | firewall | firewall6 | vlans | ipv6 | clouds6 | tcp]
+    python tests/vm/test_net.py [routed | own-dhcp | routers | experiment | mtu | failures | firewall | firewall6 | vlans | ipv6 | clouds6 | streams6 | tcp]
 
 routed    docs/examples/small-network.topology: a server and another machine in
           a DMZ, a client on its own LAN, and one router between them
@@ -18,6 +18,7 @@ firewall6 the same for IPv6, with a virtual machine that has several addresses
 vlans     two VMs in different VLANs with one router on a trunk, and one that tags frames itself
 ipv6      two VMs behind different routers that make their own IPv6 addresses, also in tunnels
 clouds6   two VMs in different regions of a cloud that talk by IPv6, and what that costs
+streams6  streams of test hosts by IPv6 to and from VMs, and a relay between two VMs
 tcp       the TCP of test hosts beside that of Linux, and a relay between two VMs
 
 With no name, all of them run, some together, which needs about 5 GB of free memory. The
@@ -1201,7 +1202,140 @@ def clouds6():
     step("pings within a region cost its own price, and the internet still worked by IPv4")
 
 
-PARTS = {"tcp": tcp, "failures": failures, "firewall": firewall, "firewall6": firewall6, "vlans": vlans, "ipv6": ipv6, "clouds6": clouds6, "routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment, "mtu": mtu}
+def streams6():
+    """The traffic of test hosts by IPv6, to and from Linux, and through a relay."""
+    global NET
+    NET = "streams6"
+    file = HOME / "streams6.topology"
+    file.write_text("""[global]
+version=1
+[routers]
+r1|R1
+-iface|a|address=10.0.1.1/24|address6=fd00:1::1/64|dhcp=server
+-iface|b|address=10.0.3.1/30|address6=fd00:3::1/64
+-iface|w|nat
+r2|R2
+-iface|a|address=10.0.2.1/24|address6=fd00:2::1/64|dhcp=server
+-iface|b|address=10.0.3.2/30|address6=fd00:3::2/64
+[switches]
+s1|S1
+-iface|intX
+s2|S2
+-iface|intX
+[hosts]
+client|Client
+-iface|int1
+server|Server
+-iface|int1
+[test-hosts]
+gen|Generator
+-iface|int1|address=10.0.1.10/24|address6=fd00:1::10/64
+-send|file|server|tcp|ip=6|total=5mb
+-send|packets|server|udp|ip=6|rate=4mbps|total=2mb
+-send|pings|server|icmp|ip=6|rate=400kbps|size=500
+-send|four|sink|tcp
+-send|six|sink|tcp|ip=6
+sink|Sink
+-iface|int1|address=10.0.2.10/24|address6=fd00:2::10/64
+-listen|tcp|5001|start=auto
+-listen|udp|5001|start=auto
+relay|Relay
+-iface|int1|address=10.0.2.11/24|address6=fd00:2::11/64
+-forward|tcp|8080|server|80
+[links]
+relay.int1|s2.intX
+r1.a|s1.intX
+client.int1|s1.intX
+gen.int1|s1.intX
+r2.a|s2.intX
+server.int1|s2.intX
+sink.int1|s2.intX
+r1.b|r2.b|mtu=1400
+""")
+    cli("net", "start", str(file))
+    start_reachable(("client", "server"))
+    address = "for i in $(seq 40); do ip -6 -o addr show scope global -tentative | awk '{print $4}' | cut -d/ -f1 | grep . && break; sleep 0.5; done"
+    a, b = (ssh_to(host, address).stdout.decode().split()[0] for host in ("client", "server"))
+    assert a.startswith("fd00:1:") and b.startswith("fd00:2:"), (a, b)
+    step(f"both VMs reached by SSH, with {a} and {b}")
+    cli("link", "set", NET, "r1.b", "bandwidth=20mbps", "delay=10ms", "loss=1%")
+
+    def listening(code):
+        """Python in the server VM, which goes on by itself."""
+        return subprocess.Popen(["ssh", "-p", cli("net", "ssh", NET, "server").strip(), "-i", str(HOME / "key"), "-o", "BatchMode=yes",
+                                 "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=known", "ubuntu@127.0.0.1",
+                                 "timeout 50 python3 -c " + shlex.quote("import socket\n" + code)], cwd=HOME, stdout=subprocess.PIPE)
+
+    receiver = listening("s = socket.create_server(('::', 5001), family=socket.AF_INET6); c, who = s.accept(); n = z = 0\n"
+                         "while b := c.recv(65536): n += len(b); z += b.count(0)\nprint(n, z, who[0])")
+    time.sleep(2)
+    cli("traffic", "start", NET, "gen", "file")
+    out = receiver.communicate(timeout=55)[0].split()
+    assert out == [b"5000000", b"5000000", b"fd00:1::10"], out
+    s = stream("file")
+    assert s["state"] == "done" and s["again"] > 10, s["text"]
+    step("Linux received exactly what a test host sent by TCP, with losses on the way")
+
+    # Linux drops what has a wrong checksum, so all of these were right.
+    cli("link", "set", NET, "r1.b", "reset", "bandwidth=20mbps", "delay=10ms")
+    receiver = listening("s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); s.bind(('::', 5001)); s.settimeout(6); n = z = 0\n"
+                         "try:\n  while True: b, who = s.recvfrom(9000); n += 1; z += len(b) + 62\n"
+                         "except TimeoutError: print(n, z, who[0])")
+    time.sleep(2)
+    cli("traffic", "start", NET, "gen", "packets")
+    out = receiver.communicate(timeout=30)[0].split()
+    sent = re.search(r"gen packets -> .*", cli("traffic", "show", NET))[0]
+    print("         " + sent, out)
+    # All but the first, which was too big for the way.
+    assert len(out) == 3 and int(out[1]) == 2000000 - 1514 and out[2] == b"fd00:1::10", (out, sent)
+    cli("traffic", "start", NET, "gen", "pings")
+    time.sleep(3)
+    cli("traffic", "stop", NET, "gen", "pings")
+    lines = cli("traffic", "show", NET)
+    m = re.search(r"gen pings -> .*", lines)[0]
+    print("         " + m)
+    assert "lost 0 of" in m and "(0.000" not in m, m
+    step("UDP packets arrived, and pings came back")
+
+    code = ("import socket; c = socket.create_connection(('fd00:2::10', 5001)); c.sendall(bytes(5000000)); c.shutdown(1); print(c.recv(9)); "
+            "u = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); [u.sendto(bytes(1000), ('fd00:2::10', 5001)) for i in range(50)]")
+    r = ssh_to("client", "python3 -c " + shlex.quote(code))
+    assert r.stdout.strip() == b"b''", r
+    time.sleep(1)
+    text = cli("traffic", "show", NET)
+    print(text)
+    assert re.search(rf"sink udp/5001 .*{re.escape(a)}", text), text
+    step("a test host took what Linux sent by TCP and UDP")
+
+    # The relay is asked by both kinds. Its packets to the client must get smaller on the way, which the server finds out through it.
+    cli("link", "set", NET, "r1.b", "loss=1%")
+    ssh_to("server", "head -c 3000000 /dev/urandom > big; sudo systemd-run --unit=web --working-directory=$PWD python3 -m http.server --bind :: 80; sleep 1")
+    there = ssh_to("server", "sha256sum < big").stdout
+    for to in ("[fd00:2::11]", "10.0.2.11"):
+        here = ssh_to("client", f"curl -s --max-time 50 http://{to}:8080/big | sha256sum").stdout
+        assert there == here and len(there) > 60, (to, there, here)
+    seen = ssh_to("server", "journalctl -u web -o cat").stdout.decode()
+    assert "fd00:2::11 - -" in seen and "10.0.2.11 - -" in seen and a not in seen, seen
+    out = ssh_to("client", "curl -sS --max-time 5 http://[fd00:2::11]:8081/ 2>&1; echo $?").stdout
+    assert out.strip().endswith(b"7"), out
+    step("a relay passed on a file between two VMs unchanged, by IPv6 and by IPv4")
+
+    # The larger header leaves less room for data: 1340 and 1360 bytes of each 1414 on the link.
+    cli("link", "set", NET, "r1.b", "reset", "bandwidth=20mbps", "delay=10ms")
+    rates = {}
+    for name, data in (("four", 1360), ("six", 1340)):
+        cli("traffic", "start", NET, "gen", name)
+        time.sleep(4)
+        begin, at = int(cli("traffic", "show", NET).split("packets")[0].split()[-1]), time.monotonic()
+        time.sleep(8)
+        rates[name] = (int(cli("traffic", "show", NET).split("packets")[0].split()[-1]) - begin) * data * 8 / (time.monotonic() - at) / 1e6
+        cli("traffic", "stop", NET, "gen", name)
+    print(f"         data by IPv4 {rates['four']:.2f} Mbps, by IPv6 {rates['six']:.2f}")
+    assert 18 < rates["six"] < 19.8 and 18 < rates["four"] < 20, rates
+    step("TCP by IPv6 used the whole link, like IPv4")
+
+
+PARTS = {"tcp": tcp, "failures": failures, "firewall": firewall, "firewall6": firewall6, "vlans": vlans, "ipv6": ipv6, "clouds6": clouds6, "streams6": streams6, "routed": routed, "own-dhcp": own_dhcp, "routers": routers, "experiment": experiment, "mtu": mtu}
 if len(sys.argv) == 1:
     runs = [subprocess.Popen([sys.executable, __file__, part]) for part in ("routed", "own-dhcp")]
     runs[1].wait()  # makes room in memory for the next two
@@ -1209,7 +1343,7 @@ if len(sys.argv) == 1:
     runs[0].wait()
     runs.append(subprocess.Popen([sys.executable, __file__, "experiment"]))
     runs[-1].wait()  # this one compares speeds, so it runs alone
-    for part in ("failures", "firewall", "firewall6", "vlans", "ipv6", "clouds6"):
+    for part in ("failures", "firewall", "firewall6", "vlans", "ipv6", "clouds6", "streams6"):
         runs.append(subprocess.Popen([sys.executable, __file__, part]))
         runs[-1].wait()
     runs.append(subprocess.Popen([sys.executable, __file__, "tcp"]))
@@ -1225,7 +1359,7 @@ VMS = ("ada", "web1", "bob", "dhcp-server", "dhcp-client", "walker", "sizer", "j
 def stop_all():
     for vm in VMS:
         subprocess.run([str(CLI), "--home", str(HOME), "vm", "stop", vm], capture_output=True)
-    for net in ("small-network", "own-dhcp", "routers", "mtu", "jumbo", "tcp", "failures", "firewall", "vlans", "six", "firewall6", "clouds6"):
+    for net in ("small-network", "own-dhcp", "routers", "mtu", "jumbo", "tcp", "failures", "firewall", "vlans", "six", "firewall6", "clouds6", "streams6"):
         subprocess.run([str(CLI), "--home", str(HOME), "net", "stop", net], capture_output=True)
 
 

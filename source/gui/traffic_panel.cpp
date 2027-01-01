@@ -279,11 +279,14 @@ void TrafficPanel::change(bool old, Kind kind)
         if (r.name != was && r.kind == Sends)
             taken.append(r.name);
     QList<FlowTarget> targets;
+    bool six = false;
+    for (int i = 0; i < net.topology->iface_count; i++)
+        six = six || (net.topology->ifaces[i].bits6 && device == QString::fromUtf8(net.topology->devices[net.topology->ifaces[i].device].name));
     for (int d = 0; d < net.topology->device_count; d++)
         if (device == QString::fromUtf8(net.topology->devices[d].name))
             targets = flowTargets(*net.topology, d);
     const QString here = device; /* the window may show another by the time that the form closes */
-    if (kind == Listens ? !askListener(this, &words) : kind == Forwards ? !askForward(this, targets, &words) : !askFlow(this, targets, taken, &words))
+    if (kind == Listens ? !askListener(this, &words) : kind == Forwards ? !askForward(this, targets, &words) : !askFlow(this, targets, taken, six, &words))
         return;
     const QString name = kind != Sends ? words[0] + "/" + words[1] : words[0];
     problem.clear();
