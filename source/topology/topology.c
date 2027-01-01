@@ -1132,6 +1132,7 @@ const char *mcf_flow_read(mcf_flow *s, char **field, int count)
     if (type == MCF_FLOW_TYPES)
         return "a stream is 'udp', 'tcp' or 'icmp'";
     s->type = (mcf_flow_type)type;
+    s->six = strchr(s->to, ':') != NULL;
     if (s->type == MCF_FLOW_TCP)
         s->rate_bps = 0;
     for (int i = 3; i < count; i++) {
@@ -1161,16 +1162,27 @@ const char *mcf_flow_read(mcf_flow *s, char **field, int count)
                 return "a port must be from 1 to 65535";
         } else if (!strcmp(field[i], "start=auto")) {
             s->at_start = 1;
+        } else if (n == 2 && !strncmp(field[i], "ip", n)) {
+            uint32_t ip;
+            if (strcmp(value, "4") != 0 && strcmp(value, "6") != 0)
+                return "write which kind of IP a stream uses as ip=4 or ip=6";
+            if (value[0] == '6' ? parse_ip(s->to, &ip) : strchr(s->to, ':') != NULL)
+                return "this address is of the other kind of IP";
+            s->six = value[0] == '6';
         } else {
-            return "a stream has only these settings: rate, total, size and start=auto; with UDP and TCP port and from-port; and with TCP cc";
+            return "a stream has only these settings: ip, rate, total, size and start=auto; with UDP and TCP port and from-port; and with TCP cc";
         }
     }
+    if (s->six && s->size && s->size < MCF_LOWEST_SIZE6)
+        return "the size of IPv6 packets must be from 84 to 9000 bytes";
     return NULL;
 }
 
 void mcf_flow_format(char *out, size_t size, const mcf_flow *s)
 {
     size_t n = (size_t)snprintf(out, size, "%s", mcf_flow_names[s->type]);
+    if (s->six && n < size)
+        n += (size_t)snprintf(out + n, size - n, " ip=6");
     if (s->type == MCF_FLOW_TCP && n < size)
         n += (size_t)snprintf(out + n, size - n, " cc=%s", mcf_tcp_names[s->tcp]);
     if (s->rate_bps && n < size)
@@ -1578,9 +1590,12 @@ static int check_stream(parser *p, int i)
 static const char *target_problem(const mcf_topology *t, int device, const char *to)
 {
     uint32_t ip;
+    mcf_ip6 six;
     int k = mcf_topology_find(t, to), d = find_device(t, to);
     if (parse_ip(to, &ip) && ip)
         return NULL;
+    if (mcf_ip6_read(to, &six))
+        return mcf_ip6_is_none(&six) || mcf_ip6_is_ip(&six, NULL) || mcf_ip6_is_local(&six) || six.b[0] == 0xFF ? "that is not the address of a device in this network" : NULL;
     if (k < 0)
         k = mcf_topology_region(t, to);
     if (d < 0 && k < 0)

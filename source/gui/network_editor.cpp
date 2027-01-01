@@ -1451,7 +1451,8 @@ void NetworkEditor::editFlow(int device, int at)
     for (int i = 0; i < d->flows.size(); i++)
         if (i != at)
             taken.append(d->flows[i].words.value(0));
-    if (!askFlow(this, targets(device), taken, &words))
+    const bool six = std::any_of(d->ifaces.cbegin(), d->ifaces.cend(), [](const Design::Iface &i) { return !i.address6.isEmpty(); });
+    if (!askFlow(this, targets(device), taken, six, &words))
         return;
     change([&](Design &x) {
         const Design::Flow flow = x.flow(words);

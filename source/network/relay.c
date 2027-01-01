@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "network/ipv6.h"
 #include "network/packet.h"
 
 enum { SETS = 512, WAYS = 8, FIRST_PORT = 20000 /* and then one for each connection */ };
@@ -15,13 +16,13 @@ enum { SETS = 512, WAYS = 8, FIRST_PORT = 20000 /* and then one for each connect
 typedef struct {
     int used;
     mcf_forward_status now;
-    uint32_t to; /* or 0 while it is not known */
+    mcf_ip6 to[2]; /* by IPv4 and by IPv6, or :: while it is not known */
 } rule;
 
 /* A client's port, which has a port of the test host to itself. */
 typedef struct {
     int rule; /* plus one, or 0 if it is free */
-    uint32_t client, self;
+    mcf_ip6 client, self;
     unsigned port;
     int64_t seen;
 } connection;
@@ -62,15 +63,25 @@ int mcf_relay_has(const mcf_relay *r, int device, const char *name)
 static void look_up(mcf_relay *r, rule *x)
 {
     const mcf_topology *t = r->t;
-    x->to = r->find(r->context, x->now.set.to);
-    x->now.note = x->to ? "" : "the address of the destination is not known yet";
-    int inside = 0;
-    for (int i = 0; x->to && i < t->iface_count; i++)
-        inside |= t->ifaces[i].address && !((t->ifaces[i].address ^ x->to) & t->ifaces[i].mask);
-    if (x->to && !inside) {
-        x->to = 0;
-        x->now.note = "the destination is not in this network";
+    int known = 0, inside = 0;
+    for (int six = 0; six < 2; six++) {
+        mcf_ip6 to;
+        uint32_t four = 0;
+        int near = 0;
+        x->to[six] = (mcf_ip6){{0}};
+        if (!r->find(r->context, x->now.set.to, six, &to))
+            continue;
+        known = 1;
+        mcf_ip6_is_ip(&to, &four);
+        for (int i = 0; i < t->iface_count; i++) {
+            const mcf_iface *f = &t->ifaces[i];
+            near |= six ? f->bits6 && mcf_ip6_near(&f->address6, &to, f->bits6) : f->address && !((f->address ^ four) & f->mask);
+        }
+        if (near)
+            x->to[six] = to;
+        inside |= near;
     }
+    x->now.note = inside ? "" : known ? "the destination is not in this network" : "the address of the destination is not known yet";
 }
 
 static void forget(mcf_relay *r, const rule *x)
@@ -162,26 +173,27 @@ void mcf_relay_tick(mcf_relay *r, int64_t now)
 /* --- Packets ------------------------------------------------------------------------- */
 
 /* The connection of a client's port, or a new one in place of the oldest. */
-static connection *connect_client(mcf_relay *r, int rule_number, uint32_t client, unsigned port, uint32_t self, int64_t now)
+static connection *connect_client(mcf_relay *r, int rule_number, const mcf_ip6 *client, unsigned port, const mcf_ip6 *self, int64_t now)
 {
-    connection *set = &r->connections[(client * 2654435761u ^ port * 40503u ^ (uint32_t)rule_number * 977u) % SETS * WAYS], *slot = set;
+    const uint32_t bits = mcf_get32(client->b) ^ mcf_get32(client->b + 4) * 31u ^ mcf_get32(client->b + 8) * 961u ^ mcf_get32(client->b + 12);
+    connection *set = &r->connections[(bits * 2654435761u ^ port * 40503u ^ (uint32_t)rule_number * 977u) % SETS * WAYS], *slot = set;
     for (int i = 0; i < WAYS; i++) {
-        if (set[i].rule == rule_number && set[i].client == client && set[i].port == port && set[i].self == self)
+        if (set[i].rule == rule_number && set[i].port == port && mcf_ip6_same(&set[i].client, client) && mcf_ip6_same(&set[i].self, self))
             return &set[i];
         if (!set[i].rule || (slot->rule && set[i].seen < slot->seen))
             slot = slot->rule ? &set[i] : slot;
     }
-    *slot = (connection){rule_number, client, self, port, now};
+    *slot = (connection){rule_number, *client, *self, port, now};
     return slot;
 }
 
 /* The connection that has this port of a test host, or NULL. */
-static connection *own_connection(mcf_relay *r, int device, int protocol, uint32_t self, unsigned port, int64_t now)
+static connection *own_connection(mcf_relay *r, int device, int protocol, const mcf_ip6 *self, unsigned port, int64_t now)
 {
     if (port < FIRST_PORT || port >= FIRST_PORT + SETS * WAYS)
         return NULL;
     connection *c = &r->connections[port - FIRST_PORT];
-    if (!c->rule || c->self != self)
+    if (!c->rule || !mcf_ip6_same(&c->self, self))
         return NULL;
     const mcf_forward *set = &r->rules[c->rule - 1].now.set;
     if (set->device != device || protocol != (set->tcp ? MCF_TCP : MCF_UDP) || now - c->seen > (set->tcp ? TCP_IDLE : UDP_IDLE))
@@ -189,96 +201,122 @@ static connection *own_connection(mcf_relay *r, int device, int protocol, uint32
     return c;
 }
 
+/* The addresses in an IP packet, without its Ethernet header. Those of IPv4 have 4 bytes each, and those of IPv6 have 16. */
+static int is_six(const uint8_t *ip) { return ip[0] >> 4 == 6; }
+static mcf_ip6 source_of(const uint8_t *ip) { return is_six(ip) ? mcf_ip6_at(ip + 8) : mcf_ip6_from_ip(mcf_get32(ip + 12)); }
+static mcf_ip6 dest_of(const uint8_t *ip) { return is_six(ip) ? mcf_ip6_at(ip + 24) : mcf_ip6_from_ip(mcf_get32(ip + 16)); }
+static int protocol_of(const uint8_t *ip) { return ip[is_six(ip) ? 6 : 9]; }
+
+static void set_addresses(uint8_t *ip, const mcf_ip6 *from, const mcf_ip6 *to)
+{
+    uint32_t a = 0, b = 0;
+    if (is_six(ip)) {
+        memcpy(ip + 8, from->b, 16);
+        memcpy(ip + 24, to->b, 16);
+        return;
+    }
+    mcf_ip6_is_ip(from, &a);
+    mcf_ip6_is_ip(to, &b);
+    mcf_put32(ip + 12, a);
+    mcf_put32(ip + 16, b);
+    mcf_put16(ip + 10, 0);
+    mcf_put16(ip + 10, mcf_checksum(mcf_sum(0, ip, (size_t)(ip[0] & 15) * 4)));
+}
+
 /* Writes other addresses and ports into a packet, and corrects its checksums. With
  * 'part', it is only the beginning of one, whose TCP or UDP checksum may be missing. */
-static void readdress(uint8_t *ip, uint8_t *l4, size_t part, uint32_t from, unsigned from_port, uint32_t to, unsigned to_port)
+static void readdress(uint8_t *ip, uint8_t *l4, size_t part, const mcf_ip6 *from, unsigned from_port, const mcf_ip6 *to, unsigned to_port)
 {
-    uint8_t *check = ip[9] == MCF_TCP ? (part >= 18 ? l4 + 16 : NULL) : (part >= 8 && mcf_get16(l4 + 6) ? l4 + 6 : NULL);
-    uint32_t before = mcf_sum(0, ip + 12, 8) + mcf_sum(0, l4, 4);
-    mcf_put32(ip + 12, from);
-    mcf_put32(ip + 16, to);
+    const uint8_t *addresses = ip + (is_six(ip) ? 8 : 12);
+    const size_t size = is_six(ip) ? 32 : 8;
+    uint8_t *check = protocol_of(ip) == MCF_TCP ? (part >= 18 ? l4 + 16 : NULL) : (part >= 8 && mcf_get16(l4 + 6) ? l4 + 6 : NULL);
+    uint32_t before = mcf_sum(mcf_sum(0, addresses, size), l4, 4);
+    set_addresses(ip, from, to);
     mcf_put16(l4, from_port);
     mcf_put16(l4 + 2, to_port);
     if (check) {
         while (before >> 16)
             before = (before & 0xFFFF) + (before >> 16);
         uint32_t sum = (uint16_t)~mcf_get16(check) + (uint32_t)(uint16_t)~before;
-        const uint16_t value = mcf_checksum(mcf_sum(mcf_sum(sum, ip + 12, 8), l4, 4));
-        mcf_put16(check, ip[9] == MCF_UDP && !value ? 0xFFFF : value);
+        const uint16_t value = mcf_checksum(mcf_sum(mcf_sum(sum, addresses, size), l4, 4));
+        mcf_put16(check, protocol_of(ip) == MCF_UDP && !value ? 0xFFFF : value);
     }
-    mcf_put16(ip + 10, 0);
-    mcf_put16(ip + 10, mcf_checksum(mcf_sum(0, ip, (size_t)(ip[0] & 15) * 4)));
 }
 
 /* An ICMP error about something that was passed on is for whoever sent that: without
  * it, TCP would not find out that its packets are too big. */
 static int take_error(mcf_relay *r, int device, uint8_t *p, size_t n, size_t l4, int64_t now)
 {
-    if (n < l4 + 8 + MCF_IP_HEADER || (p[l4] != 3 && p[l4] != 11))
+    const int six = is_six(p + MCF_ETH);
+    const size_t least = six ? MCF_IP6_HEADER : MCF_IP_HEADER;
+    if (n < l4 + 8 + least || (six ? p[l4] < MCF_IP6_UNREACHABLE || p[l4] > MCF_IP6_EXPIRED : p[l4] != 3 && p[l4] != 11))
         return 0;
     uint8_t *q = p + l4 + 8;
-    const size_t header = (size_t)(q[0] & 15) * 4;
-    if (header < MCF_IP_HEADER || n < l4 + 8 + header + 8 || (q[9] != MCF_TCP && q[9] != MCF_UDP))
+    const size_t header = six ? least : (size_t)(q[0] & 15) * 4;
+    if (is_six(q) != six || header < least || n < l4 + 8 + header + 8 || (protocol_of(q) != MCF_TCP && protocol_of(q) != MCF_UDP))
         return 0;
     uint8_t *ports = q + header;
     const size_t part = n - (l4 + 8 + header);
-    const uint32_t self = mcf_get32(q + 12), other = mcf_get32(q + 16);
+    const mcf_ip6 self = source_of(q), other = dest_of(q);
     /* Either a packet on its way to the destination, or an answer to the client. */
-    connection *c = own_connection(r, device, q[9], self, mcf_get16(ports), now);
-    uint32_t to;
+    connection *c = own_connection(r, device, protocol_of(q), &self, mcf_get16(ports), now);
+    mcf_ip6 to;
     if (c) {
         to = c->client;
-        readdress(q, ports, part, c->client, c->port, self, r->rules[c->rule - 1].now.set.port);
+        readdress(q, ports, part, &to, c->port, &self, r->rules[c->rule - 1].now.set.port);
     } else {
         for (int i = 0; i < SETS * WAYS && !c; i++) {
             connection *x = &r->connections[i];
-            if (x->rule && x->self == self && x->client == other && x->port == mcf_get16(ports + 2) &&
+            if (x->rule && x->port == mcf_get16(ports + 2) && mcf_ip6_same(&x->self, &self) && mcf_ip6_same(&x->client, &other) &&
                 r->rules[x->rule - 1].now.set.device == device && r->rules[x->rule - 1].now.set.port == mcf_get16(ports) &&
-                q[9] == (r->rules[x->rule - 1].now.set.tcp ? MCF_TCP : MCF_UDP))
+                protocol_of(q) == (r->rules[x->rule - 1].now.set.tcp ? MCF_TCP : MCF_UDP))
                 c = x;
         }
-        if (!c || !r->rules[c->rule - 1].to)
+        if (!c || mcf_ip6_is_none(&r->rules[c->rule - 1].to[six]))
             return 0;
-        to = r->rules[c->rule - 1].to;
-        readdress(q, ports, part, to, r->rules[c->rule - 1].now.set.to_port, self, FIRST_PORT + (unsigned)(c - r->connections));
+        to = r->rules[c->rule - 1].to[six];
+        readdress(q, ports, part, &to, r->rules[c->rule - 1].now.set.to_port, &self, FIRST_PORT + (unsigned)(c - r->connections));
     }
     if (!r->rules[c->rule - 1].now.on)
         return 0;
-    mcf_put32(p + 26, self);
-    mcf_put32(p + 30, to);
-    mcf_put16(p + 24, 0);
-    mcf_put16(p + 24, mcf_checksum(mcf_sum(0, p + MCF_ETH, l4 - MCF_ETH)));
-    mcf_put16(p + l4 + 2, 0);
-    mcf_put16(p + l4 + 2, mcf_checksum(mcf_sum(0, p + l4, n - l4)));
+    set_addresses(p + MCF_ETH, &self, &to);
+    if (six) {
+        mcf_icmp6_sign(p, n);
+    } else {
+        mcf_put16(p + l4 + 2, 0);
+        mcf_put16(p + l4 + 2, mcf_checksum(mcf_sum(0, p + l4, n - l4)));
+    }
     return 1;
 }
 
 int mcf_relay_take(mcf_relay *r, int device, uint8_t *p, size_t n, size_t l4, int64_t now)
 {
-    if (!r->top || mcf_get16(p + 20) & 0x3FFF) /* a piece has no ports */
+    uint8_t *ip = p + MCF_ETH;
+    const int six = is_six(ip), protocol = protocol_of(ip);
+    if (!r->top || (!six && mcf_get16(ip + 6) & 0x3FFF)) /* a piece has no ports */
         return 0;
-    if (p[23] == MCF_ICMP)
+    if (protocol == (six ? MCF_ICMP6 : MCF_ICMP))
         return take_error(r, device, p, n, l4, now);
-    if ((p[23] != MCF_TCP && p[23] != MCF_UDP) || n < l4 + 8)
+    if ((protocol != MCF_TCP && protocol != MCF_UDP) || n < l4 + 8)
         return 0;
-    const uint32_t from = mcf_get32(p + 26), self = mcf_get32(p + 30);
+    const mcf_ip6 from = source_of(ip), self = dest_of(ip);
     const unsigned from_port = mcf_get16(p + l4), port = mcf_get16(p + l4 + 2);
     rule *x = NULL;
-    connection *c = own_connection(r, device, p[23], self, port, now);
+    connection *c = own_connection(r, device, protocol, &self, port, now);
     if (c) { /* an answer */
         x = &r->rules[c->rule - 1];
-        if (from != x->to || from_port != x->now.set.to_port || !x->now.on)
+        if (!mcf_ip6_same(&from, &x->to[six]) || from_port != x->now.set.to_port || !x->now.on)
             return 0;
-        readdress(p + MCF_ETH, p + l4, n - l4, self, x->now.set.port, c->client, c->port);
+        readdress(ip, p + l4, n - l4, &self, x->now.set.port, &c->client, c->port);
     } else {
         for (int i = 0; i < r->top && !x; i++)
             if (r->rules[i].used && r->rules[i].now.on && r->rules[i].now.set.device == device && r->rules[i].now.set.port == port &&
-                p[23] == (r->rules[i].now.set.tcp ? MCF_TCP : MCF_UDP))
+                protocol == (r->rules[i].now.set.tcp ? MCF_TCP : MCF_UDP))
                 x = &r->rules[i];
-        if (!x || !x->to)
+        if (!x || mcf_ip6_is_none(&x->to[six]))
             return 0;
-        c = connect_client(r, (int)(x - r->rules) + 1, from, from_port, self, now);
-        readdress(p + MCF_ETH, p + l4, n - l4, self, FIRST_PORT + (unsigned)(c - r->connections), x->to, x->now.set.to_port);
+        c = connect_client(r, (int)(x - r->rules) + 1, &from, from_port, &self, now);
+        readdress(ip, p + l4, n - l4, &self, FIRST_PORT + (unsigned)(c - r->connections), &x->to[six], x->now.set.to_port);
     }
     c->seen = now;
     x->now.packets++;

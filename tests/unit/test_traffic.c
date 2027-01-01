@@ -70,6 +70,14 @@ static mcf_listener_status listener(unsigned port)
     return l;
 }
 
+/* Who sent the last packet to a port, by IPv4. */
+static uint32_t from(unsigned port)
+{
+    const mcf_listener_status l = listener(port);
+    uint32_t ip = 0;
+    return mcf_ip6_is_ip(&l.from, &ip) ? ip : 0;
+}
+
 static int device(const char *name)
 {
     int d = 0;
@@ -123,7 +131,7 @@ static void test_rates(void)
     CHECK(web.known && near((double)web.sent, 1000) && web.sent_bytes == web.sent * 1000 && web.received == web.sent && !web.lost);
     CHECK(near((double)web.elapsed_ms, 1000) && web.state == MCF_STREAM_RUNNING && !web.note[0]);
     CHECK(near((double)pings.sent, 100) && pings.received == pings.sent && !pings.lost);
-    CHECK(listener(5001).packets == web.sent && listener(5001).bytes == web.sent_bytes && listener(5001).from == 0x0A00010A);
+    CHECK(listener(5001).packets == web.sent && listener(5001).bytes == web.sent_bytes && from(5001) == 0x0A00010A);
     /* A link counts the same: all three streams. */
     mcf_pipe *link = mcf_fabric_link(f, mcf_topology_find(t, "gen"));
     CHECK(near((double)link->bytes, 1000000 + 500000 + 100000 + 142));
@@ -222,7 +230,7 @@ static void test_vm(void)
     mcf_put16(p + 38, 8 + 10);
     mcf_ip_header(p, t->ifaces[mcf_topology_find(t, "sink")].mac, mac, MCF_UDP, 0x0A000232, 0x0A00020A, 8 + 10);
     mcf_fabric_from_host(f, mcf_topology_find(t, "vm"), p, 60, now);
-    CHECK(listener(5001).packets == 1 && listener(5001).from == 0x0A000232);
+    CHECK(listener(5001).packets == 1 && from(5001) == 0x0A000232);
 }
 
 /* Traffic must not leave the network, whatever is asked for. */
@@ -241,10 +249,12 @@ static void test_reading(void)
 {
     static const char *const wrong[][4] = {
         {"a", "sink", "sctp", NULL}, {"a", "sink", "udp", "rate=5"}, {"a", "sink", "udp", "rate=20gbps"}, {"a", "sink", "udp", "size=63"},
+        {"a", "sink", "udp", "ip=5"}, {"a", "10.0.2.10", "udp", "ip=6"}, {"a", "fd00:2::10", "tcp", "ip=4"}, {"a", "fd00:2::10", "udp", "size=83"},
         {"a", "sink", "udp", "port=0"}, {"a", "sink", "udp", "port=65536"}, {"a", "sink", "icmp", "port=5"}, {"a b", "sink", "udp", NULL},
         {"a", "sink", "udp", "total=5"}, {"a", "sink", "udp", "loss=5%"}, {"a", "sink", "tcp", "cc=vegas"}, {"a", "sink", "udp", "cc=reno"}, {"a", "sink", NULL, NULL}};
     static const char *const files[][2] = {
         {"-send|x|nobody|udp", "there is no such device"}, {"-send|x|gen|udp", "the device itself"}, {"-send|x|s1|udp", "a switch has no address"},
+        {"-send|x|fe80::1|udp", "not the address of a device"}, {"-send|x|ff02::1|icmp", "not the address of a device"}, {"-send|x|::ffff:a00:20a|udp", "not the address of a device"},
         {"-send|x|sink|udp\n-send|x|sink|icmp", "already has a stream"}, {"-listen|udp|1\n-listen|udp|1", "already listens"},
         {"-listen|icmp|1", "write a listener"}};
     char text[256], name[4][24], all[2048];
@@ -316,7 +326,7 @@ static void test_tcp(void)
         CHECK(rate > (k == 2 ? 9.4 : 9.8) && rate < 10.1);
         CHECK(most > 114 && most < 122 && least >= kinds[k].from && least <= kinds[k].to);
         CHECK(s.known && !s.timeouts && s.lost < s.sent / 50 && s.tcp.rtt_ms > 40 && s.tcp.rtt_ms < 145 && s.phase[0]);
-        CHECK(listener(5001).set.tcp && listener(5001).packets >= s.received && listener(5001).from == 0x0A00010A);
+        CHECK(listener(5001).set.tcp && listener(5001).packets >= s.received && from(5001) == 0x0A00010A);
     }
     /* Reno's rate at a random loss of 1% is known: MSS / RTT * sqrt(3 / 2 / loss) is 3.5 Mbps. */
     begin_tcp("bandwidth=100mbps|delay=20ms|loss=1%", "|cc=reno");

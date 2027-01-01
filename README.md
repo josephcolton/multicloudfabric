@@ -327,7 +327,9 @@ Test hosts and routers can use it too: in the **To** list of **Ping**, **TCP pin
 
 In a virtual machine, [tcpping](https://github.com/josephcolton/tcpping) tests TCP ports over IPv6, with `tcpping -6 -p 22` and an address.
 
-IPv6 works inside the network, not to the internet, and not yet for the traffic that test hosts send. See [IPv6](docs/topology_format.md#ipv6).
+For the [traffic of test hosts](#make-traffic), tick **Use IPv6** in the form of a stream. What listens or is forwarded at their ports works with both kinds.
+
+IPv6 works inside the network, not to the internet. See [IPv6](docs/topology_format.md#ipv6).
 
 ## Make traffic
 

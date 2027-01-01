@@ -22,8 +22,8 @@ QList<FlowTarget> flowTargets(const mcf_topology &t, int device);
 
 /* Asks for a stream of a test host. 'words' are its fields as in a topology file, such as
  * "web", "sink", "udp", "rate=5mbps"; or none for a new one. 'taken' are the names of others.
- * Returns false if it was cancelled. */
-bool askFlow(QWidget *parent, const QList<FlowTarget> &targets, const QStringList &taken, QStringList *words);
+ * 'six' says whether the test host has an IPv6 address. Returns false if it was cancelled. */
+bool askFlow(QWidget *parent, const QList<FlowTarget> &targets, const QStringList &taken, bool six, QStringList *words);
 /* The same for a port where it counts, such as "udp", "5001". */
 bool askListener(QWidget *parent, QStringList *words);
 

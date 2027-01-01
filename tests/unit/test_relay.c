@@ -92,7 +92,8 @@ static uint64_t bytes_at(unsigned port)
     mcf_listener_status l;
     for (int i = 0; mcf_traffic_listener(mcf_fabric_traffic(f, now), i, &l); i++)
         if (l.set.port == port) {
-            CHECK(!l.from || l.from == 0x0A00020A || l.from == 0x0A00020B); /* the relay seems to be the sender */
+            uint32_t from = 0;
+            CHECK(mcf_ip6_is_none(&l.from) || (mcf_ip6_is_ip(&l.from, &from) && (from == 0x0A00020A || from == 0x0A00020B))); /* the relay seems to be the sender */
             return l.bytes;
         }
     return 0;

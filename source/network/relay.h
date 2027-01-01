@@ -11,7 +11,8 @@
  * Port forwarding on test hosts. What comes to a port is sent on to a port of another
  * device, and the answers go back the same way. As with the port forwarding of Linux,
  * the packets themselves are passed on, with other addresses: the destination sees the
- * test host as the sender, and a TCP connection is one, from end to end.
+ * test host as the sender, and a TCP connection is one, from end to end. What comes by
+ * IPv4 goes on by IPv4, and what comes by IPv6 by IPv6.
  */
 typedef struct mcf_relay mcf_relay;
 
@@ -22,7 +23,8 @@ typedef struct {
     const char *note; /* what is wrong, or "" */
 } mcf_forward_status;
 
-typedef uint32_t (*mcf_relay_find)(void *context, const char *name); /* an address in the network, or 0 */
+/* An IPv4 or IPv6 address in the network. Returns 0 if there is none. */
+typedef int (*mcf_relay_find)(void *context, const char *name, int six, mcf_ip6 *out);
 
 mcf_relay *mcf_relay_new(const mcf_topology *t, mcf_relay_find find, void *context);
 void mcf_relay_free(mcf_relay *r);
@@ -36,7 +38,7 @@ const char *mcf_relay_switch(mcf_relay *r, int device, const char *name, int on)
 const char *mcf_relay_remove(mcf_relay *r, int device, const char *name);
 int mcf_relay_rule(const mcf_relay *r, int i, int64_t now, mcf_forward_status *out); /* 0 if there are no more */
 
-/* An IP packet to a test host, checked, with 'l4' where the part after its IP header
+/* An IPv4 or IPv6 packet to a test host, checked, with 'l4' where the part after its IP header
  * begins. If it is to be passed on, it is changed for that, and this returns 1. */
 int mcf_relay_take(mcf_relay *r, int device, uint8_t *p, size_t n, size_t l4, int64_t now);
 

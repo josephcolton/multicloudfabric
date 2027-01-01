@@ -983,8 +983,10 @@ static void send_error6(mcf_fabric *f, int device, int at, int type, int code, s
     const mcf_route6 way = find_way6(f, device, at, &source);
     int protocol = -1;
     const size_t inner = mcf_ip6_inner(p, n, &protocol);
-    if (own_address6(f, device, &source) && n >= MCF_ETH + MCF_IP6_HEADER + 8)
+    if (own_address6(f, device, &source) && n >= MCF_ETH + MCF_IP6_HEADER + 8) {
+        mcf_traffic_hear_error(f->traffic, device, type, code, (unsigned)mtu, p + MCF_ETH, f->now_ns);
         answer_probe6(f, device, type == MCF_IP6_EXPIRED ? MCF_PROBE_EXPIRED : MCF_PROBE_UNREACHABLE, code, &source, p + MCF_ETH);
+    }
     if (way.iface < 0 || mcf_ip6_is_none(&source) || source.b[0] == 0xFF || dest.b[0] == 0xFF || own_address6(f, device, &source))
         return;
     /* Never report an error about an error. */
@@ -1061,7 +1063,7 @@ static void send_tcp6(mcf_fabric *f, int device, const mcf_ip6 *source, int ttl,
     route6(f, device, -1, p, MCF_ETH + MCF_IP6_HEADER + length);
 }
 
-/* Whether a packet to a device itself answers its probe. */
+/* Whether a packet to a device itself answers its probe. 'p' is right if it is of ICMPv6. */
 static int hear_answer6(mcf_fabric *f, int device, const uint8_t *p, size_t n)
 {
     enum { L4 = MCF_ETH + MCF_IP6_HEADER };
@@ -1069,7 +1071,7 @@ static int hear_answer6(mcf_fabric *f, int device, const uint8_t *p, size_t n)
     const uint8_t *l4 = p + L4;
     if (f->probe.state != MCF_PROBE_WAITING || !f->probe.six || device != f->probe_device || n < L4 + 8)
         return 0;
-    if (p[MCF_ETH + 6] == MCF_ICMP6 && mcf_icmp6_right(p, n)) {
+    if (p[MCF_ETH + 6] == MCF_ICMP6) {
         if (l4[0] == MCF_IP6_PONG && !f->probe_port && mcf_ip6_same(&from, &f->probe_to6) && mcf_get16(l4 + 4) == PROBE_ID &&
             mcf_get16(l4 + 6) == f->probe_number)
             f->probe = (mcf_probe){.state = MCF_PROBE_REPLY, .time_ns = f->now_ns - f->probe_sent, .six = 1, .from6 = from};
@@ -1088,19 +1090,33 @@ static int hear_answer6(mcf_fabric *f, int device, const uint8_t *p, size_t n)
     return 1;
 }
 
-/* A packet for a device itself: it answers pings, and nothing else listens. */
+/* A packet for a device itself: it answers pings, and a test host has its traffic and forwarded ports. */
 static void to_router6(mcf_fabric *f, int device, int iface, const mcf_ip6 *answer_from, uint8_t *p, size_t n)
 {
     const mcf_ip6 source = mcf_ip6_at(p + MCF_IP6_SOURCE);
     const size_t l4 = MCF_ETH + MCF_IP6_HEADER;
+    if (p[MCF_ETH + 6] == MCF_ICMP6 && !mcf_icmp6_right(p, n))
+        return;
+    /* What only this network can reach is no address for streams and forwarded ports. */
+    const int traffic = is_test(f, device) && !mcf_ip6_is_local(&source) && own_address6(f, device, answer_from);
+    if (traffic && mcf_relay_take(f->relay, device, p, n, l4, f->now_ns)) {
+        route6(f, device, iface, p, n);
+        return;
+    }
     if (hear_answer6(f, device, p, n))
         return;
+    if (traffic) {
+        if (mcf_traffic_hear(f->traffic, device, p, n, l4, f->now_ns))
+            return;
+        if (p[MCF_ETH + 6] == MCF_ICMP6 && p[l4] >= MCF_IP6_UNREACHABLE && p[l4] <= MCF_IP6_EXPIRED && n >= l4 + 8 + MCF_IP6_HEADER + 8 && p[l4 + 8] >> 4 == 6)
+            mcf_traffic_hear_error(f->traffic, device, p[l4], p[l4 + 1], mcf_get32(p + l4 + 4), p + l4 + 8, f->now_ns);
+    }
     if (p[MCF_ETH + 6] == MCF_TCP || p[MCF_ETH + 6] == MCF_UDP) {
         send_error6(f, device, iface, MCF_IP6_UNREACHABLE, 4, 0, p, n); /* connection refused */
         return;
     }
     const mcf_route6 way = find_way6(f, device, iface, &source);
-    if (p[MCF_ETH + 6] != MCF_ICMP6 || n < l4 + 8 || p[l4] != MCF_IP6_PING || !mcf_icmp6_right(p, n) || way.iface < 0)
+    if (p[MCF_ETH + 6] != MCF_ICMP6 || n < l4 + 8 || p[l4] != MCF_IP6_PING || way.iface < 0)
         return;
     p[l4] = MCF_IP6_PONG;
     memcpy(p + MCF_IP6_SOURCE, answer_from->b, 16);
@@ -1284,6 +1300,11 @@ static void send_traffic(void *context, int iface, uint8_t *p, size_t n)
 {
     mcf_fabric *f = context;
     const mcf_pipe *link = mcf_fabric_link(f, iface);
+    if (mcf_get16(p + 12) == MCF_TYPE_IP6) {
+        p[MCF_IP6_HOPS] = 65; /* routing it lowers this to the usual 64 */
+        route6(f, f->t->ifaces[iface].device, iface, p, n);
+        return;
+    }
     if (link && n > MCF_ETH + mcf_settings_mtu(&link->settings)) { /* it was changed */
         mcf_traffic_hear_error(f->traffic, f->t->ifaces[iface].device, 3, 4, mcf_settings_mtu(&link->settings),
                                p + MCF_ETH, f->now_ns);
@@ -1293,7 +1314,12 @@ static void send_traffic(void *context, int iface, uint8_t *p, size_t n)
     route(f, f->t->ifaces[iface].device, iface, p, n);
 }
 
-static uint32_t find_for_traffic(void *context, const char *name) { return mcf_fabric_address(context, name); }
+static int find_for_traffic(void *context, const char *name, int six, mcf_ip6 *out)
+{
+    const uint32_t ip = six ? 0 : mcf_fabric_address(context, name);
+    *out = mcf_ip6_from_ip(ip);
+    return six ? mcf_fabric_address6(context, name, out) : ip != 0;
+}
 
 /* An interface by its name or that of its device. For a region it is that of its cloud, which has the address. */
 static int find_iface(const mcf_topology *t, const char *name)

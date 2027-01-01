@@ -19,8 +19,8 @@ typedef struct mcf_traffic mcf_traffic;
 typedef struct {
     /* Sends an IP packet from an interface. Room for the Ethernet header is before it. */
     void (*send)(void *context, int iface, uint8_t *packet, size_t length);
-    /* The address of a device, interface or address in the network, or 0. */
-    uint32_t (*find)(void *context, const char *name);
+    /* The IPv4 or IPv6 address of a device, interface or address in the network. Returns 0 if there is none. */
+    int (*find)(void *context, const char *name, int six, mcf_ip6 *out);
     void *context;
 } mcf_traffic_callbacks;
 
@@ -44,7 +44,7 @@ typedef struct {
     mcf_listener set;
     int on;
     uint64_t packets, bytes;
-    uint32_t from; /* who sent the last one, or 0 */
+    mcf_ip6 from; /* who sent the last one, or :: */
 } mcf_listener_status;
 
 /* Begins with the streams and listeners of the topology, which must outlive it. */
@@ -73,10 +73,11 @@ int64_t mcf_traffic_time(mcf_traffic *x, int64_t real);
 void mcf_traffic_run(mcf_traffic *x, int64_t at); /* sends what is due first, at that time */
 void mcf_traffic_tick(mcf_traffic *x, int64_t now); /* a few times a second */
 
-/* Packets to a test host. 'l4' is where the part after the IP header begins.
+/* Packets to a test host, of IPv4 or IPv6. 'l4' is where the part after the IP header begins.
  * Returns 1 if it was for a listener or stream. */
 int mcf_traffic_hear(mcf_traffic *x, int device, const uint8_t *p, size_t n, size_t l4, int64_t now);
-/* An ICMP error about a packet it sent, of which 'quoted' has the IP header and 8 bytes more. */
+/* An ICMP error about a packet it sent, of which 'quoted' has the IP header and 8 bytes more. Type and code are
+ * those of ICMPv6 if that is an IPv6 packet. */
 void mcf_traffic_hear_error(mcf_traffic *x, int device, int type, int code, unsigned mtu, const uint8_t *quoted,
                             int64_t now);
 

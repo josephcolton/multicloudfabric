@@ -776,15 +776,19 @@ static void say_traffic(void)
     static const char *const states[] = {"off", "waiting", "running", "done"};
     mcf_traffic *traffic = mcf_fabric_traffic(fabric, mcf_clock_ns());
     const int64_t now = mcf_clock_ns();
-    char line[512], settings[160], ip[16], arrived[80];
+    char line[512], settings[160], ip[MCF_IP6_TEXT], arrived[80];
     mcf_listener_status l;
     mcf_flow_status s;
     snprintf(line, sizeof line, "clock|%" PRId64 "\n", now / 1000);
     say(line);
     for (int i = 0; mcf_traffic_listener(traffic, i, &l); i++) {
-        mcf_format_ip(ip, l.from);
+        uint32_t four;
+        if (mcf_ip6_is_ip(&l.from, &four))
+            mcf_format_ip(ip, four);
+        else
+            mcf_ip6_format(ip, &l.from);
         snprintf(line, sizeof line, "listen|%s|%s/%u|%s|%" PRIu64 "|%" PRIu64 "|%s|%s\n", topology->devices[l.set.device].name,
-                 l.set.tcp ? "tcp" : "udp", l.set.port, l.on ? "running" : "off", l.packets, l.bytes, l.from ? ip : "-", l.set.at_start ? "start=auto" : "");
+                 l.set.tcp ? "tcp" : "udp", l.set.port, l.on ? "running" : "off", l.packets, l.bytes, mcf_ip6_is_none(&l.from) ? "-" : ip, l.set.at_start ? "start=auto" : "");
         say(line);
     }
     mcf_forward_status w;
