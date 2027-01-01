@@ -49,7 +49,7 @@ struct mcf_tcp {
     int recovering, duplicates, limited;
     int64_t rtt, rtt_change, rto, timer, tries_since;
     int64_t line_free, next_new; /* when the card is ready, and when 'rate' allows new data */
-    double top_window, origin, k, friendly; /* CUBIC */
+    double top_window, prior, origin, k, friendly; /* CUBIC; prior: the window before it was lowered last */
     int64_t epoch;
 
     mcf_tcp_moment moments[MCF_TCP_MOMENTS];
@@ -172,6 +172,7 @@ static void lower(mcf_tcp *t)
     const double beta = t->kind == MCF_CUBIC ? CUBIC_BETA : 0.5;
     if (t->kind == MCF_CUBIC) /* leave room for others if it had not got back to where it was */
         t->top_window = t->window < t->top_window ? t->window * (1 + CUBIC_BETA) / 2 : t->window;
+    t->prior = t->window;
     t->epoch = 0;
     t->threshold = fmax(t->window * beta, 2);
 }
@@ -197,7 +198,7 @@ static void raise_window(mcf_tcp *t, int packets, int64_t now)
         const double s = (double)(now - t->epoch + t->rtt) / 1e9 - t->k;
         const double target = fmin(t->origin + CUBIC_C * s * s * s, t->window * 1.5);
         /* As fast as Reno would be, where the cubic curve is slower than that. */
-        t->friendly += (t->friendly < t->top_window ? 3 * (1 - CUBIC_BETA) / (1 + CUBIC_BETA) : 1) * packets / t->window;
+        t->friendly += (t->friendly < t->prior ? 3 * (1 - CUBIC_BETA) / (1 + CUBIC_BETA) : 1) * packets / t->window;
         if (target > t->window)
             t->window += packets * (target - t->window) / t->window;
         t->window = fmax(t->window, t->friendly);
