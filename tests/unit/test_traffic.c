@@ -333,6 +333,30 @@ static void test_tcp(void)
     CHECK(!turn(NULL, NULL, 1));
     rate = tcp_rate(200, &most, &least);
     CHECK(rate > 3.1 && rate < 4.0);
+    /* With a short round trip, CUBIC grows by 9/17 of a packet for each, as Reno would do with a
+     * window lowered to 70%. So it is back where it was after 0.3 * 17/9 = 0.57 times that window,
+     * in round trips, and not sooner if that was lower than the time before (RFC 9438, 4.3). */
+    begin_tcp("bandwidth=100mbps|delay=5ms|loss=0.5%", "|cc=cubic");
+    CHECK(!turn(NULL, NULL, 1));
+    double before = 0, soonest = 1e9;
+    int64_t lowered = 0;
+    int back = 0;
+    mcf_tcp_moment last = stream("web").tcp;
+    for (int i = 0; i < 100000; i++) {
+        wait_for(1);
+        const mcf_tcp_moment m = stream("web").tcp;
+        if (m.threshold != last.threshold) {
+            before = last.window;
+            lowered = now;
+        } else if (before > 20 && m.window >= before) {
+            const double trips = (double)(now - lowered) / MS / m.rtt_ms / before;
+            soonest = trips < soonest ? trips : soonest;
+            before = 0;
+            back++;
+        }
+        last = m;
+    }
+    CHECK(back > 20 && soonest > 0.55 && soonest < 0.67);
     /* So many bytes of data, and no more, however bad the link is. */
     for (int k = 0; k < 3; k++) {
         char text[64];

@@ -556,13 +556,15 @@ r1.b|r2.b
     cli("link", "set", NET, "r1.b", "reset", "bandwidth=20mbps", "delay=20ms")
     ssh_to("server", "iperf3 -s -D")
     for kind in ("reno", "cubic"):
-        def linux(seconds):
-            r = json.loads(ssh_to("client", f"iperf3 -c {server} -C {kind} -t {seconds} -O 3 -J").stdout)
+        def linux(seconds, omit=3):
+            r = json.loads(ssh_to("client", f"iperf3 -c {server} -C {kind} -t {seconds} -O {omit} -J").stdout)
             return r["end"]["sum_received"]["bits_per_second"] / 1e6
         def frames():
             return int(cli("traffic", "show", NET).split("packets")[0].split()[-1])
         alone = linux(8)
-        cli("traffic", "send", NET, "gen", kind, "sink", "tcp", f"cc={kind}", "start=auto")
+        def send():
+            cli("traffic", "send", NET, "gen", kind, "sink", "tcp", f"cc={kind}", "start=auto")
+        send()
         time.sleep(3)
         before = frames()
         time.sleep(8)
@@ -572,10 +574,23 @@ r1.b|r2.b
         mine = (frames() - before) * 1460 * 8 / (time.monotonic() - at) / 1e6
         window = cli("traffic", "window", NET, "gen", kind).splitlines()
         cli("traffic", "stop", NET, "gen", kind)
-        print(f"         {kind}: Linux alone {alone:.2f} Mbps, test host alone {ours:.2f}; together {theirs:.2f} and {mine:.2f}")
+        # The one that is there first keeps more of the link for a minute, also between two of Linux. So now Linux is.
+        first = {}
+        worker = threading.Thread(target=lambda: first.update(rate=linux(22, omit=8)))
+        worker.start()
+        time.sleep(4)
+        send()
+        time.sleep(5)
+        before, at = frames(), time.monotonic()
+        time.sleep(20)
+        second = (frames() - before) * 1460 * 8 / (time.monotonic() - at) / 1e6
+        worker.join()
+        cli("traffic", "stop", NET, "gen", kind)
+        print(f"         {kind}: Linux alone {alone:.2f} Mbps, test host alone {ours:.2f}; "
+              f"together {theirs:.2f} and {mine:.2f}, and with Linux first {first['rate']:.2f} and {second:.2f}")
         assert window[0].startswith("seconds,window") and len(window) > 500
-        assert 18 < alone < 19.5 and 18 < ours < 19.8 and 0.3 < theirs / mine < 3, (alone, ours, theirs, mine)
-    step("alone and side by side, it is about as fast as the TCP of Linux")
+        assert 18 < alone < 19.5 and 18 < ours < 19.8 and 0.5 < (theirs + first["rate"]) / (mine + second) < 2, (alone, ours, theirs, mine, first, second)
+    step("alone and side by side, whichever came first, it is about as fast as the TCP of Linux")
 
 
 def failures():

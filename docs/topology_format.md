@@ -132,7 +132,14 @@ TCP begins with slow start: each packet that arrives lets it send two more, unti
 | `reno` | Halves the window. | The same. |
 | `cubic` | Lowers the window to 70%. | Quickly back to near where the loss was, slowly past that, and then faster and faster. This is what Linux, Windows and macOS use. |
 
-Reno and CUBIC use selective acknowledgments, as in Linux, and begin with a window of 10 packets. Tahoe has none and begins with one, as in 1988. If a retransmission is lost too and no later packet shows that, they wait for a timeout and begin anew with one packet. They are written for MCFabric and have been compared with those of Linux, but do not have all of its refinements, such as leaving slow start before the first loss. For measurements to publish, use virtual machines.
+Reno and CUBIC use selective acknowledgments, as in Linux, and begin with a window of 10 packets. Tahoe has none and begins with one, as in 1988. If a retransmission is lost too and no later packet shows that, they wait for a timeout and begin anew with one packet. They are written for MCFabric and have been compared with those of Linux, but do not have all of its refinements, such as leaving slow start before the first loss.
+
+When two streams share a link, keep in mind:
+
+- **The first one keeps more for a while.** With CUBIC, 20 Mbps and a round trip of 40 ms, the first had nearly twice as much as the second at the beginning, and it took one to two minutes until both had the same. Two connections of Linux do that too. So let streams run for some minutes, or measure both orders.
+- **When a queue is full, tiny differences in time decide whose packets are lost.** Test hosts answer at once, and a virtual machine a little later and less evenly. With a round trip of 4 ms and `queue=20ms`, Linux had about a quarter more than a test host, and a test host that was made to answer 1 ms later had four times as much as Linux. This is known from simulators as phase effects. With a round trip of 40 ms and the default queue, both had the same in the end.
+
+For measurements to publish, use virtual machines.
 
 `-forward|tcp|8080|server|80` sends what comes to a port of the test host on to a port of another device, for `tcp` or `udp`, and the answers back the same way. This makes a relay without a virtual machine. It works from the start of the network, and can be stopped to see what happens then.
 
