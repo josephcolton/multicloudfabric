@@ -312,7 +312,7 @@ VLANs can be changed only while the network is off. See [VLANs](docs/topology_fo
 
 ### Use IPv6
 
-In versions after 0.2.1. In the editor, click the background and tick **Use IPv6 too**. Every router, region of a cloud and test host gets IPv6 addresses beside the others, which can be changed at each interface. Start the network, and the virtual machines make their own IPv6 addresses within a few seconds. Routers find the ways, also around a failure, and the **Routing table** and **ARP table** show both kinds of addresses.
+In the editor, click the background and tick **Use IPv6 too**. Every router, region of a cloud and test host gets IPv6 addresses beside the others, which can be changed at each interface. Start the network, and the virtual machines make their own IPv6 addresses within a few seconds. Routers find the ways, also around a failure, and the **Routing table** and **ARP table** show both kinds of addresses.
 
 To try it, type this in Ubuntu, with an address of the other virtual machine from `ip -6 addr`:
 
@@ -390,7 +390,7 @@ The version comes from `project()` in `CMakeLists.txt`. The installer includes t
 CI makes and tests the installer for every pull request, and keeps it for a week with the results of the run. To publish a version:
 
 1. Set the version in `CMakeLists.txt`, and merge that into `main`.
-2. Tag it: `git tag v0.2.1`, then `git push origin v0.2.1`. The tag must match the version.
+2. Tag it: `git tag v0.3.0`, then `git push origin v0.3.0`. The tag must match the version.
 3. When all tests pass, CI makes a draft release with the installer and its SHA-256 checksum. Only people who can change the repository see it.
 4. Try that installer, then write the notes and press **Publish release**.
 
